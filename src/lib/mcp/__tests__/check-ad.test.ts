@@ -1601,6 +1601,62 @@ describe('run traces on Ad review test videos (ENG-2265)', () => {
     })
   })
 
+  // ENG-2264 — the trace keeps what the checker was given, not an empty stand-in.
+  const givenPlan = {
+    hookLine: 'Meet the lip jelly',
+    shots: [{ startSec: 0, endSec: 3, action: 'She holds the pot up', onScreen: 'Meet the lip jelly', line: 'Meet the lip jelly' }],
+    captions: [{ startSec: 0, endSec: 3, text: 'Meet the lip jelly' }],
+    lessons: ['Open on the product, not a face'],
+    bans: ['No emoji in on-screen text'],
+  }
+  const givenPhotos = { photos: [{ base64: 'AAAA', mimeType: 'image/png' }], paths: [`${CALLER}/product.png`] }
+  const reviewSeeingGiven = vi.fn<typeof reviewAdVideo>(async (params) => {
+    await params.onCompletion?.({ content: '{"checks":{}}', costUsd: 0.01, requestId: 'req-1' } as never)
+    return { ...reviewFixture(), productPhotos: params.productPhotos?.length ?? 0, proofFrames: 2 }
+  })
+  const givenOptions = {
+    review: reviewSeeingGiven,
+    loadPlan: async () => givenPlan,
+    loadPhotos: async () => givenPhotos,
+  }
+  const expectGivenRecorded = (row: Record<string, unknown>) => {
+    const input = row.input as Record<string, unknown>
+    expect(input).toMatchObject({
+      plan: givenPlan,
+      lessons: ['Open on the product, not a face'],
+      productPhotos: [`${CALLER}/product.png`],
+    })
+    expect(input).not.toHaveProperty('neverList')
+    // The saved user text is the one the checker was sent: plan, photo count and proof frames included.
+    expect(input.userText).toContain('Meet the lip jelly')
+    expect(input.userText).toContain('No emoji in on-screen text')
+    expect(input.userText).toContain('Open on the product, not a face')
+    expect(input.userText).toMatch(/PRODUCT PHOTO|product photo/)
+  }
+
+  it('records the plan, lessons, bans and product photos an MCP check was given (ENG-2264)', async () => {
+    const client = traceClient({ testVideo: true })
+    const options = { ...optionsFor(client), ...givenOptions }
+    const quoted = await checkAd(CALLER, { mediaId: MEDIA }, options)
+    await checkAd(CALLER, { mediaId: MEDIA, quoteId: quoteIdFrom(quoted.text) }, options)
+    const runs = client.inserts.filter((i) => i.table === 'ad_check_runs')
+    expect(runs).toHaveLength(1)
+    expectGivenRecorded(runs[0].row)
+    expect(reviewSeeingGiven).toHaveBeenCalledWith(expect.objectContaining({ plan: givenPlan, productPhotos: givenPhotos.photos }))
+  })
+
+  it('records the plan, lessons, bans and product photos the automatic check was given (ENG-2264)', async () => {
+    const client = traceClient({ testVideo: true })
+    await reviewStoredAd(client as unknown as SupabaseClient, CALLER, MEDIA, 'tiktok', {
+      loadBrand: async () => brand,
+      prepareVideo: async () => ({ path: '/tmp/ad.mp4', cleanup: async () => undefined }),
+      ...givenOptions,
+    })
+    const runs = client.inserts.filter((i) => i.table === 'ad_check_runs')
+    expect(runs.map((i) => i.row.source)).toEqual(['auto'])
+    expectGivenRecorded(runs[0].row)
+  })
+
   it('records nothing for a clip that is not a test video', async () => {
     const client = traceClient({ testVideo: false })
     const quoted = await checkAd(CALLER, { mediaId: MEDIA }, optionsFor(client))

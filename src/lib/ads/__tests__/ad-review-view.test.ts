@@ -164,4 +164,13 @@ describe('AI check trace (ENG-2015)', () => {
     expect(parseRunInput(row.input)).toEqual({ ...input, motion: null })
     expect(parseRunInput('nope')).toBeNull()
   })
+
+  it('reads back the lessons and bans a saved plan carried (ENG-2264)', () => {
+    const plan = { ...planForReview(saved)!, lessons: ['Open on the product'], bans: ['No emoji in on-screen text', 7] }
+    const parsed = parseRunInput({ platform: 'tiktok', plan, lessons: ['Open on the product'], productPhotos: ['u/p.png'], userText: 'x' })
+    expect(parsed?.plan).toMatchObject({ lessons: ['Open on the product'], bans: ['No emoji in on-screen text'] })
+    expect(parsed?.productPhotos).toEqual(['u/p.png'])
+    // A run saved before plans carried them reads with neither key, as before.
+    expect(parseRunInput({ platform: 'tiktok', plan: planForReview(saved), userText: 'x' })?.plan).not.toHaveProperty('bans')
+  })
 })

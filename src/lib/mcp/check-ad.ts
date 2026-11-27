@@ -978,7 +978,10 @@ export async function reviewStoredAd(
       onCompletion: completionHook(client, workspaceId, publisherId, rawAnswers),
     })
     // ENG-2265 — on an Ad review test video, keep the run's trace. Never throws.
-    if (loaded.source === 'media') await recordCheckRun(client, { clipId: loaded.id, source: 'auto', brand, review, rawAnswers })
+    if (loaded.source === 'media') {
+      const given = { plan, productPhotoPaths: photos.paths }
+      await recordCheckRun(client, { clipId: loaded.id, source: 'auto', brand, review, given, rawAnswers })
+    }
     return review
   } finally {
     await prepared.cleanup().catch(() => undefined)
@@ -1118,7 +1121,10 @@ export async function checkAd(
     finished = true
     // ENG-2265 — on an Ad review test video, keep the run's trace. After the result and charge are
     // saved, and it never throws, so it can't change either.
-    if (loaded.source === 'media') await recordCheckRun(client, { clipId: loaded.id, source: 'mcp', brand, review, rawAnswers })
+    if (loaded.source === 'media') {
+      const given = { plan, productPhotoPaths: photos.paths }
+      await recordCheckRun(client, { clipId: loaded.id, source: 'mcp', brand, review, given, rawAnswers })
+    }
     return text(resultText, false, adCheckData(review, settled.chargedCents))
   } catch (error) {
     if (error instanceof AdReviewUnreadable) unreadable = error

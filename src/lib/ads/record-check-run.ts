@@ -11,30 +11,47 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { adReviewBrandBlock, adReviewUserText, type AdReviewBrand, type AnyAdReview } from './ad-review'
-import { checkRunRow, isMissingSchema, type AdCheckRunInput } from './ad-review-trace'
+import { checkRunRow, isMissingSchema, type AdCheckRunInput, type AdReviewPlan } from './ad-review-trace'
 
 export type RecordedCheckSource = 'mcp' | 'auto'
 
+/**
+ * ENG-2264 — what the checker was handed besides the video: the saved plan (with the brand's lessons
+ * and bans in force, ENG-2261) and the storage paths of the product photos it compared (ENG-2260).
+ */
+export interface CheckRunGiven {
+  plan: AdReviewPlan | null
+  productPhotoPaths: string[]
+}
+
 let warnedMissing = false
 
-/** The run's input as the checker had it. `check_ad` passes no plan, lessons or product photos. */
-export function checkRunInput(brand: AdReviewBrand, review: AnyAdReview): AdCheckRunInput {
+/**
+ * The run's input as the checker had it. The user text is rebuilt from the same facts the checker
+ * was sent, including the photo and proof-frame counts the review reports. The never list is not
+ * given to the checker (it goes to the video model), so it is left out.
+ */
+export function checkRunInput(brand: AdReviewBrand, review: AnyAdReview, given: CheckRunGiven): AdCheckRunInput {
   const mode = review.mode === 'reel' ? 'reel' : 'ad'
+  const productPhotos = mode === 'reel' ? [] : given.productPhotoPaths
   return {
     platform: review.platform,
     durationSeconds: review.durationSeconds,
     hasAudio: review.hasAudio,
     brandBlock: adReviewBrandBlock(brand),
-    plan: null,
-    lessons: [],
-    productPhotos: [],
+    plan: given.plan,
+    lessons: given.plan?.lessons ?? [],
+    productPhotos,
     userText: adReviewUserText({
       brand,
       platform: review.platform,
       durationSeconds: review.durationSeconds,
       hasAudio: review.hasAudio,
+      plan: given.plan,
       motion: review.motion ?? null,
-      ...(mode === 'reel' ? { mode } : {}),
+      ...(mode === 'reel'
+        ? { mode }
+        : { productPhotos: review.productPhotos ?? 0, ...(review.proofFrames ? { proofFrames: review.proofFrames } : {}) }),
     }),
     motion: review.motion ?? null,
     mode,
@@ -43,7 +60,14 @@ export function checkRunInput(brand: AdReviewBrand, review: AnyAdReview): AdChec
 
 export async function recordCheckRun(
   client: SupabaseClient,
-  params: { clipId: string; source: RecordedCheckSource; brand: AdReviewBrand; review: AnyAdReview; rawAnswers: string[] },
+  params: {
+    clipId: string
+    source: RecordedCheckSource
+    brand: AdReviewBrand
+    review: AnyAdReview
+    given: CheckRunGiven
+    rawAnswers: string[]
+  },
 ): Promise<void> {
   try {
     const { data: video, error: videoError } = await client
@@ -61,7 +85,7 @@ export async function recordCheckRun(
       ...checkRunRow({
         videoId: row.id,
         workspaceId: row.client_workspace_id,
-        input: checkRunInput(params.brand, params.review),
+        input: checkRunInput(params.brand, params.review, params.given),
         result: params.review,
         rawAnswers: params.rawAnswers,
       }),
