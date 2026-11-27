@@ -9,6 +9,7 @@ import {
   EXAMPLE_MEDIA,
   FAQS,
   STUDIO,
+  IMAGE_CARDS,
   USE_CASES,
   type Example,
   type StudioItem,
@@ -167,6 +168,37 @@ function framePanel(slot: StudioSlot): string {
 // A Video or Image demo. <Landing /> renders these on the server: filled in after hydration, they grew the
 // studios from 260px to their full height while in view on a tall screen.
 export const studioPanel = (id: StudioSlotId) => `<div class="st-panel">${framePanel(STUDIO[id])}</div>`
+
+// ── Image studio hover cards (ENG-1408, Fish signed prototype v6, 27 Nov) ──
+// Three stills, no clips. At rest each card shows its input; active, it acts out its verb inside the same frame:
+// Make rings the picture you keep, Place drops the new scene over the product (which settles in the corner as the
+// reference), Retouch wipes the changed picture in up to a line you can move. initLanding wires them up.
+const ihImg = (it: StudioItem | undefined, alt: string, focus?: string) => it?.poster
+  ? `<img src="${esc(it.poster)}" alt="${esc(alt)}" loading="lazy" decoding="async" draggable="false"${focus ? ` style="object-position:${esc(focus)}"` : ''}>`
+  : ''
+const ihCap = (line: string, credit: string) =>
+  `<div class="st-cap ih-cap"><p class="ih-line">${esc(line)}</p><p class="st-credit">${esc(credit)}</p></div>`
+function placePanel(): string {
+  const [prod, scene] = STUDIO.i2.items
+  const [prodLabel, sceneLabel] = STUDIO.i2.labels ?? ['Your product', 'The new scene']
+  return `<div class="st-panel ih" data-ih="place"><div class="st-frame ih-frame"><div class="st-pane ih-place">
+    <div class="ih-scene">${ihImg(scene, `${sceneLabel}: ${scene?.title ?? ''}`, IMAGE_CARDS.i2.sceneFocus)}<span class="tag ih-scene-tag">${esc(sceneLabel)} <b>· ${esc(scene?.model ?? '')}</b></span></div>
+    <div class="ih-prod">${ihImg(prod, `${prodLabel}: ${prod?.title ?? ''}`, prod?.focus)}<span class="tag">${esc(prodLabel)}</span></div>
+    <span class="tag ih-ref-tag" aria-hidden="true">${esc(prodLabel)}</span>
+  </div></div>${ihCap(IMAGE_CARDS.i2.quote, `Made on ${scene?.model ?? ''}`)}</div>`
+}
+function retouchPanel(): string {
+  const [before, after] = STUDIO.i3.items
+  const [beforeLabel, afterLabel] = STUDIO.i3.labels ?? ['Before', 'One area changed']
+  const f = IMAGE_CARDS.i3.focus
+  return `<div class="st-panel ih" data-ih="retouch"><div class="st-frame ih-frame"><div class="st-pane ih-wipe" role="slider" tabindex="0" aria-label="Before and after: how much of the changed picture shows" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Before only">
+    ${ihImg(before, `${beforeLabel}: ${before?.title ?? ''}`, f)}<span class="tag ih-before-tag">${esc(beforeLabel)}</span>
+    <div class="ih-after">${ihImg(after, `${afterLabel}: ${after?.title ?? ''}`, f)}<span class="tag">${esc(afterLabel)}</span></div>
+    <span class="ih-bar" aria-hidden="true"></span>
+  </div></div>${ihCap(IMAGE_CARDS.i3.quote, `Made on ${after?.model ?? ''}`)}</div>`
+}
+// Make (i1) is React's: its four pictures are buttons (ui/plain-button), see ImageMakePanel in Landing.tsx.
+export const imagePanel = (id: 'i2' | 'i3') => (id === 'i2' ? placePanel() : retouchPanel())
 
 // A still waveform from the file's real peaks (64 bars). Drawn twice: the second copy is the
 // played part, uncovered with clip-path while the sound plays.
@@ -977,6 +1009,115 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     on(toggle, 'click', () => { player.setPaused(!player.paused); paint() })
     players.push({ toggle, player, show })
   })
+
+  // ── Image studio hover cards (ENG-1408) ─────────────────────────
+  // One card active at a time per pointer: a mouse makes it active 120ms after it moves onto the card (a page
+  // scrolling under a still pointer doesn't count) and leaving puts it back; Tab does the same; on a phone the
+  // card you swipe to is active once it's 60% in view for 180ms after the first gesture. Nothing is dimmed, and
+  // the frame never moves or resizes. Reduced motion: the active pose shows at once.
+  const imgSec = $('#studio-image')
+  if (imgSec) {
+    const icards = [...imgSec.querySelectorAll<HTMLElement>('.vc-card')].filter((c) => c.querySelector('.ih'))
+    const kind = (c: HTMLElement) => c.querySelector<HTMLElement>('.ih')?.dataset.ih
+    const restLine = new Map(icards.map((c) => [c, c.querySelector('.ih-line')?.textContent ?? '']))
+    const setLine = (c: HTMLElement, s: string) => { const l = c.querySelector('.ih-line'); if (l && l.textContent !== s) l.textContent = s }
+    const pickTile = (c: HTMLElement, k: number) => {
+      c.querySelectorAll<HTMLElement>('.ih-pick').forEach((b, i) => { b.classList.toggle('is-picked', i === k); b.setAttribute('aria-pressed', i === k ? 'true' : 'false') })
+      c.dataset.pick = String(k)
+      setLine(c, IMAGE_CARDS.i1.lines[k] ?? '')
+    }
+    const wipe = (c: HTMLElement) => c.querySelector<HTMLElement>('.ih-wipe')
+    const setX = (c: HTMLElement, x: number, animate: boolean) => {
+      const w = wipe(c)
+      if (!w) return
+      x = Math.max(0, Math.min(100, x))
+      w.classList.toggle('is-anim', animate && !reduce)
+      w.style.setProperty('--ih-x', `${x}%`)
+      w.setAttribute('aria-valuenow', String(Math.round(x)))
+      w.setAttribute('aria-valuetext', x <= 0 ? 'Before only' : x >= 100 ? 'Changed picture only' : `${Math.round(x)}% changed picture`)
+      c.dataset.x = String(x)
+    }
+    const armedAt = new Map<HTMLElement, number>()
+    const setActive = (c: HTMLElement, onNow: boolean) => {
+      if (c.classList.contains('is-active') === onNow) return
+      c.classList.toggle('is-active', onNow)
+      const k = kind(c)
+      if (onNow) {
+        if (k === 'make') pickTile(c, 0)
+        if (k === 'retouch') { armedAt.set(c, performance.now() + 300); setX(c, finePointer.matches ? 55 : 100, true) }
+      } else {
+        if (k === 'make') {
+          c.querySelectorAll<HTMLElement>('.ih-pick').forEach((b) => { b.classList.remove('is-picked'); b.setAttribute('aria-pressed', 'false') })
+          setLine(c, restLine.get(c) ?? '')
+        }
+        if (k === 'retouch') setX(c, 0, true)
+      }
+    }
+    const only = (c: HTMLElement) => icards.forEach((o) => setActive(o, o === c))
+    const intent = new Map<HTMLElement, ReturnType<typeof setTimeout>>()
+    icards.forEach((c) => {
+      on(c, 'pointermove', (e) => {
+        if ((e as PointerEvent).pointerType !== 'mouse' || !finePointer.matches || c.classList.contains('is-active') || intent.has(c)) return
+        intent.set(c, later(() => { intent.delete(c); if (c.matches(':hover')) setActive(c, true) }, 120))
+      })
+      on(c, 'pointerleave', (e) => {
+        if ((e as PointerEvent).pointerType !== 'mouse') return
+        cancel(intent.get(c)); intent.delete(c)
+        if (!c.contains(document.activeElement)) setActive(c, false)
+      })
+      on(c, 'focusin', () => setActive(c, true))
+      on(c, 'focusout', (e) => { if (!c.contains((e as FocusEvent).relatedTarget as Node | null) && !c.matches(':hover')) setActive(c, false) })
+      on(c, 'keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') setActive(c, false) })
+      on(c, 'click', () => { if (!c.classList.contains('is-active')) only(c) })
+      // Make: hover, tap or Tab to a picture keeps it.
+      c.querySelectorAll<HTMLElement>('.ih-pick').forEach((b, k) => {
+        on(b, 'pointerenter', (e) => { if ((e as PointerEvent).pointerType === 'mouse' && c.classList.contains('is-active') && c.dataset.pick !== String(k)) pickTile(c, k) })
+        on(b, 'click', () => { if (!c.classList.contains('is-active')) only(c); pickTile(c, k) })
+        on(b, 'focus', () => { setActive(c, true); if (c.dataset.pick !== String(k)) pickTile(c, k) })
+      })
+      // Retouch: the line follows the mouse, the arrow keys move it, a tap switches before and after.
+      const w = wipe(c)
+      if (w) {
+        let downX = 0
+        on(w, 'pointermove', (e) => {
+          const pe = e as PointerEvent
+          if (pe.pointerType !== 'mouse' || !c.classList.contains('is-active') || performance.now() < (armedAt.get(c) ?? 0)) return
+          const r = w.getBoundingClientRect()
+          setX(c, ((pe.clientX - r.left) / r.width) * 100, false)
+        })
+        on(w, 'pointerdown', (e) => { downX = (e as PointerEvent).clientX })
+        on(w, 'pointerup', (e) => {
+          const pe = e as PointerEvent
+          if (pe.pointerType === 'mouse' || !c.classList.contains('is-active') || Math.abs(pe.clientX - downX) > 8 || performance.now() < (armedAt.get(c) ?? 0)) return
+          setX(c, Number(c.dataset.x ?? 0) >= 50 ? 0 : 100, true)
+        })
+        on(w, 'keydown', (e) => {
+          const step = ({ ArrowLeft: -10, ArrowRight: 10, Home: -100, End: 100 } as Record<string, number>)[(e as KeyboardEvent).key]
+          if (step === undefined) return
+          e.preventDefault()
+          setActive(c, true)
+          setX(c, Number(c.dataset.x ?? 0) + step, true)
+        })
+      }
+    })
+    // Phones: the card you swipe to.
+    const ratios = new Map<Element, number>()
+    let phoneTimer: ReturnType<typeof setTimeout> | undefined
+    const phoneCheck = () => {
+      if (finePointer.matches || !armed) return
+      let best: HTMLElement | undefined
+      let r = 0.6
+      for (const c of icards) { const v = ratios.get(c) ?? 0; if (v >= r) { r = v; best = c } }
+      const pick = best
+      cancel(phoneTimer)
+      phoneTimer = later(() => { if (pick) only(pick); else icards.forEach((c) => setActive(c, false)) }, 180)
+    }
+    const cio = watch((entries) => { entries.forEach((en) => ratios.set(en.target, en.isIntersecting ? en.intersectionRatio : 0)); phoneCheck() }, { threshold: [0, 0.3, 0.6, 0.8, 1] })
+    icards.forEach((c) => cio.observe(c))
+    onArm(phoneCheck)
+    // Below 10% in view, every card goes back to rest.
+    watch(([en]) => { if (!en || en.intersectionRatio < 0.1) icards.forEach((c) => setActive(c, false)) }, { threshold: [0, 0.1] }).observe(imgSec)
+  }
 
   // ── Use cases: the scroll-driven showcase ───────────────────────
   // One card pinned for about 60vh of scroll per use case. Scroll is the only source of truth: a pill
