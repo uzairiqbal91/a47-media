@@ -22,6 +22,7 @@ import {
   pagePortraitPersonFor,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   readableAddress,
+  REEL_SOURCE_PHOTO_ID_PREFIX,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   isOccasionSlide,
   PAST_EVENT_BACKGROUND,
@@ -379,18 +380,16 @@ export function readMatcherReply(value: unknown): { rows: MatcherReplyRow[]; row
   return { rows: read, rowProblems, scoreProblems }
 }
 
-/** The id prefix of every photo a web search found (Google Images, social posts, the visual search), never a cited source's. */
-const WEB_SEARCH_PHOTO_PREFIX = 'visual-search-image-'
-
 /**
- * ENG-2444 (staging 65c1c837, 27 Nov) — what the matcher is told about where a photo came from. A web-search photo's page
- * title and address name whoever the search asked for ("thebusinessyear.com/interview/mattar-al-tayer/"), so the matcher
- * "recognised" Mattar Al Tayer in a portrait of another man and the right-person check placed it as confirmed. Such a photo
- * gives only its site; its page still has to name the person (`rightPersonCheck`), and a face nobody recognised goes to
- * the two-site comparison (`settlePagePortraits`). A cited source's photo is unchanged. PURE.
+ * ENG-2444 (staging 65c1c837, 27 Nov) — what the matcher is told about where a photo came from. A found photo's page title
+ * and address name whoever the search asked for ("thebusinessyear.com/interview/mattar-al-tayer/"), so the matcher
+ * "recognised" Mattar Al Tayer in a portrait of another man and the right-person check placed it as confirmed. Every photo
+ * but the deck's own (a cited source's, a reel's cited source's, the operator's, the deck's video still, the brand's) gives
+ * only its site, so who, which event and which place it shows are read from the frame; its page still has to name the
+ * person (`rightPersonCheck`), and a face nobody recognised goes to the two-site comparison (`settlePagePortraits`). PURE.
  */
-export function provenanceForMatcher(candidate: Pick<CarouselImageCandidate, 'id' | 'sourceName' | 'sourceUrl' | 'outlet'>): { source_name?: string; source_url: string } {
-  if (!candidate.id.startsWith(WEB_SEARCH_PHOTO_PREFIX)) return { source_name: candidate.sourceName, source_url: candidate.sourceUrl }
+export function provenanceForMatcher(candidate: Pick<CarouselImageCandidate, 'id' | 'sourceName' | 'sourceUrl'>): { source_name?: string; source_url: string } {
+  if (isDecksOwnPhoto(candidate) || candidate.id.startsWith(REEL_SOURCE_PHOTO_ID_PREFIX)) return { source_name: candidate.sourceName, source_url: candidate.sourceUrl }
   let host = ''
   try { host = new URL(candidate.sourceUrl).hostname.replace(/^www\./, '') } catch { /* an unreadable address gives no site */ }
   return { source_name: host || undefined, source_url: host ? `https://${host}/` : '' }
@@ -841,7 +840,7 @@ async function scoreCandidates(
 ${JSON.stringify(slides)}
 
 Candidate images are attached in candidate_index order, starting at 0.
-A photo found by web search gives only its site: who is in it must come from the frame itself.
+A found photo (not the story's own) gives only its site: who, which event and which place it shows must come from the frame itself.
 Candidate provenance:
 ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({ candidate_index, ...provenanceForMatcher(candidate) })))}
 
