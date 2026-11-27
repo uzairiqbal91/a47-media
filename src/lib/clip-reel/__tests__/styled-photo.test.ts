@@ -142,3 +142,27 @@ describe('ENG-2402 — a reel never takes a photo found only under a short form 
     expect(pick([whole], [named('whole', 0.7)])?.reasonCodes).not.toContain('person_named_by_short_name')
   })
 })
+
+describe('ENG-2444 2c review — a reel refuses a violent photo unless its workspace allows game and film violence', () => {
+  const violentMatch = async () => ({ model: 'm', status: 'matched' as const, analyses: [analysis('web-1', { editorialPhoto: true, violence: true })], scores: [score('web-1', 0.8)], gateResults: [], assignments: [] })
+  const web = { id: 'web-1', imageUrl: 'https://ign.example/gta.jpg', sourceUrl: 'https://ign.example/a', outlet: 'ign.example' }
+  /** A client with the news row and the workspace's agent config. */
+  const workspaceService = (agentConfig: unknown) => ({
+    from: (table: string) => {
+      const chain: Record<string, unknown> = {}
+      chain.select = () => chain
+      chain.eq = () => chain
+      chain.maybeSingle = async () => ({ data: table === 'client_workspaces' ? { agent_config: agentConfig } : null, error: null })
+      return chain
+    },
+  }) as never
+  const pick = (agentConfig: unknown, workspaceId: string | null = 'ws-1') => pickStoryPhoto({
+    service: workspaceService(agentConfig), headline: 'GTA 6 trailer', body: '', sources: [], workspaceId,
+    deps: { desk: deskOf(violentMatch, [web]) as never, resolveSources: vi.fn(async () => []) },
+  })
+  it('off by default (no workspace, missing value), on when the setting is', async () => {
+    expect((await pick({})).photo).toBeNull()
+    expect((await pick({ carouselPhotoViolence: true }, null)).photo).toBeNull()
+    expect((await pick({ carouselPhotoViolence: true })).photo).toMatchObject({ url: 'https://ign.example/gta.jpg' })
+  })
+})

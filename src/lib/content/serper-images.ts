@@ -114,7 +114,15 @@ export function serperSocialPost(image: SerperImage): SocialPostHit | null {
   if (isInstagramPhotoPostUrl(postUrl)) return { postUrl, platform: 'instagram', title }
   if (isFacebookPostUrl(postUrl)) {
     const owner = new URL(postUrl).pathname.split('/').filter(Boolean)[0]
-    return { postUrl, platform: 'facebook', title, ...(owner && owner !== 'share' ? { ownerHint: decodeURIComponent(owner) } : {}) }
+    // Review: a malformed %-escape keeps the segment as written (never fails the query).
+    const decoded = (() => {
+      try {
+        return owner ? decodeURIComponent(owner) : undefined
+      } catch {
+        return owner
+      }
+    })()
+    return { postUrl, platform: 'facebook', title, ...(decoded && decoded !== 'share' ? { ownerHint: decoded } : {}) }
   }
   return null
 }

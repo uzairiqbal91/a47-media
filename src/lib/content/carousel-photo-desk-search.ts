@@ -380,8 +380,9 @@ export function googlePhotoFates(params: {
  * with {@link SOCIAL_MIN_LEFT_MS} of the render's deadline left; at most {@link SOCIAL_MAX_POSTS} posts a carousel, read
  * side by side, each within {@link SOCIAL_RESOLVE_MS}; the round's result is dropped after {@link SOCIAL_MAX_MS}. A video
  * post (a reel, a Facebook video, TikTok) is never read or taken. Every desk check still decides: an outlet's designed
- * post (a headline, a logo) is refused as watermarked. A post from the person's own account goes first, and its source
- * words say whose account it is. Its spend is the reader's own Apify ledger row.
+ * post (a headline, a logo) is refused as watermarked. A post from the person's own account goes first, but whose
+ * account it is is never evidence of who is in the photo: only the post's own caption is its source words. Its spend
+ * is the reader's own Apify ledger row.
  */
 export interface SocialRoundRecord {
   status: 'searched' | 'skipped' | 'timed_out' | 'failed'
@@ -397,10 +398,12 @@ export interface SocialRoundRecord {
 export const SOCIAL_MAX_POSTS = 2
 /** Each post's read, Apify's run and its settling included. */
 export const SOCIAL_RESOLVE_MS = 40_000
-/** The render's deadline must be at least this far off for the round to start. */
-export const SOCIAL_MIN_LEFT_MS = 180_000
 /** The round's own limit: the reads and the matcher's one call on what they found. */
 export const SOCIAL_MAX_MS = 80_000
+/** What the later rounds and the painter still need once the round is over. */
+export const SOCIAL_PAINT_RESERVE_MS = 180_000
+/** Review of PR #2876 — the render's deadline must be this far off for the round to start: its own 80 s and the reserve. */
+export const SOCIAL_MIN_LEFT_MS = SOCIAL_MAX_MS + SOCIAL_PAINT_RESERVE_MS
 
 /** What the desk needs from a read post (`SocialPostMedia`). */
 export interface SocialPostRead {
@@ -478,8 +481,9 @@ export function pickSocialPosts(params: {
 
 /**
  * ENG-2444 phase 2c — a read post as a desk candidate, or why not: `video_post` (a reel or a video), `no_image`. Its
- * credit names the account and the platform; its source words are the caption, and on the person's own account say
- * so with their name. PURE.
+ * credit names the account and the platform; its source words are the post's own caption only. Whose account it is
+ * (`ownAccount`) orders the posts and is recorded, but is never written into the source words: an own account's post
+ * of someone else ("Welcoming our guests") must never read as the person (review of PR #2876). PURE.
  */
 export function socialPostCandidate(params: {
   id: string
@@ -493,23 +497,18 @@ export function socialPostCandidate(params: {
   const imageUrl = params.media.imageUrl?.trim() ?? ''
   if (!imageUrl.startsWith('https://')) return { stopped: 'no_image', ownAccount }
   const platform = params.hit.platform === 'instagram' ? 'Instagram' : 'Facebook'
-  const owner = ownAccount ? params.people.find((name) => isOwnAccount(handle, [name])) ?? params.people[0] : undefined
+  // The post's own words: its caption as read, else the words Google showed for it.
   const caption = (params.media.caption ?? params.hit.title).replace(/\s+/g, ' ').trim()
   const who = handle || `a ${platform} account`
-  const a = platform === 'Instagram' ? 'An' : 'A'
-  const pageText = [
-    owner ? `${a} ${platform} post by ${owner} on ${owner}'s own account (${who}).` : `${a} ${platform} post by ${who}.`,
-    caption,
-  ].filter(Boolean).join(' ').slice(0, 1200)
   return {
     ownAccount,
     candidate: {
       id: params.id,
       imageUrl,
       sourceUrl: params.hit.postUrl,
-      sourceName: (caption || `${platform} post by ${who}`).slice(0, 200),
+      sourceName: (caption || `${platform} post`).slice(0, 200),
       outlet: `${who} on ${platform}`.slice(0, 80),
-      pageText,
+      ...(caption ? { pageText: caption.slice(0, 1200) } : {}),
     },
   }
 }
@@ -913,11 +912,15 @@ export async function runPhotoDeskSearch(params: {
       const confirmed = confirmedPeople([{ position }])
       return confirmed.length > 0 ? confirmed : params.briefs?.get(position)?.people ?? []
     }
+    // Review — never past the pool's cap (the operator's photos aside, as in the first round): no read with no room.
+    const room = PHOTO_DESK_MAX_CANDIDATES - result.candidates.filter((candidate) => !params.isOperatorCandidate(candidate)).length
+    if (room <= 0) return { ...result, social: { status: 'skipped', reason: 'no_room', slides: bareSlides, posts: [], added: 0 } }
     const picks = pickSocialPosts({
       slides: bare.map((slide) => ({ position: slide.position, queries: slide.queries, people: peopleOf(slide.position) })),
       queries: google.queries,
       socialByQuery,
       excluded: (postUrl) => seenPages.has(postUrl),
+      max: Math.min(SOCIAL_MAX_POSTS, room),
     })
     if (picks.length === 0) return { ...result, social: { status: 'skipped', reason: 'no_social_posts', slides: bareSlides, posts: [], added: 0 } }
     const startedAt = Date.now()
@@ -941,6 +944,8 @@ export async function runPhotoDeskSearch(params: {
       // The person's own account first.
       const ordered = [...read].sort((a, b) => Number(b.ownAccount) - Number(a.ownAccount))
       const added: CarouselImageCandidate[] = []
+      // Review — after the round's time is up nothing more is pooled, recorded or paid for.
+      if (late) return { added, match: result.imageMatch, measuredMore: new Map<string, MeasuredCandidate>() }
       for (const entry of ordered) {
         const candidate = 'candidate' in entry ? entry.candidate : undefined
         let stopped = 'stopped' in entry ? entry.stopped : undefined
@@ -975,8 +980,9 @@ export async function runPhotoDeskSearch(params: {
       new Promise<'timed_out'>((resolve) => { timer = setTimeout(() => { late = true; resolve('timed_out') }, SOCIAL_MAX_MS) }),
     ]).finally(() => clearTimeout(timer))
     const ms = Date.now() - startedAt
-    const traced = trace.length > 0 ? { socialTrace: trace } : {}
-    if (outcome === 'timed_out') return { ...result, ...traced, social: { status: 'timed_out', slides: bareSlides, posts, added: 0, ms } }
+    // Copies: a read still running after the time-out never changes the record.
+    const traced = trace.length > 0 ? { socialTrace: [...trace] } : {}
+    if (outcome === 'timed_out') return { ...result, ...traced, social: { status: 'timed_out', slides: bareSlides, posts: [...posts], added: 0, ms } }
     if ('error' in outcome) return { ...result, ...traced, social: { status: 'failed', reason: outcome.error, slides: bareSlides, posts, added: 0, ms } }
     if (outcome.added.length === 0) return { ...result, ...traced, social: { status: 'searched', reason: 'nothing_usable', slides: bareSlides, posts, added: 0, ms } }
     const matched = outcome.match.status === 'matched' || result.imageMatch.status !== 'matched' ? outcome.match : result.imageMatch

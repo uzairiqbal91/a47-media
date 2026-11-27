@@ -264,7 +264,7 @@ import {
 } from '@/lib/content/brand-product-pictures'
 import { writeCarouselCopy } from '@/lib/content/write-carousel-copy'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
-import { allowsCarouselPhotoViolence } from '@/lib/workspace/workspace-types'
+import { loadCarouselPhotoViolence } from '@/lib/workspace/carousel-photo-violence'
 import { resolveSocialPostMedia } from '@/lib/ingest/social-post-media'
 import { runCostAttribution } from '@/lib/costs/attribution'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
@@ -2435,15 +2435,8 @@ export async function loadHtmlCarouselContext(
   addCostAttribution(runId, runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null))
   // ENG-2444 phase 2c — the brand's "Allow game and film violence in carousel photos" (Agent Config). Missing, or a
   // read that fails: off, so the photo desk refuses a violent frame.
-  const photoViolencePromise: Promise<boolean> = workspaceId && options.assetResolution !== 'stored_only'
-    ? (async () => {
-        try {
-          const { data } = await serviceClient.from('client_workspaces').select('agent_config').eq('id', workspaceId).maybeSingle()
-          return allowsCarouselPhotoViolence((data as { agent_config?: unknown } | null)?.agent_config)
-        } catch {
-          return false
-        }
-      })()
+  const photoViolencePromise: Promise<boolean> = options.assetResolution !== 'stored_only'
+    ? loadCarouselPhotoViolence(serviceClient, workspaceId)
     : Promise.resolve(false)
   // ENG-892 — the workspace's CURRENT lessons, read beside everything else below: a lesson learned by
   // rejecting this very piece reaches its re-render and regenerated slides. Read only by a caller that
@@ -3438,6 +3431,11 @@ export async function loadHtmlCarouselContext(
             exempt: (candidateId) => {
               const candidate = candidateById.get(candidateId)
               return !candidate || isSourceVideoStillCandidate(candidate) || isOperatorPhotoCandidate(candidate)
+            },
+            // ENG-2444 2c review — violence is checked before `exempt`: only the operator's own photos are spared it.
+            operatorPhoto: (candidateId) => {
+              const candidate = candidateById.get(candidateId)
+              return candidate !== undefined && isOperatorPhotoCandidate(candidate)
             },
             ...(allowPhotoViolence ? { allowViolence: true } : {}),
           }),

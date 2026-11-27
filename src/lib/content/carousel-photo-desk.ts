@@ -633,13 +633,16 @@ export function offDeskPairsWithoutPersonRefusals<S extends { slidePosition: num
   exempt?: (candidateId: string) => boolean
   /** ENG-2444 phase 2c — the brand allows game and film violence: a violent frame is not refused. */
   allowViolence?: boolean
+  /** ENG-2444 phase 2c — the operator's own photos: the only ones exempt from the violence check (not `exempt`'s others). */
+  operatorPhoto?: (candidateId: string) => boolean
 }): S[] {
   const gatePassed = new Set(params.gateResults.filter((gate) => gate.passed).map((gate) => `${gate.slidePosition}:${gate.candidateId}`))
   return params.scores.filter((score) => {
+    // Violence first, as on the desk: a video still or an unknown candidate is refused too, unless the brand allows it.
+    if (!params.allowViolence && params.analysisFor(score.candidateId)?.violence && !params.operatorPhoto?.(score.candidateId)) return false
     if (params.exempt?.(score.candidateId)) return true
-    // Review: a collage is refused off the desk too, as on it; and violence, unless the brand allows it.
+    // Review: a collage is refused off the desk too, as on it.
     if (params.analysisFor(score.candidateId)?.collage) return false
-    if (!params.allowViolence && params.analysisFor(score.candidateId)?.violence) return false
     const requirement = params.requirementFor(score.slidePosition)
     const refusal = params.refusals.get(score.candidateId)
     if (refusal && refusal.slide !== score.slidePosition

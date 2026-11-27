@@ -1618,15 +1618,27 @@ describe('ENG-2444 phase 2c — violence is refused unless the brand allows game
     expect(deal(false).records.get(1)).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'gta', failed: [PHOTO_SHOWS_VIOLENCE] }] })
     expect(deal(true).records.get(1)).toMatchObject({ outcome: 'placed', candidate_id: 'gta' })
     const off = (allowViolence?: boolean) => offDeskPairsWithoutPersonRefusals({
-      scores: [{ slidePosition: 2, candidateId: 'gta' }, { slidePosition: 2, candidateId: 'mine' }, { slidePosition: 2, candidateId: 'plain' }],
+      scores: [{ slidePosition: 2, candidateId: 'gta' }, { slidePosition: 2, candidateId: 'mine' }, { slidePosition: 2, candidateId: 'video-still-1' }, { slidePosition: 2, candidateId: 'plain' }],
       gateResults: [],
       refusals: new Map(),
       requirementFor: () => undefined,
       analysisFor: (id) => ({ depictsIdentifiablePeople: false, prominentPeople: 0, ...(id === 'plain' ? {} : { violence: true }) }),
-      exempt: (id) => id === 'mine',
+      // A video still is exempt from the person checks, never from violence; only the operator's photo is.
+      exempt: (id) => id === 'mine' || id === 'video-still-1',
+      operatorPhoto: (id) => id === 'mine',
       ...(allowViolence ? { allowViolence } : {}),
     }).map((score) => score.candidateId)
     expect(off()).toEqual(['mine', 'plain'])
-    expect(off(true)).toEqual(['gta', 'mine', 'plain'])
+    expect(off(true)).toEqual(['gta', 'mine', 'video-still-1', 'plain'])
+    const still = offDeskPairsWithoutPersonRefusals({
+      scores: [{ slidePosition: 2, candidateId: 'video-still-1' }, { slidePosition: 2, candidateId: 'unknown' }],
+      gateResults: [],
+      refusals: new Map(),
+      requirementFor: () => undefined,
+      analysisFor: () => ({ depictsIdentifiablePeople: false, prominentPeople: 0, violence: true }),
+      exempt: () => true,
+      operatorPhoto: () => false,
+    })
+    expect(still).toEqual([])
   })
 })

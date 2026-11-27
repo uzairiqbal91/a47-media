@@ -230,6 +230,8 @@ describe('ENG-2444 phase 2c — Instagram and Facebook photo posts kept aside', 
       'https://www.example1.com/story-1',
     ]) expect(serperSocialPost(image(1, { link }))).toBeNull()
     expect(serperSocialPost(image(1, { link: 'https://www.instagram.com/p/abc/', imageWidth: 300, imageHeight: 300 }))).toBeNull()
+    // Review — a malformed %-escape in the page name keeps it as written, never throws.
+    expect(serperSocialPost(image(1, { link: 'https://www.facebook.com/%E0%A4%A/posts/1/' }))).toMatchObject({ platform: 'facebook', ownerHint: '%E0%A4%A' })
   })
 
   it('each query\'s posts come back aligned with the queries, never as photos', async () => {

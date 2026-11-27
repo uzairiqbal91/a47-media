@@ -543,11 +543,17 @@ describe('ENG-2444 phase 2c — social posts for a bare person slide', () => {
         sourceUrl: 'https://www.instagram.com/p/A1/',
         sourceName: 'At the RTA today',
         outlet: '@mattaraltayer on Instagram',
-        pageText: 'An Instagram post by Mattar Al Tayer on Mattar Al Tayer\'s own account (@mattaraltayer). At the RTA today',
+        pageText: 'At the RTA today',
       },
     })
+    // Review of PR #2876: whose account it is is never identity evidence. An own account's post of its guests never
+    // names the person in its source words; only its own caption is there.
+    const guests = socialPostCandidate({ id: 'g', hit: ig('G1'), media: { imageUrl: 'https://scontent.cdninstagram.com/g.jpg', caption: 'Welcoming our guests', authorHandle: '@mattaraltayer', kind: 'image' }, people: ['Mattar Al Tayer'] })
+    expect(guests).toMatchObject({ ownAccount: true, candidate: { pageText: 'Welcoming our guests', sourceName: 'Welcoming our guests' } })
+    const words = 'candidate' in guests ? [guests.candidate.pageText, guests.candidate.sourceName].join(' ') : ''
+    expect(words).not.toMatch(/Mattar|Tayer/i)
     const outlet = socialPostCandidate({ id: 'x', hit: fb('gulfnews', '3'), media: { imageUrl: 'https://scontent.fbcdn.net/b.jpg', caption: 'Mattar Al Tayer said', authorHandle: 'Gulf News', kind: 'carousel' }, people: ['Mattar Al Tayer'] })
-    expect(outlet).toMatchObject({ ownAccount: false, candidate: { outlet: 'Gulf News on Facebook', pageText: 'A Facebook post by Gulf News. Mattar Al Tayer said' } })
+    expect(outlet).toMatchObject({ ownAccount: false, candidate: { outlet: 'Gulf News on Facebook', pageText: 'Mattar Al Tayer said' } })
     expect(socialPostCandidate({ id: 'x', hit: ig('R'), media: { imageUrl: 'https://scontent.cdninstagram.com/r.jpg', kind: 'video' }, people: [] })).toEqual({ stopped: 'video_post', ownAccount: false })
     expect(socialPostCandidate({ id: 'x', hit: ig('R'), media: { imageUrl: '', kind: 'image' }, people: [] })).toEqual({ stopped: 'no_image', ownAccount: false })
   })
@@ -600,5 +606,42 @@ describe('ENG-2444 phase 2c — social posts for a bare person slide', () => {
     const failed = await runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter: () => new Set() } })
     expect(failed.social).toMatchObject({ status: 'searched', reason: 'nothing_usable', added: 0 })
     expect(failed.social?.posts.map((post) => post.stopped)).toEqual(['read_failed', 'read_failed'])
+  })
+
+  it('review — needs its own 80 s and the painter\'s 180 s left, and never reads past the pool\'s cap', async () => {
+    googleWithPosts()
+    const read = vi.fn(async () => null)
+    // Enough for Google (180 s), not for the social round (260 s).
+    const tight = await runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter: () => new Set(), deadlineAt: Date.now() + 250_000 } })
+    expect(mocks.google).toHaveBeenCalled()
+    expect(tight.social).toMatchObject({ status: 'skipped', reason: 'no_time_left', slides: [2] })
+    // A full pool: no read.
+    const verifiedCandidates = Array.from({ length: 15 }, (_, index) => ({ id: `verified-source-image-${index + 1}`, imageUrl: `https://cited.example/${index}.jpg`, sourceUrl: `https://cited.example/${index}` }))
+    const full = await runPhotoDeskSearch({ ...runParams(), verifiedCandidates, briefs, socialPosts: { read }, coveredSlides: () => new Set([1]), stock: { coveredAfter: () => new Set() } })
+    expect(full.social).toMatchObject({ status: 'skipped', reason: 'no_room' })
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('review — a round that runs out of time adds nothing, and its record is not changed by what finishes later', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      googleWithPosts()
+      const read = vi.fn(async (postUrl: string) => ({ imageUrl: `https://scontent.cdninstagram.com/${postUrl.length}.jpg`, kind: 'image' as const }))
+      let release: (() => void) | undefined
+      // The first round's matcher answers; the social round's never does until after the time-out.
+      mocks.extend.mockImplementationOnce(async () => EMPTY_MATCH).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(EMPTY_MATCH) }))
+      const running = runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter: () => new Set([1, 3]) } })
+      await vi.waitFor(() => expect(release).toBeDefined())
+      await vi.advanceTimersByTimeAsync(80_000)
+      const got = await running
+      expect(got.social).toMatchObject({ status: 'timed_out', added: 0 })
+      const recorded = got.social!.posts.length
+      expect(got.candidates.some((candidate) => candidate.id.includes('social-'))).toBe(false)
+      release!()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(got.social!.posts).toHaveLength(recorded)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
