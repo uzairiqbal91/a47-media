@@ -32,7 +32,8 @@ export async function shortenPrompt(
       const shortened = (await call(
         `You are a prompt editor. Rewrite the following image or video generation prompt in under ${target} characters. Keep every concrete detail that changes the picture: the subject, the product, the setting, the action, the camera, the light, and any "change from the last try". Drop repetition and filler. Return ONLY the rewritten prompt, nothing else.`,
         trimmed,
-        { temperature: 0.2, maxTokens: 600, timeout: 15_000, tag: 'utility.shorten-prompt', model: PROMPT_ENHANCER_MODEL },
+        // Review — one attempt each: the two tries are the retry, and a still's wave must end well inside its route's 300 s.
+        { temperature: 0.2, maxTokens: 600, timeout: 15_000, maxRetries: 1, tag: 'utility.shorten-prompt', model: PROMPT_ENHANCER_MODEL },
       )).trim()
       if (shortened && shortened.length <= maxChars) return shortened
     } catch (error) {

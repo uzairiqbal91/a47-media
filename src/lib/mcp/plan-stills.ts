@@ -13,6 +13,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 import { imageCreditsPerImage, MAX_PROMPT_LENGTH, STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { shortenPrompt } from '@/lib/ai/condense-prompt'
+import { lookupMediaIdempotency } from '@/lib/ai/media-request-claim'
+import { createServiceClient } from '@/lib/supabase/server'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { AD_VIDEO_MODEL, type AdPlan } from '@/lib/ads/plan-ad'
 import {
@@ -138,15 +140,22 @@ function stillPrompt(header: string, row: string, shot: number, total: number, n
 /**
  * ENG-2435 (production, 27 Nov: shot 6 got no still, "Prompt must be 1000 characters or fewer") — a still's prompt as
  * sent: within the image route's limit. One over it is rewritten shorter by the small-job model (Andre: never a plain
- * cut); the product and no-text rules go on whole after it. Null when it could not be shortened. The plan keeps the
+ * cut); its opening and the product and no-text rules stay whole. Null when it could not be shortened. The plan keeps the
  * prompt as written, so a redo's note is added to the whole one.
  */
 export async function fitStillPrompt(prompt: string, shorten: typeof shortenPrompt = shortenPrompt): Promise<string | null> {
   if (prompt.length <= MAX_PROMPT_LENGTH) return prompt
   const rules = `${STILL_PRODUCT_RULE} ${STILL_NO_TEXT_RULE}`
-  const rest = prompt.replace(STILL_PRODUCT_RULE, '').replace(STILL_NO_TEXT_RULE, '').replace(/\s+/g, ' ').trim()
-  const short = await shorten(rest, MAX_PROMPT_LENGTH - rules.length - 1)
-  return short ? `${short} ${rules}` : null
+  // Review — the frame's opening (one photographic still, 9:16, which shot) is kept whole too: approve checks the shape.
+  const opening = /^One photographic still[^:]*:[^.]*\./u.exec(prompt)?.[0] ?? ''
+  const rest = prompt.replace(opening, '').replace(STILL_PRODUCT_RULE, '').replace(STILL_NO_TEXT_RULE, '').replace(/\s+/g, ' ').trim()
+  const short = await shorten(rest, MAX_PROMPT_LENGTH - rules.length - opening.length - 2)
+  return short ? [opening, short, rules].filter(Boolean).join(' ') : null
+}
+
+/** ENG-2435 review — a retry key the image route already holds a request for, this person's own. */
+function stillKeyUsed(publisherId: string): (key: string) => Promise<boolean> {
+  return async (key) => (await lookupMediaIdempotency(await createServiceClient(), 'image', publisherId, key)) !== null
 }
 
 /** ENG-2435 — what a still whose prompt could not be shortened says: nothing was started, so nothing was charged. */
@@ -206,7 +215,15 @@ export async function makeStills(
   photoId: string,
   shots: readonly StillShot[],
   keyFor: (shot: number) => string,
-  deps: { start?: StartImage; now?: () => number; startedAt?: number; notes?: ReadonlyMap<number, string>; fit?: typeof fitStillPrompt } = {},
+  deps: {
+    start?: StartImage
+    now?: () => number
+    startedAt?: number
+    notes?: ReadonlyMap<number, string>
+    fit?: typeof fitStillPrompt
+    /** ENG-2435 review — whether a still's retry key was already used (an earlier call made it, or is making it). */
+    keyUsed?: (key: string) => Promise<boolean>
+  } = {},
 ): Promise<{ stills: PlanStill[]; problems: string[]; busy: boolean }> {
   const start = deps.start ?? startImage
   const now = deps.now ?? Date.now
@@ -226,7 +243,11 @@ export async function makeStills(
     }
     const replies = await Promise.all(wave.map(async (shot) => {
       try {
-        const prompt = await (deps.fit ?? fitStillPrompt)(shot.prompt)
+        // ENG-2435 review — a repeated yes replays its key: the route answers it with the still the first call made (or is
+        // making), whatever the prompt, once the prompt passes its length check. So a key already used is never rewritten
+        // again (no model call, and a failed rewrite never hides a still that was made and charged).
+        const replay = shot.prompt.length > MAX_PROMPT_LENGTH && await (deps.keyUsed ?? stillKeyUsed(publisherId))(keyFor(shot.shot)).catch(() => false)
+        const prompt = replay ? shot.prompt.slice(0, MAX_PROMPT_LENGTH) : await (deps.fit ?? fitStillPrompt)(shot.prompt)
         if (!prompt) return { text: STILL_PROMPT_TOO_LONG } satisfies MediaLinkResult
         return await start(publisherId, {
           prompt,

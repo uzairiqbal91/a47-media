@@ -27,7 +27,9 @@ describe('a still prompt over the limit is rewritten shorter, never cut (ENG-243
     const fitted = await fitStillPrompt(LONG, shorten)
     expect(fitted!.length).toBeLessThanOrEqual(MAX_PROMPT_LENGTH)
     expect(fitted).toContain(RULES)
+    expect(fitted!.startsWith('One photographic still, vertical 9:16: the frame of shot 6 of 6 of a short video.')).toBe(true)
     expect(shorten.mock.calls[0][0]).not.toContain('never mirrored')
+    expect(shorten.mock.calls[0][0]).not.toContain('vertical 9:16')
     expect(await fitStillPrompt('short prompt', shorten)).toBe('short prompt')
   })
 
@@ -37,7 +39,7 @@ describe('a still prompt over the limit is rewritten shorter, never cut (ENG-243
     const result = await makeStills(USER, PHOTO, [
       { shot: 1, startSec: 0, endSec: 2, prompt: 'still 1' },
       { shot: 2, startSec: 2, endSec: 4, prompt: LONG },
-    ], (shot) => `key-${shot}`, { start: start as never, fit })
+    ], (shot) => `key-${shot}`, { start: start as never, fit, keyUsed: async () => false })
     expect(start).toHaveBeenCalledTimes(2)
     expect((start.mock.calls[1][1] as unknown as { prompt: string }).prompt).toBe(`short ${RULES}`)
     expect(result.stills.map((still) => still.status)).toEqual(['made', 'made'])
@@ -47,10 +49,19 @@ describe('a still prompt over the limit is rewritten shorter, never cut (ENG-243
 
   it('a prompt that could not be shortened starts nothing, is not charged, and says why', async () => {
     const start = vi.fn()
-    const result = await makeStills(USER, PHOTO, [{ shot: 6, startSec: 10, endSec: 12, prompt: LONG }], (shot) => `key-${shot}`, { start: start as never, fit: async () => null })
+    const result = await makeStills(USER, PHOTO, [{ shot: 6, startSec: 10, endSec: 12, prompt: LONG }], (shot) => `key-${shot}`, { start: start as never, fit: async () => null, keyUsed: async () => false })
     expect(start).not.toHaveBeenCalled()
     expect(result.stills[0].status).toBe('not_made')
     expect(result.problems).toEqual([`Shot 6: ${STILL_PROMPT_TOO_LONG}`])
+  })
+
+  it('review — a repeated yes replays its key without a rewrite: a failed rewrite never hides a still already made', async () => {
+    const start = vi.fn(async () => made(imageId(6)))
+    const fit = vi.fn(async () => null)
+    const result = await makeStills(USER, PHOTO, [{ shot: 6, startSec: 10, endSec: 12, prompt: LONG }], (shot) => `key-${shot}`, { start: start as never, fit, keyUsed: async (key) => key === 'key-6' })
+    expect(fit).not.toHaveBeenCalled()
+    expect(start).toHaveBeenCalledWith(USER, expect.objectContaining({ idempotencyKey: 'key-6', prompt: LONG.slice(0, MAX_PROMPT_LENGTH) }))
+    expect(result.stills[0]).toMatchObject({ imageId: imageId(6), status: 'made' })
   })
 
   it('shortenPrompt: a second, tighter try when the first is still too long; null when neither fits', async () => {
