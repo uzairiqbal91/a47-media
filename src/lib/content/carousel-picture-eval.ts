@@ -1,4 +1,4 @@
-import { nameInStory, type PictureBrief, type PictureBriefKind } from '@/lib/content/carousel-picture-brief'
+import { nameInStory, samePerson, type PictureBrief, type PictureBriefKind } from '@/lib/content/carousel-picture-brief'
 
 /**
  * ENG-2442 (ENG-2441 phase 0) — what a picture editor expects for one slide of the fixed test set
@@ -30,12 +30,12 @@ const has = (text: string, phrase: string) => text.toLowerCase().includes(phrase
 export function checkPictureBrief(brief: PictureBrief | undefined, expect: PictureBriefExpectation): string[] {
   if (!brief) return ['no brief for this slide']
   const misses: string[] = []
-  const named = brief.people.join(' ; ')
   const text = `${brief.subject} ${brief.work ?? ''}`
+  const shows = (name: string) => brief.people.some((person) => samePerson(name, person)) || nameInStory(name, text)
   if (expect.kinds && !expect.kinds.includes(brief.kind)) misses.push(`kind "${brief.kind}", expected ${expect.kinds.join(' or ')}`)
-  for (const name of expect.mustName ?? []) if (!nameInStory(name, named) && !nameInStory(name, text)) misses.push(`does not name ${name}`)
-  if (expect.mustNameAny && !expect.mustNameAny.some((name) => nameInStory(name, named) || nameInStory(name, text))) misses.push(`names none of ${expect.mustNameAny.join(', ')}`)
-  for (const name of expect.mustNotName ?? []) if (nameInStory(name, named)) misses.push(`names ${name}`)
+  for (const name of expect.mustName ?? []) if (!shows(name)) misses.push(`does not name ${name}`)
+  if (expect.mustNameAny && !expect.mustNameAny.some(shows)) misses.push(`names none of ${expect.mustNameAny.join(', ')}`)
+  for (const name of expect.mustNotName ?? []) if (brief.people.some((person) => samePerson(name, person))) misses.push(`names ${name}`)
   if (expect.subjectHasAny && !expect.subjectHasAny.some((phrase) => has(text, phrase))) misses.push(`subject mentions none of ${expect.subjectHasAny.join(', ')}`)
   for (const phrase of expect.subjectHasNone ?? []) if (has(text, phrase)) misses.push(`subject is a stand-in ("${phrase}")`)
   if (expect.occasionRequired !== undefined && brief.occasionRequired !== expect.occasionRequired) {

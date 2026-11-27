@@ -12,6 +12,7 @@ import {
   nameInStory,
   planCarouselPictureBriefs,
   readPictureBriefs,
+  samePerson,
 } from '@/lib/content/carousel-picture-brief'
 import { checkPictureBrief } from '@/lib/content/carousel-picture-eval'
 
@@ -24,12 +25,37 @@ const slides = [
 const story = slides.map((slide) => `${slide.headline} ${slide.body}`).join(' ')
 
 describe('ENG-2443 — a picture brief for every slide', () => {
-  it('keeps only people the story names: the whole name, or a long last name standing alone', () => {
+  it('keeps only people the story names: the whole name, or every telling word of it', () => {
     expect(nameInStory('Rupa Biswas Sen', story)).toBe(true)
     expect(nameInStory('MS Dhoni', 'Watching Dhoni bat in Bangladesh')).toBe(true)
+    expect(nameInStory('Sultan Al Qasimi', 'Sheikh Dr Sultan bin Mohammed Al Qasimi directed the payment')).toBe(true)
     expect(nameInStory('Aashish Khan', story)).toBe(false)
-    // A short last name must stand as the whole name: "Sen" alone could be anyone's.
     expect(nameInStory('Amartya Sen', story)).toBe(false)
+    // Review: a relative, or another ruler who shares one word, is not the story's person.
+    expect(nameInStory('Arjun Tendulkar', 'Sachin Tendulkar paid tribute to MS Dhoni')).toBe(false)
+    expect(nameInStory('Sakshi Dhoni', 'Sachin Tendulkar paid tribute to MS Dhoni')).toBe(false)
+    expect(nameInStory('Sheikh Mohammed', 'Sheikh Dr Sultan bin Mohammed Al Qasimi directed the payment')).toBe(false)
+  })
+
+  it('tells the same person from a namesake', () => {
+    expect(samePerson('Sultan bin Mohammed Al Qasimi', 'Sheikh Dr Sultan bin Mohammed Al Qasimi')).toBe(true)
+    expect(samePerson('Sourav Ganguly', 'Sourav Ganguly')).toBe(true)
+    expect(samePerson('Arjun Tendulkar', 'Sachin Tendulkar')).toBe(false)
+  })
+
+  it('takes a dropped person out of the subject and the searches, keeping searches for the story\'s own people', () => {
+    const sharjah = [{ position: 1, headline: 'Payment ordered', body: 'Sheikh Dr Sultan bin Mohammed Al Qasimi directed the payment.' }]
+    const [brief] = readPictureBriefs([{
+      position: 1,
+      kind: 'person',
+      subject: 'Sheikh Mohammed and Sheikh Dr Sultan bin Mohammed Al Qasimi',
+      people: ['Sheikh Mohammed', 'Sheikh Dr Sultan bin Mohammed Al Qasimi'],
+      queries: ['Sultan bin Mohammed Al Qasimi', 'Sheikh Mohammed bin Rashid', 'sultan bin mohammed al qasimi'],
+    }], sharjah, sharjah[0].body)
+    expect(brief.people).toEqual(['Sheikh Dr Sultan bin Mohammed Al Qasimi'])
+    expect(brief.subject).toBe('someone and Sheikh Dr Sultan bin Mohammed Al Qasimi')
+    // The search for the dropped man goes; the repeat in other letter case is one search.
+    expect(brief.queries).toEqual(['Sultan bin Mohammed Al Qasimi'])
   })
 
   it('cleans searches to 2–8 plain words', () => {
@@ -48,14 +74,15 @@ describe('ENG-2443 — a picture brief for every slide', () => {
     ], slides, story)
     expect(briefs.map((brief) => brief.position)).toEqual([1, 2, 3, 4])
     expect(briefs[0]).toMatchObject({ kind: 'person', people: ['Rupa Biswas Sen'], occasion: null, occasionRequired: false, queries: ['Rupa Biswas Sen portrait'] })
-    // The model's own musician is not the story's: the slide is a scene of the sarod being played.
-    expect(briefs[1]).toMatchObject({ kind: 'scene', people: [] })
+    // The model's own musician is not the story's: the slide is a scene of the sarod being played, searched without him.
+    expect(briefs[1]).toMatchObject({ kind: 'scene', people: [], subject: 'someone playing the sarod', queries: [] })
     expect(briefs[2]).toMatchObject({ occasion: 'this week', occasionRequired: true, repeatOf: 1 })
     expect(briefs[3]).toMatchObject({ kind: 'none', subject: '', people: [], queries: [], occasion: null })
   })
 
-  it('says which field was wrong when the reply is not a brief', () => {
+  it('says which field was wrong when the reply is not a brief, and says so plainly when it is empty', () => {
     expect(() => readPictureBriefs({ slides: [{ position: 'one' }] }, slides, story)).toThrow(/slides\.0\.position/)
+    expect(() => readPictureBriefs(null, slides, story)).toThrow('brief reply was empty')
   })
 
   it('checks a brief against the test set the way the eval script does', () => {
@@ -66,6 +93,11 @@ describe('ENG-2443 — a picture brief for every slide', () => {
       'subject is a stand-in ("mast")',
     ])
     expect(checkPictureBrief(undefined, {})).toEqual(['no brief for this slide'])
+    // Review: a namesake is not a forbidden person.
+    const dhoni = [{ position: 1, headline: 'Sachin Tendulkar pays tribute to MS Dhoni', body: '' }]
+    const [both] = readPictureBriefs([{ position: 1, kind: 'person', subject: 'Sachin Tendulkar and MS Dhoni', people: ['Sachin Tendulkar', 'MS Dhoni'] }], dhoni, dhoni[0].headline)
+    expect(checkPictureBrief(both, { mustNotName: ['Arjun Tendulkar'], mustName: ['Dhoni'] })).toEqual([])
+    expect(checkPictureBrief(both, { mustNotName: ['Sachin Tendulkar'] })).toEqual(['names Sachin Tendulkar'])
   })
 
   describe('the model call', () => {

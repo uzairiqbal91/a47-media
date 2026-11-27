@@ -24,6 +24,7 @@ const only = args.includes('--story') ? args[args.indexOf('--story') + 1] : unde
 const asJson = args.includes('--json')
 
 async function main() {
+  if (args.includes('--story') && (!only || only.startsWith('--'))) throw new Error('usage: --story <id> (see the ids in carousel-picture-test-set.json)')
   const stories = (testSet as TestStory[]).filter((story) => !only || story.id === only)
   if (stories.length === 0) throw new Error(`no story "${only}" in the test set`)
   const results = await Promise.all(stories.map(async (story) => {
@@ -57,7 +58,8 @@ async function main() {
   }
   const total = results.reduce((n, story) => n + story.slides.length, 0)
   const passed = results.reduce((n, story) => n + story.slides.filter((slide) => slide.misses.length === 0).length, 0)
-  console.log(`\n${passed} of ${total} slides match the test set`)
+  // stderr under --json, so the JSON on stdout stays parseable.
+  ;(asJson ? console.error : console.log)(`\n${passed} of ${total} slides match the test set`)
   process.exitCode = passed === total ? 0 : 1
 }
 

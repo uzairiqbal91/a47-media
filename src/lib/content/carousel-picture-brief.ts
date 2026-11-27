@@ -96,18 +96,51 @@ const replySchema = z.object({
 
 const words = (value: string): string[] => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
 
+// "MS" is left out: in "MS Dhoni" it is initials, and initials count (see `nameInStory`).
+const HONORIFICS = new Set(['sheikh', 'sheikha', 'shaikh', 'dr', 'mr', 'mrs', 'miss', 'sir', 'dame', 'his', 'her', 'highness', 'excellency', 'he', 'hh', 'prof', 'professor', 'president', 'prince', 'princess', 'king', 'queen'])
+
+/** The words that tell one person from another: no titles, no initials or particles ("MS", "Al", "bin" stay out). */
+const nameWords = (name: string): string[] => words(name).filter((word) => word.length >= 3 && !HONORIFICS.has(word) && word !== 'bin' && word !== 'bint')
+
 /**
- * A name the story really uses: the whole name in the slides or sources, or its last word (4+ letters) when that
- * stands alone there ("Sen", "Dhoni"). A person the model brings in from outside the story ("Aashish Khan" on the
- * sarod slide) is dropped: who a news picture shows is the story's to say.
+ * A name the story really uses: the whole name in the slides or sources, or every telling word of it there
+ * ("Sultan Al Qasimi" in a story naming "Sheikh Dr Sultan bin Mohammed Al Qasimi"). A one-word name beside initials
+ * ("MS Dhoni") passes on that word; beside a title it does not ("Sheikh Mohammed" is not the story's "Sultan bin
+ * Mohammed Al Qasimi"). A person the model brings in from outside the story ("Aashish Khan" on the sarod slide, a
+ * relative such as "Arjun Tendulkar") is dropped: who a news picture shows is the story's to say.
  */
 export function nameInStory(name: string, storyText: string): boolean {
   const story = ` ${words(storyText).join(' ')} `
   const parts = words(name)
   if (parts.length === 0) return false
   if (story.includes(` ${parts.join(' ')} `)) return true
-  const last = parts.at(-1)!
-  return parts.length > 1 && last.length >= 4 && story.includes(` ${last} `)
+  const telling = nameWords(name)
+  const initials = parts.some((part) => part.length <= 2 && !HONORIFICS.has(part) && part !== 'al')
+  return telling.length > 0 && (telling.length >= 2 || initials) && telling.every((word) => story.includes(` ${word} `))
+}
+
+/** The same person: one name's telling words all in the other's ("Sourav Ganguly" in "Sourav Chandidas Ganguly"). PURE. */
+export function samePerson(a: string, b: string): boolean {
+  const [x, y] = [nameWords(a), nameWords(b)]
+  if (x.length === 0 || y.length === 0) return words(a).join(' ') === words(b).join(' ')
+  return x.every((word) => y.includes(word)) || y.every((word) => x.includes(word))
+}
+
+/** A dropped person's name taken out of a subject: "Aashish Khan playing the sarod" → "someone playing the sarod". */
+const withoutName = (text: string, name: string): string => {
+  const pattern = new RegExp(name.trim().split(/\s+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'giu')
+  return text.replace(pattern, 'someone').replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * A search naming a dropped person: their whole name, or a word of it no kept person shares ("Sheikh Mohammed" drops
+ * "Sheikh Mohammed bin Rashid" but never "Sultan bin Mohammed Al Qasimi").
+ */
+const searchesFor = (query: string, dropped: string, kept: readonly string[]): boolean => {
+  const have = words(query)
+  if (` ${have.join(' ')} `.includes(` ${words(dropped).join(' ')} `)) return true
+  const shared = new Set(kept.flatMap(nameWords))
+  return nameWords(dropped).some((word) => !shared.has(word) && have.includes(word))
 }
 
 /** A search a search engine can take: letters, digits, spaces, apostrophes, hyphens and & ; 2–8 words. */
@@ -126,6 +159,7 @@ const subjectKey = (brief: Pick<PictureBrief, 'subject'>): string => words(brief
 
 /** The model's reply, checked against the story: unknown slides dropped, names grounded, queries cleaned, repeats marked. PURE. */
 export function readPictureBriefs(reply: unknown, slides: readonly PictureBriefSlide[], storyText: string): PictureBrief[] {
+  if (reply === null || reply === undefined) throw new Error('brief reply was empty')
   // Gemini sometimes answers with the bare slide list instead of {"slides": [...]}.
   const parsed = replySchema.safeParse(Array.isArray(reply) ? { slides: reply } : reply)
   if (!parsed.success) {
@@ -138,21 +172,28 @@ export function readPictureBriefs(reply: unknown, slides: readonly PictureBriefS
   for (const row of [...parsed.data.slides].sort((a, b) => a.position - b.position)) {
     if (!wanted.has(row.position) || briefs.some((brief) => brief.position === row.position)) continue
     let kind = normalKind(row.kind)
-    const people = [...new Set((row.people ?? []).map((name) => name.trim()).filter((name) => name && nameInStory(name, storyText)))]
+    const named = [...new Set((row.people ?? []).map((name) => name.trim()).filter(Boolean))]
+    const people = named.filter((name) => nameInStory(name, storyText))
+    // A person the story does not name leaves the subject and the searches too, or the search would still look for them.
+    const dropped = named.filter((name) => !people.includes(name))
     if (kind === 'person' && people.length === 0) kind = 'scene'
     const occasion = row.occasion?.trim() || null
+    const subject = dropped.reduce((text, name) => withoutName(text, name), (row.subject ?? '').trim())
+    const queries = new Map<string, string>()
+    for (const query of row.queries ?? []) {
+      const cleaned = cleanBriefQuery(query)
+      if (cleaned && !dropped.some((name) => searchesFor(cleaned, name, people)) && !queries.has(cleaned.toLowerCase())) queries.set(cleaned.toLowerCase(), cleaned)
+    }
     const brief: PictureBrief = {
       position: row.position,
       kind,
-      subject: kind === 'none' ? '' : (row.subject ?? '').trim(),
+      subject: kind === 'none' ? '' : subject,
       people: kind === 'none' ? [] : people,
       ...(row.work?.trim() && kind !== 'none' ? { work: row.work.trim() } : {}),
       because: row.because?.trim() ?? '',
       occasion: kind === 'none' ? null : occasion,
       occasionRequired: kind !== 'none' && occasion !== null && row.occasionRequired === true,
-      queries: kind === 'none'
-        ? []
-        : [...new Set((row.queries ?? []).map(cleanBriefQuery).filter((query): query is string => query !== null))].slice(0, MAX_QUERIES),
+      queries: kind === 'none' ? [] : [...queries.values()].slice(0, MAX_QUERIES),
     }
     const key = subjectKey(brief)
     if (key && seen.has(key)) brief.repeatOf = seen.get(key)
