@@ -45,6 +45,7 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
 import { commonsQueriesFor, googlePhotoFates, googlePoolOrder, googleSearchPlan, isOwnAccount, pickGooglePhotos, pickSocialPosts, runPhotoDeskSearch, socialPostCandidate } from '@/lib/content/carousel-photo-desk-search'
 import type { PictureBrief } from '@/lib/content/carousel-picture-brief'
 import type { CarouselImageCandidate } from '@/lib/content/carousel-image-matcher'
+import { PHOTO_DESK_MAX_CANDIDATES } from '@/lib/content/carousel-photo-desk'
 
 const EMPTY_MATCH = { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] }
 const page = (pageUrl: string, focus: string, imageUrl = `${pageUrl}.jpg`) => ({ pageUrl, imageUrl, outlet: new URL(pageUrl).hostname, status: 'usable', focus, pageText: `about ${pageUrl}` })
@@ -608,18 +609,26 @@ describe('ENG-2444 phase 2c — social posts for a bare person slide', () => {
     expect(failed.social?.posts.map((post) => post.stopped)).toEqual(['read_failed', 'read_failed'])
   })
 
-  it('review — needs its own 80 s and the painter\'s 180 s left, and never reads past the pool\'s cap', async () => {
+  it('review — needs its own 80 s and the painter\'s 180 s left; a full pool still reads its 2 posts (outside the cap)', async () => {
     googleWithPosts()
     const read = vi.fn(async () => null)
     // Enough for Google (180 s), not for the social round (260 s).
     const tight = await runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter: () => new Set(), deadlineAt: Date.now() + 250_000 } })
     expect(mocks.google).toHaveBeenCalled()
     expect(tight.social).toMatchObject({ status: 'skipped', reason: 'no_time_left', slides: [2] })
-    // A full pool: no read.
+    // A full pool (staging fa6dc9df): the bare person slide still gets its posts read, at most two.
     const verifiedCandidates = Array.from({ length: 15 }, (_, index) => ({ id: `verified-source-image-${index + 1}`, imageUrl: `https://cited.example/${index}.jpg`, sourceUrl: `https://cited.example/${index}` }))
     const full = await runPhotoDeskSearch({ ...runParams(), verifiedCandidates, briefs, socialPosts: { read }, coveredSlides: () => new Set([1]), stock: { coveredAfter: () => new Set() } })
-    expect(full.social).toMatchObject({ status: 'skipped', reason: 'no_room' })
-    expect(read).not.toHaveBeenCalled()
+    expect(full.social?.reason).not.toBe('no_room')
+    expect(read).toHaveBeenCalled()
+    expect(read.mock.calls.length).toBeLessThanOrEqual(2)
+    // And a post that reads is pooled past the cap.
+    googleWithPosts()
+    const reads = vi.fn(async (postUrl: string) => ({ imageUrl: `https://scontent.cdninstagram.com/${postUrl.length}.jpg`, kind: 'image' as const }))
+    const pooled = await runPhotoDeskSearch({ ...runParams(), verifiedCandidates, briefs, socialPosts: { read: reads }, coveredSlides: () => new Set([1]), stock: { coveredAfter: () => new Set() } })
+    expect(pooled.social).toMatchObject({ status: 'searched' })
+    expect(pooled.social?.added).toBeGreaterThanOrEqual(1)
+    expect(pooled.candidates.length).toBeGreaterThan(PHOTO_DESK_MAX_CANDIDATES)
   })
 
   it('review — a round that runs out of time adds nothing, and its record is not changed by what finishes later', async () => {

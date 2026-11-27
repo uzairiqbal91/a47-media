@@ -43,7 +43,8 @@ import { interleaveLibraryQueries, photoLibraryQueries, type PhotoLibraryQueries
  *     its places and named subjects;
  *  3. the pool is cited photos first, then the event/entity web photos and the library photos taken
  *     in turn (so neither crowds the other out), then the broader web photos, capped at
- *     {@link PHOTO_DESK_MAX_CANDIDATES}, with paid stock dropped;
+ *     {@link PHOTO_DESK_MAX_CANDIDATES}, with paid stock dropped (the later rounds add bounded extras past the cap:
+ *     the social round's posts, the try-harder and the stock rounds' photos);
  *  4. only the new photos go to the matcher again (`extendCarouselImageMatch`, in batches), while
  *     every candidate is downloaded once and measured (size, dHash, sharpness per window size).
  */
@@ -382,7 +383,9 @@ export function googlePhotoFates(params: {
  * post (a reel, a Facebook video, TikTok) is never read or taken. Every desk check still decides: an outlet's designed
  * post (a headline, a logo) is refused as watermarked. A post from the person's own account goes first, but whose
  * account it is is never evidence of who is in the photo: only the post's own caption is its source words. Its spend
- * is the reader's own Apify ledger row.
+ * is the reader's own Apify ledger row. Its posts are a bounded extra OUTSIDE {@link PHOTO_DESK_MAX_CANDIDATES} (staging
+ * fa6dc9df: the first round fills the cap on most decks). Not run when the cited photos alone fill the cap: that early
+ * return searches nothing (a known gap, ENG-2444).
  */
 export interface SocialRoundRecord {
   status: 'searched' | 'skipped' | 'timed_out' | 'failed'
@@ -912,15 +915,15 @@ export async function runPhotoDeskSearch(params: {
       const confirmed = confirmedPeople([{ position }])
       return confirmed.length > 0 ? confirmed : params.briefs?.get(position)?.people ?? []
     }
-    // Review — never past the pool's cap (the operator's photos aside, as in the first round): no read with no room.
-    const room = PHOTO_DESK_MAX_CANDIDATES - result.candidates.filter((candidate) => !params.isOperatorCandidate(candidate)).length
-    if (room <= 0) return { ...result, social: { status: 'skipped', reason: 'no_room', slides: bareSlides, posts: [], added: 0 } }
+    // Staging 27 Nov (variant fa6dc9df): the first round fills the pool's cap on most decks, so a cap on this round made
+    // it skip as `no_room` exactly where it is for (a bare person slide). Its posts are a bounded extra outside the cap:
+    // at most SOCIAL_MAX_POSTS a carousel, read only for person slides still without a photo.
     const picks = pickSocialPosts({
       slides: bare.map((slide) => ({ position: slide.position, queries: slide.queries, people: peopleOf(slide.position) })),
       queries: google.queries,
       socialByQuery,
       excluded: (postUrl) => seenPages.has(postUrl),
-      max: Math.min(SOCIAL_MAX_POSTS, room),
+      max: SOCIAL_MAX_POSTS,
     })
     if (picks.length === 0) return { ...result, social: { status: 'skipped', reason: 'no_social_posts', slides: bareSlides, posts: [], added: 0 } }
     const startedAt = Date.now()
