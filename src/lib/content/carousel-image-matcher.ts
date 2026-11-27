@@ -379,6 +379,23 @@ export function readMatcherReply(value: unknown): { rows: MatcherReplyRow[]; row
   return { rows: read, rowProblems, scoreProblems }
 }
 
+/** The id prefix of every photo a web search found (Google Images, social posts, the visual search), never a cited source's. */
+const WEB_SEARCH_PHOTO_PREFIX = 'visual-search-image-'
+
+/**
+ * ENG-2444 (staging 65c1c837, 27 Nov) — what the matcher is told about where a photo came from. A web-search photo's page
+ * title and address name whoever the search asked for ("thebusinessyear.com/interview/mattar-al-tayer/"), so the matcher
+ * "recognised" Mattar Al Tayer in a portrait of another man and the right-person check placed it as confirmed. Such a photo
+ * gives only its site; its page still has to name the person (`rightPersonCheck`), and a face nobody recognised goes to
+ * the two-site comparison (`settlePagePortraits`). A cited source's photo is unchanged. PURE.
+ */
+export function provenanceForMatcher(candidate: Pick<CarouselImageCandidate, 'id' | 'sourceName' | 'sourceUrl' | 'outlet'>): { source_name?: string; source_url: string } {
+  if (!candidate.id.startsWith(WEB_SEARCH_PHOTO_PREFIX)) return { source_name: candidate.sourceName, source_url: candidate.sourceUrl }
+  let host = ''
+  try { host = new URL(candidate.sourceUrl).hostname.replace(/^www\./, '') } catch { /* an unreadable address gives no site */ }
+  return { source_name: host || undefined, source_url: host ? `https://${host}/` : '' }
+}
+
 const MATCHER_SYSTEM = `You are the photo editor for a factual Instagram news carousel.
 Analyze each numbered candidate image, then score how well it illustrates each numbered slide.
 
@@ -824,12 +841,9 @@ async function scoreCandidates(
 ${JSON.stringify(slides)}
 
 Candidate images are attached in candidate_index order, starting at 0.
+A photo found by web search gives only its site: who is in it must come from the frame itself.
 Candidate provenance:
-${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
-  candidate_index,
-  source_name: candidate.sourceName,
-  source_url: candidate.sourceUrl,
-})))}
+${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({ candidate_index, ...provenanceForMatcher(candidate) })))}
 
 Return:
 {"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"collage":false,"violence":false,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`
