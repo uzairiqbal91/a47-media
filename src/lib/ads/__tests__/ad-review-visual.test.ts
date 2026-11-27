@@ -136,6 +136,57 @@ describe('visualCheck', () => {
     }
   })
 
+  it('ENG-2226: asks for steps shown before the step they need, and not for a result-first opening or a reveal', () => {
+    for (const system of [AD_REVIEW_SYSTEM, REEL_REVIEW_SYSTEM]) {
+      expect(system).toContain('a step shown before the step it needs, inside one continuous run of shots')
+      expect(system).toContain('Give that issue "order":true.')
+      expect(system).toContain('a before-and-after, or a reveal is')
+      expect(system).toContain('never a detail inside one shot such as steam, a level or a colour')
+      expect(system).toContain('Wrong order is not a method that would fail in real life: only judge which step')
+    }
+  })
+
+  it('ENG-2226: a step out of order warns by default, reads apart from other mistakes and keeps its mark', () => {
+    const outOfOrder = {
+      pass: false,
+      reason: 'Out of order.',
+      issues: [{ at: '0:02', what: 'The cake is sliced and eaten before it goes into the oven', serious: true, order: true }],
+    }
+    expect(visualCheck(outOfOrder)).toEqual({
+      pass: true,
+      status: 'warn',
+      whyNotFail: 'Visual quality is set to warn, not fail.',
+      reason: 'Steps out of order: The cake is sliced and eaten before it goes into the oven.',
+      at: '0:02',
+      issues: [{ at: '0:02', what: 'Steps out of order: The cake is sliced and eaten before it goes into the oven', order: true }],
+    })
+    // With the switch on it fails, like any other serious visual mistake.
+    expect(visualCheck(outOfOrder, true)).toMatchObject({ pass: false })
+  })
+
+  it('ENG-2226: a step out of order is serious even when the model marks it small or leaves serious out', () => {
+    for (const serious of [false, undefined]) {
+      const check = visualCheck({ pass: true, reason: 'Fine.', issues: [{ at: '0:04', what: 'A drink is sipped before it is poured', serious, order: true }] })
+      expect(check).toMatchObject({ status: 'warn', issues: [{ order: true }] })
+    }
+  })
+
+  it('ENG-2226: other mistakes carry no order mark, and both kinds are listed together', () => {
+    const check = visualCheck({
+      pass: false,
+      reason: 'Two mistakes.',
+      issues: [
+        { at: '0:01', what: 'The hand passes through the jar', serious: true },
+        { at: '0:05', what: 'The pack is used before it is opened', serious: true, order: true },
+      ],
+    })
+    expect(check.issues).toEqual([
+      { at: '0:01', what: 'The hand passes through the jar' },
+      { at: '0:05', what: 'Steps out of order: The pack is used before it is opened', order: true },
+    ])
+    expect(check.reason).toBe('The hand passes through the jar at 0:01; Steps out of order: The pack is used before it is opened at 0:05.')
+  })
+
   it('asks the model to mark each mistake serious or not', () => {
     expect(AD_REVIEW_SYSTEM).toContain('"serious":true')
     expect(AD_REVIEW_SYSTEM).toContain('"serious" is false for everything else')
