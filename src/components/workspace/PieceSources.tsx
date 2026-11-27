@@ -109,6 +109,10 @@ export function PieceSources({
       {slidePhotos && slidePhotos.length > 0 && (
         <div className="space-y-1.5">
           <p className="type-micro uppercase text-muted-foreground">Why each photo</p>
+          {/* ENG-2448 — in-app help for the picture standard (ENG-2441): what the tags mean and what a swap does. */}
+          <p className="type-micro text-muted-foreground" data-testid="slide-photo-help">
+            We use a real photo first, cleaned or extended only when needed, and AI last. The tag on each slide says which. &ldquo;Use this photo&rdquo; swaps in another photo that also passed the checks: only that slide is painted again.
+          </p>
           <ul className="space-y-2.5">
             {slidePhotos.map((slide) => (
               <li key={slide.position} className="text-xs" data-testid={`slide-photo-${slide.position}`}>
