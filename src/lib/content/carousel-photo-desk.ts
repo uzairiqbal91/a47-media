@@ -788,7 +788,10 @@ export function checkPhotoForSlide(params: {
     const threshold = isSourceVideoStillCandidate(params.candidate) ? PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL : PHOTO_DESK_MIN_SHARPNESS
     // ENG-2445 — a photo the fix round mended is made at 2K and checked against its original: with no enlargement left
     // for the slide, its softness is the scene's own (staging dc390868: a crisp portrait before a soft stage read 33).
-    const mendedUnenlarged = params.candidate.photoFix !== undefined && size.coverScale <= 1
+    // Review of #2881 — only a mend whose original was not itself too soft (`soft`), and only when the slide enlarges
+    // it not at all (the raw scale: the recorded one is rounded).
+    const rawCoverScale = Math.max(window.width / Math.max(1, m.width), window.height / Math.max(1, m.height))
+    const mendedUnenlarged = params.candidate.photoFix !== undefined && params.candidate.photoFix.soft !== true && rawCoverScale < 1
     const sharp = sharpness >= threshold || mendedUnenlarged
     checks.sharpness = { score: sharpness, threshold, pass: sharp, window: photoWindowKey(window), ...(mendedUnenlarged ? { mended: true } : {}) }
     if (!sharp) failed.push('sharpness')

@@ -84,6 +84,8 @@ export interface FixablePhoto {
   score: number
   /** A clean: the printed text the matcher read on the photo, named in the prompt. */
   overlayText?: string
+  /** Review of #2881 — the original failed the desk for softness: its mend is still held to the sharpness bar. */
+  soft?: boolean
 }
 
 /**
@@ -117,6 +119,7 @@ export function pickFixablePhotos(params: {
         candidateId: verdict.candidateId,
         recipe: (params.cleanable.has(verdict.candidateId) ? 'clean' : 'upscale') as PhotoFixRecipe,
         score: params.scoreOf(slide, verdict.candidateId),
+        ...(verdict.failed.includes('sharpness') ? { soft: true } : {}),
         ...(params.cleanable.has(verdict.candidateId) && params.overlayTextOf?.(verdict.candidateId) ? { overlayText: params.overlayTextOf(verdict.candidateId) } : {}),
       }))
       .sort((a, b) => b.score - a.score)

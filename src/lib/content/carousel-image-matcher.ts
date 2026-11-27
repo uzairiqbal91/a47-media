@@ -96,9 +96,10 @@ export interface CarouselImageCandidate extends ResolvedSourceImage {
   quotedSpeaker?: string
   /**
    * ENG-2445 — a photo mended by the fix round (its outlet's mark removed, or enlarged to 2K), stored at `imageUrl`:
-   * the recipe, the original's id and its own address. Its page, outlet and credit stay the original's.
+   * the recipe, the original's id and its own address, and whether the original failed the desk for softness (`soft`:
+ * the mend is then held to the sharpness bar). Its page, outlet and credit stay the original's.
    */
-  photoFix?: { recipe: 'clean' | 'upscale'; from: string; originalImageUrl: string }
+  photoFix?: { recipe: 'clean' | 'upscale'; from: string; originalImageUrl: string; soft?: boolean }
 }
 
 export interface CarouselImageAnalysis {
