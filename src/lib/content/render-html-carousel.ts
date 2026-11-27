@@ -235,12 +235,14 @@ import { coverScopeAfterRender } from '@/lib/content/cover-scope'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import {
   BRAND_PRODUCT_CANDIDATE_ID,
+  BRAND_PRODUCT_NOT_SHOWN_CODE,
   BRAND_PRODUCT_PHOTO_CODE,
   CLOSING_WITHOUT_PRODUCT_CODE,
   OTHER_PRODUCT_PHOTO_DROPPED_CODE,
   brandProductAsset,
   brandProductDeckNote,
   brandProductDrawNote,
+  brandProductNoProductNote,
   brandProductOf,
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
@@ -3714,6 +3716,8 @@ export async function loadHtmlCarouselContext(
   const brandProductAssets = new Map<number, ReturnType<typeof brandProductAsset>>()
   const droppedFoundPhotos = new Map<number, string>()
   const guardedSlides = new Set<number>()
+  /** ENG-2330 — painted slides about one of the brand's products that no saved photo shows: held for a person. */
+  const productNotShown = new Set<number>()
   let brandProductDeck: BrandProductDeck | undefined
   /** The photo itself would be on the slide, not a picture painted from it. */
   // ENG-2421 (Andre, 27 Nov) — on a painted deck the saved photo is the painter's guide on every product slide, each its
@@ -3779,6 +3783,13 @@ export async function loadHtmlCarouselContext(
       assignmentByPosition.delete(position)
     }
     for (const position of brandProduct.plan.ownOther.keys()) if (!keptForOperatorOrPerson(position)) guardedSlides.add(position)
+    // ENG-2330 (Andre, 27 Nov) — on a painted deck the product is only ever painted from its saved photo: a slide about
+    // one the photos do not show is painted with no product (never a blank look-alike) and held for a person to fix.
+    const paintsProductOnly = options.prewarmPainterReferences !== undefined && !deckPhotoAsk
+    if (paintsProductOnly) for (const position of guardedSlides) if (brandProduct.plan.ownOther.has(position)) productNotShown.add(position)
+    const withoutProduct = new Set(paintsProductOnly
+      ? [...brandProduct.plan.withoutProduct, ...productNotShown].filter((position) => !brandProductAssets.has(position) && !keptForOperatorOrPerson(position))
+      : [])
     const found = [...realAssetsByPosition].filter(([position]) => guardedSlides.has(position)).flatMap(([position, placed]) => {
       const slide = slideDrafts.find((draft) => draft.position === position)
       return [placed.resolvedImageUrl, ...(placed.extraResolvedImageUrls ?? [])].flatMap((url) => {
@@ -3801,7 +3812,9 @@ export async function loadHtmlCarouselContext(
     }
     brandProductDeck = {
       brandName,
+      products: brandProduct.plan.products,
       guarded: guardedSlides,
+      ...(withoutProduct.size > 0 ? { withoutProduct } : {}),
       ...(drawFrom.size > 0 ? { drawFrom } : {}),
       record: {
         plan: brandProduct.plan.status,
@@ -3816,6 +3829,7 @@ export async function loadHtmlCarouselContext(
         : {}),
       ...(sceneSlides.length > 0 ? { product_scenes: sceneSlides } : {}),
         ...(brandProduct.plan.ownOther.size > 0 ? { other_product_of_brand: [...brandProduct.plan.ownOther].map(([position, why]) => ({ position, why })) } : {}),
+        ...(withoutProduct.size > 0 ? { no_product_painted: [...withoutProduct].sort((a, b) => a - b) } : {}),
         found_photos: check.status,
         ...(check.error ? { found_photos_error: check.error } : {}),
         ...(droppedFoundPhotos.size > 0 ? { dropped: [...droppedFoundPhotos].map(([position, why]) => ({ position, why })) } : {}),
@@ -3823,6 +3837,7 @@ export async function loadHtmlCarouselContext(
     }
   }
   const brandProductNoteFor = (position: number): string | undefined => {
+    if (brandProductDeck?.withoutProduct?.has(position)) return brandProductNoProductNote(brandProductDeck)
     if (!brandProductDeck || !guardedSlides.has(position)) return undefined
     const drawn = brandProductDeck.drawFrom?.get(position)
     return drawn ? `${brandProductDeckNote(brandProductDeck)} ${drawn.note}` : brandProductDeckNote(brandProductDeck)
@@ -4091,6 +4106,9 @@ export async function loadHtmlCarouselContext(
         : {}),
       ...(droppedFoundPhotos.has(slide.position) && !brandProductOf(resolved.asset)
         ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), OTHER_PRODUCT_PHOTO_DROPPED_CODE])) } }
+        : {}),
+      ...(productNotShown.has(slide.position) && !brandProductOf(resolved.asset)
+        ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), ...(droppedFoundPhotos.has(slide.position) ? [OTHER_PRODUCT_PHOTO_DROPPED_CODE] : []), BRAND_PRODUCT_NOT_SHOWN_CODE])) } }
         : {}),
       styleArchetypeId: archetype.id,
       styleArchetypeRole: archetype.role,

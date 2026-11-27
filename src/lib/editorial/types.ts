@@ -497,6 +497,8 @@ export const HELD_REASONS = {
   slideWordsHardToRead: 'slide_words_hard_to_read',
   /** ENG-2376 — the logo sits on words of a slide's copy, and no clear place was found for it. */
   logoOverWords: 'logo_over_words',
+  /** ENG-2330 — a painted slide is about one of the brand's products that no saved photo shows: it shows no product. */
+  brandProductNotShown: 'brand_product_not_shown',
   /** ENG-2337 — a slide's words are in a script the template cannot draw. */
   slideScriptNotDrawn: 'slide_script_not_drawn',
   /** ENG-2413 — a template slide's second line of text was too long for its box and ends on "…". */
@@ -607,6 +609,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.coverWordsHardToRead,
   HELD_REASONS.slideWordsHardToRead,
   HELD_REASONS.logoOverWords,
+  HELD_REASONS.brandProductNotShown,
   HELD_REASONS.slideScriptNotDrawn,
   HELD_REASONS.secondaryLineShortened,
   HELD_REASONS.sourceVideoFrameNeedsCheck,
