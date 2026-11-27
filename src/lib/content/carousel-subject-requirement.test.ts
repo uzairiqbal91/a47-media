@@ -1763,3 +1763,21 @@ describe('a job title before a name is not part of it (ENG-2433)', () => {
     expect(properNounPhrases('Promoter Sia Farr confirmed the date')).not.toContain('Promoter Sia Farr')
   })
 })
+
+describe('ENG-2433 review — a job word splits nothing else', () => {
+  it('a job word inside a show\'s or an event\'s name is part of it', () => {
+    expect(properNounPhrases('Top Chef Middle East returns to Dubai')).not.toContain('Middle East')
+    expect(properNounPhrases('Top Chef Middle East returns to Dubai')).toContain('Top Chef Middle East')
+  })
+
+  it('a leading "Sultan" stays in the name a headline opens', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Sultan Al Jaber opens the climate summit',
+      articleSummary: 'Sultan Al Jaber opened the summit in Dubai.',
+      verifiedSources: [{ title: 'Sultan Al Jaber opens summit', excerpt: 'Sultan Al Jaber opened the summit.' }],
+      slides: [{ position: 1, headline: 'Sultan Al Jaber' }],
+    })
+    expect(requirement.protectedEntities).toContain('Sultan Al Jaber')
+    expect(requirement.protectedEntities).not.toContain('Al Jaber')
+  })
+})
