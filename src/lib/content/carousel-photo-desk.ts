@@ -683,16 +683,40 @@ export type PhotoDeskRecord =
   | {
       outcome: 'no_photo_passed'
       considered: number
-      rejected: Array<{ candidate_id: string; source_url?: string; failed: PhotoDeskCheck[]; person_refused_on?: PersonRefusal }>
+      rejected: Array<{ candidate_id: string; source_url?: string; failed: PhotoDeskCheck[]; person_refused_on?: PersonRefusal; reading?: PersonPhotoReading }>
       /**
        * ENG-2245 — the photos found for this slide that never reached the desk's checks, and why (a gate refusal's
        * codes, or the match score under the bar): "0 considered" is never silent. Count, and up to 4 examples.
        */
       screened_out?: number
-      screened?: Array<{ candidate_id: string; source_url?: string; why: string[] }>
+      screened?: Array<{ candidate_id: string; source_url?: string; why: string[]; reading?: PersonPhotoReading }>
       /** ENG-1841 — this slide's photo showed what another slide's shows, and no other photo passed. */
       scene_repeat?: PhotoSceneRepeatNote
     }
+
+/**
+ * ENG-2444 — what the matcher read off a photo of people refused on a named-person slide, kept on the slide's photo desk
+ * record (`reading`), these photos listed before the other refusals. Staging cdd9b9aa (27 Nov): two Business Year photos
+ * were refused on Mattar Al Tayer's slide with nothing on the record to say why; read again offline, Google's large images
+ * for that page were the sidebar portraits of other interviewees, each read as "not him" (`named_portrait` 0), which
+ * alone kept a stranger's face off the slide: a page's caption is no proof of whose face a found image is.
+ */
+export interface PersonPhotoReading {
+  /** The names the matcher read off the frame (at most 6). */
+  entities: string[]
+  /** How many main people it counted. */
+  prominent_people?: number
+  /** Whether it saw anyone identifiable. */
+  identifiable_people: boolean
+  /** Its share of the slide's names it saw. */
+  entity_match?: number
+  /** Its own `named_portrait` answer (0..1), when the slide was asked. */
+  named_portrait?: number
+  /** That answer made it a portrait candidate BEFORE the gate (the gate then refused it): never a portrait placement. */
+  portrait_candidate?: true
+  /** Its reason, at most 200 characters. */
+  rationale?: string
+}
 
 /** ENG-1841 — why a slide gave up the photo it was first given: it repeated slide `of`'s picture. */
 export interface PhotoSceneRepeatNote {
@@ -962,6 +986,8 @@ export function assignWithPhotoDesk(params: {
   screened?: ReadonlyArray<{ slidePosition: number; candidateId: string; why: string[] }>
   /** ENG-2444 phase 2b — each slide's picture brief kind, for the slides that have a brief. */
   briefKindFor?: (position: number) => PictureBriefKind | undefined
+  /** ENG-2444 — every scored pair, gate-refused included: a named-person slide's refused person photos record their reading. */
+  scores?: ReadonlyArray<CarouselSlideImageScore>
 }): {
   assignments: CarouselImageAssignment[]
   verdicts: PhotoDeskPairVerdict[]
@@ -1080,21 +1106,50 @@ export function assignWithPhotoDesk(params: {
       reusedStill: reused.get(assignment.slidePosition),
     }))
   }
+  const scoreByPair = new Map((params.scores ?? []).map((score) => [`${score.slidePosition}:${score.candidateId}`, score]))
+  /** ENG-2444 — the matcher's reading of a photo of people on a named-person slide (undefined for any other). */
+  const readingOf = (position: number, candidateId: string): PersonPhotoReading | undefined => {
+    const analysis = analysisById.get(candidateId)
+    if (requirementByPosition.get(position)?.kind !== 'named_person' || !photoShowsPerson(analysis)) return undefined
+    const score = scoreByPair.get(`${position}:${candidateId}`)
+    return {
+      entities: analysis!.entities.slice(0, 6),
+      ...(analysis!.prominentPeople !== undefined ? { prominent_people: analysis!.prominentPeople } : {}),
+      identifiable_people: analysis!.depictsIdentifiablePeople,
+      ...(score ? { entity_match: score.entityMatch } : {}),
+      ...(score?.namedPortraitReading !== undefined ? { named_portrait: score.namedPortraitReading } : {}),
+      ...(score?.namedPortrait ? { portrait_candidate: true as const } : {}),
+      // Cut by code points, never inside a character (Arabic, emoji).
+      ...(score?.rationale ? { rationale: Array.from(score.rationale).slice(0, 200).join('') } : {}),
+    }
+  }
+  const withReading = <T extends object>(entry: T, position: number, candidateId: string): T & { reading?: PersonPhotoReading } => {
+    const reading = readingOf(position, candidateId)
+    return reading ? { ...entry, reading } : entry
+  }
   for (const slide of params.slides) {
     if (records.has(slide.position)) continue
+    // ENG-2444 — the photos of people first (in their order), as in `screened`: the four examples are where a refused face is looked for.
     const rejected = verdicts
       .filter((verdict) => verdict.slidePosition === slide.position && !verdict.pass)
+      .map((verdict, index) => ({ verdict, index, person: readingOf(slide.position, verdict.candidateId) !== undefined }))
+      .sort((a, b) => Number(b.person) - Number(a.person) || a.index - b.index)
+      .map((entry) => entry.verdict)
       .slice(0, 4)
       .map((verdict) => {
         const refusedOn = verdict.failed.includes(PERSON_REFUSED_ON_ANOTHER_SLIDE) ? personRefused.get(verdict.candidateId) : undefined
-        return {
+        return withReading({
           candidate_id: verdict.candidateId,
           source_url: candidateById.get(verdict.candidateId)?.sourceUrl,
           failed: verdict.failed,
           ...(refusedOn ? { person_refused_on: refusedOn } : {}),
-        }
+        }, slide.position, verdict.candidateId)
       })
+    // ENG-2444 — the photos of people first: the four examples are where a refused face is looked for.
     const screened = (params.screened ?? []).filter((pair) => pair.slidePosition === slide.position)
+      .map((pair, index) => ({ pair, index, person: readingOf(slide.position, pair.candidateId) !== undefined }))
+      .sort((a, b) => Number(b.person) - Number(a.person) || a.index - b.index)
+      .map((entry) => entry.pair)
     records.set(slide.position, {
       outcome: 'no_photo_passed',
       considered: verdicts.filter((verdict) => verdict.slidePosition === slide.position).length,
@@ -1102,7 +1157,7 @@ export function assignWithPhotoDesk(params: {
       ...(screened.length > 0
         ? {
             screened_out: screened.length,
-            screened: screened.slice(0, 4).map((pair) => ({ candidate_id: pair.candidateId, source_url: candidateById.get(pair.candidateId)?.sourceUrl, why: pair.why })),
+            screened: screened.slice(0, 4).map((pair) => withReading({ candidate_id: pair.candidateId, source_url: candidateById.get(pair.candidateId)?.sourceUrl, why: pair.why }, slide.position, pair.candidateId)),
           }
         : {}),
     })

@@ -35,6 +35,7 @@ import {
   PERSON_ON_NON_PERSON_SLIDE,
   PERSON_REFUSED_ON_ANOTHER_SLIDE,
   PHOTO_IS_COLLAGE,
+  type PhotoDeskRecord,
 } from '@/lib/content/carousel-photo-desk'
 import { assignCarouselImages, type CarouselImageAnalysis, type CarouselImageAssignment, type CarouselImageCandidate, type CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
 import { carouselEntityKey, PERSON_NAMED_BY_SHORT_NAME, readableAddress, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
@@ -606,6 +607,73 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
         { candidate_id: 'weak', source_url: 'https://news.example/weak', why: ['match_score_below_bar:0.31'] },
       ],
     })
+  })
+  it('ENG-2444 — a named-person slide\'s refused photos of people say what the matcher read, listed first (staging cdd9b9aa)', () => {
+    // The Business Year's page for Mattar Al Tayer, as Google gave it on 27 Nov: its large images are other interviewees.
+    const page = 'https://thebusinessyear.com/interview/mattar-al-tayer/?srsltid=AY6E962KRhAEndmAy_B40ClV1pqo_PdUK9V3uzxjbuVPUwZLgyRtuES8'
+    const mattar: CarouselSubjectRequirement = {
+      position: 2, kind: 'named_person', protectedEntities: ['Ministry', 'Energy', 'Al Nahda', 'Mattar Al Tayer'], identityEntities: ['Mattar Al Tayer'],
+      storyEntities: ['Mattar Al Tayer'], requiresExactEvent: false, reasonCodes: [],
+    }
+    const stranger = { ...candidate('google-2-2'), sourceUrl: page }
+    const reading: CarouselSlideImageScore = {
+      slidePosition: 2, candidateId: 'google-2-2', semanticRelevance: 0.1, entityMatch: 0, sameEvent: false, totalScore: 0.12,
+      namedPortraitReading: 0, rationale: 'This person is not Mattar Al Tayer.', reasonCodes: ['identity_evidence_unavailable'],
+    }
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 2, headline: 'Mattar Al Tayer’s RTA connection' }],
+      candidates: [candidate('road'), stranger],
+      eligible: [],
+      analyses: [analysis('road', { depictsIdentifiablePeople: false, prominentPeople: 0 }), analysis('google-2-2', { entities: [], depictsIdentifiablePeople: true, prominentPeople: 1 })],
+      measurements: new Map(),
+      windowFor: () => WINDOW,
+      requirements: [mattar],
+      minScore: 0.5,
+      scores: [reading],
+      screened: [
+        { slidePosition: 2, candidateId: 'road', why: ['match_score_below_bar:0.15'] },
+        { slidePosition: 2, candidateId: 'google-2-2', why: ['identity_evidence_unavailable'] },
+      ],
+    })
+    const record = result.records.get(2) as Extract<PhotoDeskRecord, { outcome: 'no_photo_passed' }>
+    expect(record.screened).toEqual([
+      {
+        candidate_id: 'google-2-2', source_url: page, why: ['identity_evidence_unavailable'],
+        reading: { entities: [], prominent_people: 1, identifiable_people: true, entity_match: 0, named_portrait: 0, rationale: 'This person is not Mattar Al Tayer.' },
+      },
+      { candidate_id: 'road', source_url: 'https://news.example/road', why: ['match_score_below_bar:0.15'] },
+    ])
+  })
+
+  it('ENG-2444 review — refused photos the desk checked list people first too; a long reason is cut by characters; a pre-gate portrait is only a candidate', () => {
+    const mattar: CarouselSubjectRequirement = {
+      position: 2, kind: 'named_person', protectedEntities: ['Mattar Al Tayer'], identityEntities: ['Mattar Al Tayer'],
+      storyEntities: ['Mattar Al Tayer'], requiresExactEvent: false, reasonCodes: [],
+    }
+    // Emoji take two UTF-16 units: a cut by units would keep fewer characters, or split one.
+    const reason = '😀 ليس هو '.repeat(40)
+    const pair = (candidateId: string, over: Partial<CarouselSlideImageScore> = {}): CarouselSlideImageScore => ({
+      slidePosition: 2, candidateId, semanticRelevance: 0.2, entityMatch: 0, sameEvent: false, totalScore: 0.2, rationale: '', reasonCodes: [], ...over,
+    })
+    const scores = [pair('road-1'), pair('road-2'), pair('road-3'), pair('road-4'), pair('face', { namedPortrait: true, namedPortraitReading: 0.9, rationale: reason })]
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 2, headline: 'Mattar Al Tayer' }],
+      candidates: ['road-1', 'road-2', 'road-3', 'road-4', 'face'].map((id) => candidate(id)),
+      eligible: scores,
+      analyses: [...['road-1', 'road-2', 'road-3', 'road-4'].map((id) => analysis(id, { depictsIdentifiablePeople: false, prominentPeople: 0 })), analysis('face', { entities: [], depictsIdentifiablePeople: true, prominentPeople: 1 })],
+      measurements: new Map(),
+      windowFor: () => WINDOW,
+      requirements: [mattar],
+      minScore: 0.5,
+      scores,
+    })
+    const record = result.records.get(2) as Extract<PhotoDeskRecord, { outcome: 'no_photo_passed' }>
+    expect(record.rejected.map((entry) => entry.candidate_id)).toEqual(['face', 'road-1', 'road-2', 'road-3'])
+    const reading = record.rejected[0].reading!
+    expect(reading).toMatchObject({ named_portrait: 0.9, portrait_candidate: true })
+    expect(reading).not.toHaveProperty('portrait')
+    expect(Array.from(reading.rationale!)).toHaveLength(200)
+    expect(reading.rationale).toBe(Array.from(reason).slice(0, 200).join(''))
   })
 })
 
