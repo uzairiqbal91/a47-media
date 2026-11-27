@@ -1,6 +1,6 @@
 import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, NO_MADE_UP_ARTWORK, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT, PERSON_SKETCH_RULE, personLikenessNames, personLikenessRule, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
 import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
-import { composedSlideLabelAvoid, likenessLabelApplies, stampAiImageLabel } from '@/lib/content/ai-image-label'
+import { composedSlideLabelAvoid, likenessLabelApplies, photoStyleLabelApplies, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -130,6 +130,9 @@ import {
   ILLUSTRATIONS_BY_REQUEST_CODE,
   PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE,
   noPhotoPictureRegister,
+  landmarkDrawnAmongPhotos,
+  LANDMARK_DRAWN_AMONG_PHOTOS_CODE,
+  LANDMARK_DRAWN_CODE,
   type NoPhotoArtworkBy,
   type NoPhotoPictureRegister,
   summarizeCarouselQa,
@@ -195,6 +198,7 @@ import {
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
 import { classifyCarouselEntities, type CarouselEntityClassification } from '@/lib/content/carousel-entity-classifier'
+import { landmarksNamedIn } from '@/lib/content/carousel-landmarks'
 import {
   inspectCarouselSemanticAssignments,
   replayAssignedPhoto,
@@ -3957,6 +3961,14 @@ export async function loadHtmlCarouselContext(
     const pictureStartedAt = Date.now()
     const requirement = requirementByPosition.get(slide.position)
     const fallbackReason = fallbackReasonFor(slide)
+    // ENG-2431 (Andre, 27 Nov) — a slide naming a real venue or landmark gets a drawing, never a photo-style picture of it.
+    const namesLandmark = landmarksNamedIn([slide.headline, slide.body, slideSubjects.get(slide.position)].filter(Boolean).join('. '), subjectEntityClassification).length > 0
+    const landmarkCodes = (resolved: { resolvedImageUrl?: string; asset: { assetType: string; imageRegister?: string } }) => (
+      namesLandmark && resolved.resolvedImageUrl && resolved.asset.assetType === 'ai_fallback' && resolved.asset.imageRegister === 'illustration'
+        && noPhotoPictureRegister({ photoPolicy, noIllustrations }) === 'photographic'
+        ? [LANDMARK_DRAWN_CODE, ...(landmarkDrawnAmongPhotos({ photoPolicy, noIllustrations, namesLandmark }) ? [LANDMARK_DRAWN_AMONG_PHOTOS_CODE] : [])]
+        : []
+    )
     return resolveAiAsset({
       position: slide.position,
       total: slideDrafts.length,
@@ -4006,8 +4018,12 @@ export async function loadHtmlCarouselContext(
       attribution: runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null),
       // ENG-1358 — photographic for every deck but "illustrations only" (after ENG-1162's later photo
       // ask) and a "no illustrations" deck, whose allowed artwork (ENG-917) stays illustrated.
-      pictureRegister: noPhotoPictureRegister({ photoPolicy, noIllustrations }),
+      pictureRegister: noPhotoPictureRegister({ photoPolicy, noIllustrations, namesLandmark }),
     }).then((resolved) => (
+      landmarkCodes(resolved).length > 0
+        ? { ...resolved, asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), ...landmarkCodes(resolved)])) } }
+        : resolved
+    )).then((resolved) => (
       // ENG-2231 review — a note naming someone the classifier could not place: the slide goes to review.
       unconfirmedNoteNamesFor(slide.position).length > 0 && allowRealPeople !== true
         ? { ...resolved, asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])) } }
@@ -7441,7 +7457,9 @@ async function renderHtmlCarouselForRunInScope(
       // photo-real) gets its "AI-generated image" label, clear of its words and logo; a label that could not be
       // drawn is on the slide's record for the reviewer.
       // The Satori composer always places a resolved picture (only the deck-template composer can drop one).
+      // ENG-2431 — a likeness, or a photo-style AI picture: either reads as a real photo, so it is labelled.
       const likenessLabel = likenessLabelApplies({ resolvedImageUrl: slide.resolvedImageUrl, personLikeness: slide.asset.personLikeness })
+        || photoStyleLabelApplies({ resolvedImageUrl: slide.resolvedImageUrl, asset: slide.asset })
         ? await stampAiImageLabel(compose.composite, {
             avoid: composedSlideLabelAvoid({
               width: context.input.width,
