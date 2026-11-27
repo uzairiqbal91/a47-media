@@ -168,3 +168,20 @@ describe('ENG-2424 — review of #2834', () => {
     expect(note).not.toContain('same side')
   })
 })
+
+describe('ENG-2421 (Andre, 27 Nov) — a slide about a lid the photo does not show is the whole product, turned toward it', () => {
+  const bottle = { position: 3, product: 'green Everflask bottle with a loop cap', parts: ['cap', 'handle', 'body', 'logo'] }
+  const choice = { part: 'chug lid', angle: 'top', surface: 'granite ledge' }
+  it('never a close-up of the lid alone, whether the planner asked for one or the plan marked the slide', () => {
+    expect(productViewFrom(choice, bottle)?.subject).toBe('the whole product, all of it in the picture, framed toward its chug lid, angle: top, on granite ledge')
+    expect(productViewFrom(choice, bottle)?.part).toBeUndefined()
+    expect(productViewFrom({ ...choice, part: '' }, { ...bottle, focus: 'straw lid' })?.subject).toContain('the whole product, all of it in the picture, framed toward its straw lid')
+  })
+  it('a part its photo shows, or any other part (ENG-2424), is still a close-up', () => {
+    expect(productViewFrom({ ...choice, part: 'cap' }, bottle)?.subject).toMatch(/^a close-up of its cap/)
+    expect(productViewFrom({ ...choice, part: 'base' }, bottle)?.subject).toMatch(/^a close-up of its base/)
+  })
+  it('review — when the photo\'s parts are unknown, a lid close-up is kept as before', () => {
+    expect(productViewFrom(choice, { ...bottle, parts: undefined })?.subject).toMatch(/^a close-up of its chug lid/)
+  })
+})

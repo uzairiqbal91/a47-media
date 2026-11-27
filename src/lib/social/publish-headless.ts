@@ -426,6 +426,9 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: PERSON_NAMED_BY_SHORT_NAME, hold: HELD_REASONS.shortNameNeedsCheck, carouselOnly: false, message: 'One slide\'s photo was found under a shorter form of the person\'s name — check it really is them before it publishes.' },
   // ENG-2337 — words in a script the template cannot draw (Urdu and Arabic it can). Before the template hold it always comes with.
   { qaCode: 'undrawable_script', hold: HELD_REASONS.slideScriptNotDrawn, carouselOnly: true, message: 'One slide has words in a script we can\'t draw properly — retry that slide or change its words before it publishes.' },
+  // ENG-2430 (Andre, 27 Nov) — a template cover whose own headline was cut to fit ("KETTLE"). Before the template hold it
+  // always comes with, so Today names the cut headline.
+  { qaCode: 'cover_headline_cut', hold: HELD_REASONS.coverHeadlineCut, carouselOnly: false, message: 'The cover\'s headline was too long for its space even at the smallest readable size, so only part of it shows — shorten the headline before it publishes.' },
   // ENG-615 — a refused slide was drawn with the brand template. ENG-985 — or one whose painted picture
   // looked like a real photo of people or signs, drawn text-only.
   { qaCode: 'html_fallback', hold: HELD_REASONS.templateFallbackNeedsReview, carouselOnly: false, message: 'One slide was drawn with your template because the image tool would not draw it, drew its words off the edge, or painted a picture that looked like a real photo — have a look before it publishes.' },
@@ -456,6 +459,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'slide_words_hard_to_read', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'Some words on one slide are hard to read against the picture behind them — have a look before it publishes.' },
   // ENG-2376 — the stamped logo covers words of the copy, and no clear place was found for it.
   { qaCode: 'logo_over_words', hold: HELD_REASONS.logoOverWords, carouselOnly: true, message: 'The logo covers some words on one slide, and we did not find a clear place to move it to — have a look before it publishes.' },
+  // ENG-2330 (Andre, 27 Nov) — a product slide whose product no saved photo shows is painted with none: a person fixes it.
+  { qaCode: 'brand_product_not_shown', hold: HELD_REASONS.brandProductNotShown, carouselOnly: true, message: 'One slide is about a product of yours that none of your saved product photos shows, so it shows no product — add a photo of it in Brand Setup or change the slide before it publishes.' },
   { qaCode: 'painted_text_mismatch', hold: HELD_REASONS.paintedWordsMismatch, carouselOnly: true, message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },
   { qaCode: 'style_text_only_slide', hold: HELD_REASONS.textOnlySlideNeedsReview, carouselOnly: true, message: 'One slide came out as text only where the style shows a picture — have a look before it publishes.' },
   // ENG-2229 — a deck-layout slide that should have had a picture got none (no photo, and none could be drawn).

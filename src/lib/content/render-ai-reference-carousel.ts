@@ -172,7 +172,7 @@ import {
 import { composeDeckTemplateSlide, type DeckTemplateFit, composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, measureDeckTemplateSlide, storyPictureTextBand, underTintFallbackLayout, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { LOGO_OVER_WORDS_CODE, LOGO_WORDS_BUDGET_MS, LOGO_WORDS_RESERVE_MS, type LogoWordsCheck, placeLogoOffWords } from '@/lib/content/logo-over-words'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
-import { brandProductDeckNote, brandProductIllustratedRules, brandProductOf, brandProductPromptRules, CLOSING_WITHOUT_PRODUCT_CODE, OTHER_PRODUCT_PHOTO_DROPPED_CODE } from '@/lib/content/brand-product-pictures'
+import { BRAND_PRODUCT_NOT_SHOWN_CODE, brandProductDeckNote, brandProductIllustratedRules, brandProductNoProductNote, brandProductOf, brandProductPromptRules, CLOSING_WITHOUT_PRODUCT_CODE, OTHER_PRODUCT_PHOTO_DROPPED_CODE, type BrandProductDeck } from '@/lib/content/brand-product-pictures'
 import {
   DECK_BODY_OVERFLOW_CODE,
   DECK_HEADLINE_OVERFLOW_CODE,
@@ -347,6 +347,23 @@ export const CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX = 1536
  * artwork, and whose paint carries none: text on a flat field, or icons and an infographic card.
  */
 export const STYLE_TEXT_ONLY_SLIDE_CODE = 'style_text_only_slide'
+
+/**
+ * ENG-2424 review — the last word on a scene slide (its words are about a step, a tool, a place): the product turns
+ * to show what they are about, whatever view a redraw's brief or the plan named.
+ */
+export const PRODUCT_SCENE_TURN_CLOSING_NOTE = 'THE PRODUCT IN THIS SCENE IS TURNED TO SHOW WHAT THE WORDS ARE ABOUT: its sole facing the camera when they are about the sole, its opening and inside when about the inside, the part they handle in view. Any angle a view above names gives way to that. No word of the copy sits on the product.'
+
+/**
+ * ENG-2326 / ENG-2330 — the last word on a slide of a product brand's deck that is not painted from the saved photo:
+ * on a painted deck no product at all (never a blank look-alike); else no other company's product. PURE.
+ */
+export function productNoteOf(deck: BrandProductDeck | undefined, position: number, options: { rescue?: boolean } = {}): string | undefined {
+  // A rescue picture with a note takes no stock photo: only a slide about the brand's product gets one there, as before.
+  if (options.rescue && !deck?.guarded.has(position)) return undefined
+  if (deck?.withoutProduct?.has(position)) return brandProductNoProductNote(deck)
+  return deck?.guarded.has(position) ? brandProductDeckNote(deck) : undefined
+}
 /**
  * ENG-889 — the paint is a photograph showing a person a reader could take for a real individual,
  * with no real photo behind the slide: possibly a fake photo of a real person (28 Sep audit: a
@@ -540,6 +557,12 @@ export function templateTextGeometry(metrics: NonNullable<HtmlFallbackSlideResul
     ...(metrics.body ? { body_cap_px: capHeightPx(metrics.body.fontSizePx) } : {}),
     ...(blocks.length ? { copy_top_px: Math.round(Math.min(...blocks.map((block) => block.top))), copy_left_px: Math.round(Math.min(...blocks.map((block) => block.left))) } : {}),
   }
+}
+
+/** ENG-2433 — where a deck's story is set, in its own words: the cover's headline and body. PURE. */
+function storyOf(slides: ReadonlyArray<Pick<CarouselRenderSlide, 'headline' | 'body'>>): string {
+  const cover = slides[0]
+  return [cover?.headline, cover?.body].map((text) => text?.trim()).filter(Boolean).join('. ').slice(0, 400)
 }
 
 /**
@@ -1222,7 +1245,7 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-1893 — and `source_video_frame_unconfirmed`: the slide's still is unconfirmed, held for a check.
 // ENG-2385 — and `named_person_portrait`: a portrait where the slide mentions an event, held for a check.
 // ENG-2402 — and `person_named_by_short_name`: a photo its page names only by a short form of the name, held too.
-const CONTENT_ASSET_REVIEW_CODES = new Set([OTHER_PRODUCT_PHOTO_DROPPED_CODE, CLOSING_WITHOUT_PRODUCT_CODE, SOURCE_VIDEO_FRAME_UNCONFIRMED, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, REQUESTED_PERSON_SKETCH_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])
+const CONTENT_ASSET_REVIEW_CODES = new Set([OTHER_PRODUCT_PHOTO_DROPPED_CODE, CLOSING_WITHOUT_PRODUCT_CODE, BRAND_PRODUCT_NOT_SHOWN_CODE, SOURCE_VIDEO_FRAME_UNCONFIRMED, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, REQUESTED_PERSON_SKETCH_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])
 /** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
 const REREAD_MAX_CLOSE_UPS = 8
 /** ENG-2239 review — the background around a word is read on a ring this many pixels outside its box (OCR boxes hug the glyphs). */
@@ -2682,11 +2705,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
         attribution: paintAttribution,
         avoidStock: rescuedStockPages,
-        ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
+        ...(productNoteOf(context.brandProduct, slide.position, { rescue: true }) ? { brandProductNote: productNoteOf(context.brandProduct, slide.position, { rescue: true }) } : {}),
         ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhoto: context.brandProduct.drawFrom.get(slide.position)! } : {}),
         // Where the template sets the words over the picture: the picture keeps that band calm.
         ...(band && band !== 'outside' ? { textBand: band } : {}),
         pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes, namesLandmark: namesLandmarkAt(slide) }),
+        // ENG-2433 — a stock photo only when it fits where the story is set.
+        stockFit: { story: storyOf(deckSlides), requirements: context.subjectRequirements ?? [], attribution: paintAttribution },
       }).catch((error) => {
         console.warn('[ai-reference-carousel] deck layout: no picture for slide', { position: slide.position, error: error instanceof Error ? error.message : String(error) })
         return null
@@ -3258,8 +3283,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
           attribution: paintAttribution,
           avoidStock: rescuedStockPages,
-          ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
+          ...(productNoteOf(context.brandProduct, slide.position, { rescue: true }) ? { brandProductNote: productNoteOf(context.brandProduct, slide.position, { rescue: true }) } : {}),
           ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhoto: context.brandProduct.drawFrom.get(slide.position)! } : {}),
+          // ENG-2433 — a stock photo only when it fits where the story is set.
+          stockFit: { story: storyOf(context.input.slides), requirements: context.subjectRequirements ?? [], attribution: paintAttribution },
         }).catch((error) => {
           console.warn('[render-ai-reference-carousel] no rescue picture:', error instanceof Error ? error.message : error)
           return null
@@ -3449,6 +3476,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       ...(brandProductOf(slide.asset)!.visibleParts ? { parts: brandProductOf(slide.asset)!.visibleParts } : {}),
       ...(closesOnProduct(slide) ? { closing: true } : {}),
       ...(brandProductOf(slide.asset)!.scene ? { scene: true } : {}),
+      ...(brandProductOf(slide.asset)!.focus ? { focus: brandProductOf(slide.asset)!.focus } : {}),
     })
     /** A redo: the source render's record of a slide, and the product view it was painted in. */
     const sourceRecord = (index: number) => {
@@ -4179,12 +4207,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ? personLikenessClosingNote(slideLikeness.names, slideLikeness.depiction, aiStoryPicture)
           : undefined
         // ENG-2326 — a slide about the brand's own product that does not take its photo: no other company's product.
-        const productDeckNote = context.brandProduct?.guarded.has(slide.position) && !slideProduct && !window && !spotPlan && !noPicture && !slide.endCard
-          ? brandProductDeckNote(context.brandProduct)
+        // ENG-2330 — on a painted product deck, a slide not painted from the photo shows no product at all.
+        const productDeckNote = !slideProduct && !window && !spotPlan && !noPicture && !slide.endCard
+          ? productNoteOf(context.brandProduct, slide.position)
           : undefined
+        // ENG-2424 review — a scene slide's last word turns the product to its words, whatever view a redraw names.
+        const sceneTurnNote = slideProduct?.scene && !window ? PRODUCT_SCENE_TURN_CLOSING_NOTE : undefined
         // ENG-2330 — the closing product slide: the product, its name, and nothing else.
         const productCloseNote = slide.productClose && slideProduct ? productCloseClosingNote(slideProduct.product) : undefined
-        const closingNote = [endingNote, repeatNote, noteNote, planNote, sketchNote, likenessNote, productDeckNote, productCloseNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
+        const closingNote = [endingNote, repeatNote, noteNote, planNote, sketchNote, likenessNote, productDeckNote, productCloseNote, sceneTurnNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
         // ENG-2133 — a word repaint of that repaint is never told to set the type smaller.
         const copyCorrections = options.copyCorrections && typeSize
           ? { ...options.copyCorrections, keepHeadlineCapPx: capHeightFloorPx(typeSize.targetCapPx) }
@@ -7141,7 +7172,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...PHOTO_WINDOW_SUMMARY_CODES.filter((code) => slideReasonCodes.has(code) && !CONTENT_ASSET_REVIEW_CODES.has(code)),
             // ENG-1731 review — a template slide whose words were fitted to its box, lifted as the
             // html loop's snapshot raises them.
-            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box', COPY_FIT_BELOW_THRESHOLD_CODE, HEADLINE_OVER_CONTENT_CODE, UNDRAWABLE_SCRIPT_CODE, SECONDARY_BODY_SHORTENED_CODE].filter((code) => slideReasonCodes.has(code)),
+            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box', COPY_FIT_BELOW_THRESHOLD_CODE, HEADLINE_OVER_CONTENT_CODE, UNDRAWABLE_SCRIPT_CODE, SECONDARY_BODY_SHORTENED_CODE, 'cover_headline_cut'].filter((code) => slideReasonCodes.has(code)),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
       // ENG-856 — the text-only slides by name, so the chat can say which had no suitable photo.

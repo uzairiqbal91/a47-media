@@ -417,7 +417,9 @@ function layoutSlot(
       lines = wrapTextToWidth(text, fitWidthPx, sizePx, overlayWt)
     }
   }
-  let truncated = lines.some((line) => line.endsWith('…'))
+  // ENG-2430 review — copy that ends on its own "…" ("Something big is brewing…") drawn whole is no cut: a cover headline
+  // read as overflow was cut to "Something big is".
+  let truncated = lines.some((line) => line.endsWith('…')) && lines.join(' ') !== text.trim().replace(/\s+/g, ' ')
   if (lines.length > maxLines) {
     lines = withoutBareEllipsis(wrapAndClampLines(text, fitWidthPx, sizePx, overlayWt, maxLines))
     truncated = true
@@ -1058,6 +1060,10 @@ interface CleanBackground {
   picture?: Buffer
   photoFit?: SatoriSlideMetrics['photoFit']
   photoFaces?: PixelBox[]
+  /** ENG-2430 — the middle of the drawn photo, where its subject (a product, a person) sits (slide px): the logo keeps off it. */
+  photoSubject?: PixelBox
+  /** ENG-2430 — the drawn photo covers most of the page (a full-bleed photo): its middle is not avoided. */
+  photoFillsPage?: boolean
   /** ENG-2392 — the photo was drawn whole on its own colour (`fill`): no fade or scrim under the words. */
   wholePhoto?: { fill: string }
   underCopyGradient?: SatoriSlideMetrics['underCopyGradient']
@@ -1088,6 +1094,22 @@ function cachedCleanBackground(params: ComposeSatoriSlideParams): Promise<CleanB
   clean.catch(() => cleanBackgrounds.delete(params))
   cleanBackgrounds.set(params, { key, clean })
   return clean
+}
+
+/**
+ * ENG-2430 (Andre, 27 Nov) — the middle of a drawn photo: 60% of its width, 70% of its height. A product photo or a
+ * portrait keeps its subject there, so the logo badge is never stamped onto it (production Kettle & Co `7cda50fe`:
+ * the badge sat on the can). Over a full-page photo it reaches neither the top corners nor the bottom edge. PURE.
+ */
+export function photoSubjectBox(photo: PixelBox): PixelBox {
+  const width = photo.x1 - photo.x0
+  const height = photo.y1 - photo.y0
+  return { x0: photo.x0 + width * 0.2, y0: photo.y0 + height * 0.15, x1: photo.x1 - width * 0.2, y1: photo.y1 - height * 0.15 }
+}
+
+/** ENG-2430 — a photo drawn over at least 70% of the page is the page, not a window the logo should keep off. PURE. */
+function fillsPage(photo: PixelBox, page: { width: number; height: number }): boolean {
+  return (photo.x1 - photo.x0) * (photo.y1 - photo.y0) >= 0.7 * page.width * page.height
 }
 
 /** The under-copy gradient was drawn: it replaced the style's fade and the archetype scrim. */
@@ -1130,6 +1152,12 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
         x1: media.left + rect.left + (face.x + face.width) * rect.width, y1: media.top + rect.top + (face.y + face.height) * rect.height,
       }] : [])
       if (faces.length > 0) clean.photoFaces = faces
+      const drawnPhoto = {
+        x0: media.left + Math.max(0, rect.left), y0: media.top + Math.max(0, rect.top),
+        x1: media.left + Math.min(media.width, rect.left + rect.width), y1: media.top + Math.min(media.height, rect.top + rect.height),
+      }
+      clean.photoSubject = photoSubjectBox(drawnPhoto)
+      clean.photoFillsPage = fillsPage(drawnPhoto, params)
       if (params.keepPicture) clean.picture = await sharp(fitted.raw, { raw: { width: media.width, height: media.height, channels: 3 } }).png().toBuffer()
       let raw: Buffer = fitted.raw
       if (params.underCopyGradient) {
@@ -1162,6 +1190,9 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
         top: media.top,
       })
     } else {
+      const drawnPhoto = { x0: media.left, y0: media.top, x1: media.left + media.width, y1: media.top + media.height }
+      clean.photoSubject = photoSubjectBox(drawnPhoto)
+      clean.photoFillsPage = fillsPage(drawnPhoto, params)
       layers.push({
         input: await sharp(params.background)
           .resize(media.width, media.height, { fit: 'cover', position: 'centre' })
@@ -1861,7 +1892,17 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
         logoPlacement: theme.logoPlacement,
         detectedBox: params.referenceLayout?.logoSlot?.box,
         endCard: params.slide.styleArchetypeRole === 'close_cta',
-        avoid: [...placements.map((placement) => placement.box), ...(secondaryTextBox ? [secondaryTextBox] : [])],
+        avoid: [
+          ...placements.map((placement) => placement.box),
+          ...(secondaryTextBox ? [secondaryTextBox] : []),
+          // ENG-2430 — and the subject of a photo set in a window (a product photo): the badge is never stamped onto the
+          // product. Not over a photo that fills the page, where a brand's own spot or the style's masthead is kept, nor
+          // the end card's large centred mark.
+          ...(clean?.photoSubject && !clean.photoFillsPage && params.slide.styleArchetypeRole !== 'close_cta' ? [{
+            x: clean.photoSubject.x0 / width, y: clean.photoSubject.y0 / height,
+            width: (clean.photoSubject.x1 - clean.photoSubject.x0) / width, height: (clean.photoSubject.y1 - clean.photoSubject.y0) / height,
+          }] : []),
+        ],
         instagram: params.safeArea?.instagram,
       })
     : null

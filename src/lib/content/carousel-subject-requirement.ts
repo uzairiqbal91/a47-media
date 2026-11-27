@@ -157,6 +157,16 @@ const HONORIFICS = [
   'general', 'colonel', 'captain',
 ]
 
+/**
+ * ENG-2433 — the jobs a story puts in front of a name ("Promoter Sia Farr", "Producer …"): a title, never part of the
+ * name used to search for a photo or to draw a likeness. Words that are rarely a heading on their own.
+ */
+const JOB_TITLE_WORDS = [
+  'promoter', 'producer', 'organiser', 'organizer', 'presenter', 'chef', 'designer', 'rapper', 'entrepreneur',
+  'investor', 'activist', 'lawyer', 'attorney', 'journalist', 'photographer', 'filmmaker', 'novelist', 'businessman',
+  'businesswoman', 'tycoon', 'billionaire', 'influencer',
+]
+
 /** Honorifics split into comparison tokens so "Tan Sri" cannot align as identity after the split. */
 const HONORIFIC_TOKENS = new Set([
   ...HONORIFICS.flatMap((honorific) => honorific.split(/\s+/)),
@@ -223,6 +233,7 @@ const PLACE_PATTERN_WORDS = new Set([
  */
 const PERSON_ROLE_WORDS = Array.from(new Set([
   ...HONORIFICS,
+  ...JOB_TITLE_WORDS,
   'founder', 'co-founder', 'cofounder', 'chair', 'chairperson', 'director', 'managing director',
   'chief executive', 'officer', 'partner', 'managing partner', 'spokesperson', 'spokesman',
   'spokeswoman', 'adviser', 'advisor', 'commissioner', 'envoy', 'emir', 'crown prince', 'sultan',
@@ -241,6 +252,16 @@ const RUN_TITLE_TOKENS = new Set([
   'founder', 'cofounder', 'co-founder', 'skipper', 'coach', 'spokesperson', 'spokesman',
   'spokeswoman', 'emir', 'sultan', 'envoy', 'commissioner', 'director', 'ruler',
 ])
+
+/**
+ * ENG-2433 (production, 27 Nov) — "Promoter Sia Farr" was read as one person's name, and a likeness drawn of "him".
+ * A job word is dropped only where it LEADS a run of three words or more: inside one ("Top Chef Middle East") it is
+ * part of a show's or an event's name, and never splits it.
+ */
+const JOB_TITLE_TOKENS = new Set(JOB_TITLE_WORDS)
+function withoutLeadingJob(run: string[]): string[] {
+  return run.length >= 3 && JOB_TITLE_TOKENS.has(normalizeText(run[0]!).replace(/[^a-z-]/g, '')) ? run.slice(1) : run
+}
 
 /** ENG-2385 — words that belong to the title after them ("Crown Prince Sheikh …", "Prime Minister Sheikh …"). */
 const TITLE_QUALIFIERS = new Set(['crown', 'vice', 'prime', 'deputy'])
@@ -815,7 +836,7 @@ export function cutProperNounPhrases(value: string, whole = true): CutPhrase[] {
             ? splitRunAtTitle(holder, whole)
             : [{ phrase: holder.join(' '), titled: true }]))
         } else if (run.length >= 2) {
-          phrases.push(...splitRunAtTitle(run, whole))
+          phrases.push(...splitRunAtTitle(withoutLeadingJob(run), whole))
         } else if (isMarkerWord(run[0])) {
           phrases.push({ phrase: run[0], titled: false })
         }
@@ -897,7 +918,13 @@ function endsInTitleWord(phrase: string): boolean {
 function headlineNameCandidates(headline: string): CutPhrase[] {
   const name = (headline ?? '').replace(/[.:!?]+$/u, '').replace(/\s+/g, ' ').trim()
   if (!name || !isTitleCaseCopy(name) || !looksLikePerson(name, false, true)) return []
-  return [{ phrase: name, titled: false }]
+  // ENG-2433 — a headline that is a titled name ("Promoter Sia Farr") offers the name, not the job with it. A leading
+  // "Sultan" stays in the name it opens ("Sultan Al Jaber", ENG-2385's `isTitleAt`).
+  const words = withoutLeadingJob(name.split(' '))
+  let untitled = 0
+  while (words.length - untitled > 2 && (isTitleAt(words, untitled) || TITLE_QUALIFIERS.has(normalizeText(words[untitled]!)))) untitled++
+  const job = words.length < name.split(' ').length
+  return [{ phrase: words.slice(untitled).join(' '), titled: job || untitled > 0 }]
 }
 
 /**

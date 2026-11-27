@@ -51,7 +51,7 @@ const PRODUCT = { assetId: 'can', product: 'orange Kettle & Co cold brew can', w
 const CLEAR = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: true, buildings: false, writing: false, ownMark: true }
 let png: Buffer
 /** What one test changes of the deck, or redoes of a stored one. */
-let tweak: { change?: (slides: CarouselRenderSlide[]) => void; redo?: { positions: number[]; source: unknown; avoidRedonePhotos?: unknown } } = {}
+let tweak: { change?: (slides: CarouselRenderSlide[]) => void; product?: Record<string, unknown>; redo?: { positions: number[]; source: unknown; avoidRedonePhotos?: unknown } } = {}
 
 function deck(withProduct: boolean, guarded: number[] = [2], last: Record<string, unknown> = {}) {
   const product = (position: number): Partial<CarouselRenderSlide> => ({
@@ -82,7 +82,9 @@ function deck(withProduct: boolean, guarded: number[] = [2], last: Record<string
 }
 
 async function render(withProduct: boolean, guarded?: number[], last?: Record<string, unknown>) {
-  mocks.context.mockResolvedValue(deck(withProduct, guarded, last))
+  const made = deck(withProduct, guarded, last)
+  if (tweak.product && made.brandProduct) Object.assign(made.brandProduct, tweak.product)
+  mocks.context.mockResolvedValue(made)
   const storage = {
     upload: async () => ({ error: null }),
     getPublicUrl: (path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } }),
@@ -147,6 +149,27 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
     const [paint] = on(2)
     expect(paint.labels).not.toContain('content')
     expect(paint.closing).toContain('KETTLE & CO\'S OWN CAROUSEL')
+  })
+
+  it('ENG-2330 — on a painted product deck, a slide not painted from the photo is told to show no product at all', async () => {
+    tweak.product = { products: 'orange Kettle & Co cold brew can', withoutProduct: new Set([2]) }
+    const { on } = await render(true)
+    const [paint] = on(2)
+    expect(paint.labels).not.toContain('content')
+    expect(paint.closing).toContain('NO PRODUCT ON THIS SLIDE')
+    expect(paint.closing).not.toContain('OWN CAROUSEL')
+  })
+
+  it('ENG-2424 review — a scene slide\'s last word turns the product to its words; ENG-2421 — a lid slide shows the whole product toward the lid', async () => {
+    tweak.change = (slides) => {
+      slides[0].asset = { ...slides[0].asset, brandProduct: { ...PRODUCT, scene: true } }
+      slides[2].asset = { ...slides[2].asset, brandProduct: { ...PRODUCT, focus: 'chug lid' } }
+    }
+    const { on } = await render(true)
+    expect(on(1)[0].closing).toContain('THE PRODUCT IN THIS SCENE IS TURNED TO SHOW WHAT THE WORDS ARE ABOUT')
+    expect(on(3)[0].closing).not.toContain('THE PRODUCT IN THIS SCENE')
+    expect(on(3)[0].prompt).toContain('ARE ABOUT ITS CHUG LID')
+    expect(on(3)[0].closing).toContain('framed toward its chug lid')
   })
 
   it('one slide showing the product: the picture plan knows it, so no other slide plans it again, and it gets no view of its own', async () => {

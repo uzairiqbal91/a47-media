@@ -1741,6 +1741,50 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
   })
 })
 
+// ENG-2433 (production, 27 Nov) — "Promoter Sia Farr" was read as one person's name with the job glued on, and the app
+// drew an AI likeness of that "person". A job title before a name is a title, never part of it.
+describe('a job title before a name is not part of it (ENG-2433)', () => {
+  const SIA = {
+    articleTitle: 'Kanye West to play Abu Dhabi on January 2',
+    articleSummary: 'Promoter Sia Farr confirmed the date at Zayed Sports City Stadium.',
+    verifiedSources: [{ title: 'Kanye West confirms Abu Dhabi show', excerpt: 'Promoter Sia Farr said tickets go on sale next week.' }],
+  }
+  const names = (requirement: { protectedEntities: string[]; identityEntities?: string[]; storyEntities?: string[] }) =>
+    [...requirement.protectedEntities, ...(requirement.identityEntities ?? []), ...(requirement.storyEntities ?? [])]
+
+  it.each([
+    ['in a sentence', { headline: 'Tickets go on sale next week', body: 'Promoter Sia Farr confirmed the date.' }],
+    ['as the whole headline', { headline: 'Promoter Sia Farr' }],
+  ])('%s: "Promoter Sia Farr" resolves to "Sia Farr"', (_where, copy) => {
+    const [requirement] = deriveCarouselSubjectRequirements({ ...SIA, slides: [{ position: 2, ...copy }] })
+    expect(names(requirement)).toContain('Sia Farr')
+    expect(names(requirement).some((name) => /promoter/i.test(name))).toBe(false)
+  })
+
+  it('the cutter splits the run at the job', () => {
+    expect(properNounPhrases('Promoter Sia Farr confirmed the date')).toContain('Sia Farr')
+    expect(properNounPhrases('Promoter Sia Farr confirmed the date')).not.toContain('Promoter Sia Farr')
+  })
+})
+
+describe('ENG-2433 review — a job word splits nothing else', () => {
+  it('a job word inside a show\'s or an event\'s name is part of it', () => {
+    expect(properNounPhrases('Top Chef Middle East returns to Dubai')).not.toContain('Middle East')
+    expect(properNounPhrases('Top Chef Middle East returns to Dubai')).toContain('Top Chef Middle East')
+  })
+
+  it('a leading "Sultan" stays in the name a headline opens', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Sultan Al Jaber opens the climate summit',
+      articleSummary: 'Sultan Al Jaber opened the summit in Dubai.',
+      verifiedSources: [{ title: 'Sultan Al Jaber opens summit', excerpt: 'Sultan Al Jaber opened the summit.' }],
+      slides: [{ position: 1, headline: 'Sultan Al Jaber' }],
+    })
+    expect(requirement.protectedEntities).toContain('Sultan Al Jaber')
+    expect(requirement.protectedEntities).not.toContain('Al Jaber')
+  })
+})
+
 describe('ENG-2385 / ENG-2402 (production 05ae4797, 27 Nov) — the Rupa Biswas Sen deck: real photos of her, not AI likenesses', () => {
   const rupa = 'Rupa Biswas Sen'
   const kinds = {

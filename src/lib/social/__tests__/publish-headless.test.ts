@@ -603,6 +603,8 @@ describe('every gate refuses with its own code', () => {
     ['undrawable_script', 'slide_script_not_drawn', 'in a script we can\'t draw properly'],
     // ENG-2413 (Andre, 26 Nov) — a template slide's second line ends on "…": a person shortens it first.
     ['secondary_body_shortened', 'secondary_line_shortened', 'was too long for its space and ends with "…" — shorten its words'],
+    // ENG-2430 (Andre, 27 Nov) — a template cover's own headline cut to fit ("KETTLE"): a person shortens it first.
+    ['cover_headline_cut', 'cover_headline_cut', 'only part of it shows — shorten the headline'],
     // ENG-1893 — a still from the piece's own video on a slide naming a person, its face unconfirmed.
     ['source_video_frame_unconfirmed', 'source_video_frame_needs_check', 'check the photo before it publishes'],
     ['named_person_portrait', 'portrait_not_event_photo', 'The photo is a portrait, not a photo of the event — check it really is them, and that it suits the slide'],
@@ -641,6 +643,24 @@ describe('every gate refuses with its own code', () => {
     expect(result.refusal.code).toBe(held)
     expect(result.http).toMatchObject({ status: 409, body: { code: held, error: expect.stringContaining(sentence) } })
     expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('ENG-2430 — a cut cover headline is named before the template hold it always comes with', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: { status: 'needs_review', renderedCount: 2, expectedCount: 2, reasonCodes: ['html_fallback', 'cover_headline_cut'], safeSummary: 'x' },
+        },
+      },
+    } as never)
+    const { client } = makeClient({ specName: 'Carousel 5', connection: { postforme_account_id: 'acct-1' } })
+    const result = await publishContentOutputHeadless(client as never, input())
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('cover_headline_cut')
   })
 
   it('ENG-2413 review — a shortened second line never hides a graver hold: the changed face or the template slide is named', async () => {
