@@ -10,6 +10,7 @@
  *
  * A stock agency's watermark (Getty, Shutterstock, …) is never removed: that photo is licensed, not ours to clean.
  */
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import sharp from 'sharp'
 import { callGeminiImageGen } from '@/lib/ai/gemini-image'
@@ -17,6 +18,7 @@ import { GEMINI_EDIT_RATIOS, nearestAspectRatio } from '@/lib/ai/image-edit-fall
 import { callOpenRouterVisionWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import type { PhotoDeskCheck } from '@/lib/content/carousel-photo-desk'
+import type { PhotoExtender } from '@/lib/content/carousel-photo-window'
 import { GATE_CODES_ON_SCORE, SOURCE_PHOTO_WATERMARKED, type CarouselImageMatchResult } from '@/lib/content/carousel-image-matcher'
 export { watermarkCleanable } from '@/lib/content/carousel-image-matcher'
 
@@ -329,4 +331,232 @@ export async function fixPhoto(params: {
     const message = error instanceof Error ? error.message : String(error)
     return { status: 'failed', reason: message.slice(0, 160), ms: elapsed() }
   }
+}
+
+// ───────────────────────────── extend ─────────────────────────────
+
+export const EXTEND_PROMPT = 'This image is a real photograph placed in a frame, with flat grey empty areas around it. Extend the '
+  + 'photograph outward to fill every grey area, continuing its own background, light and surroundings, so the whole frame '
+  + 'looks like one wider photograph. Keep the photograph exactly where it is and exactly as it is. Add no people, no faces, '
+  + 'no hands, no text, no logos and no new objects. Output the photograph only.'
+
+/** ENG-2445 — the most windows one render extends (each one Gemini image and one small check). */
+export const EXTEND_MAX_PER_RENDER = 3
+/** ENG-2445 — an extension is not started with less than this left before the render's deadline. */
+export const EXTEND_MIN_LEFT_MS = 150_000
+/** ENG-2445 — one extension's own limit (Flash at 2K answered in 14–19 s in tests). */
+export const EXTEND_MAX_MS = 45_000
+/**
+ * ENG-2445 — Gemini must leave the photo where it was put: the mean difference (0–255 a channel) between the photo and
+ * the same area of the answer, both read small. 27 Nov: Sen's photo recomposed (zoomed out) would have left seams.
+ */
+export const EXTEND_MAX_DRIFT = 22
+
+const EXTEND_CHECK_SYSTEM = `You check an AI extension of a news photo. Photo A is the original. Photo B is the same photo with its
+surroundings painted on past its edges to fill a wider or taller frame. Answer with JSON only:
+{"adds_people":true|false,"adds_text_or_logo":true|false,"looks_natural":true|false,"rationale":"one short sentence"}
+- adds_people: true when B shows any person, face, hand or body part that A does not show (a continuation of the same
+  person's clothing or arm already in A does not count).
+- adds_text_or_logo: true when B shows writing, a sign, a logo or a watermark that A does not show.
+- looks_natural: true when B reads as one photograph: no visible seam, no repeated or warped objects, the same light.`
+
+const extendCheckSchema = z.object({
+  adds_people: z.boolean(),
+  adds_text_or_logo: z.boolean(),
+  looks_natural: z.boolean(),
+  rationale: z.string().optional(),
+})
+
+export type ExtendCheck = z.infer<typeof extendCheckSchema>
+
+/** One small vision call: does the extension add people, writing or a logo, and does it read as one photograph? */
+export async function checkPhotoExtension(params: { original: Buffer; extended: Buffer; timeoutMs: number }): Promise<ExtendCheck | null> {
+  const [a, b] = await Promise.all([checkJpeg(params.original), checkJpeg(params.extended)])
+  const completion = await callOpenRouterVisionWithFinishReason(
+    EXTEND_CHECK_SYSTEM,
+    [{ base64: a, mimeType: 'image/jpeg', label: 'Photo A (original):' }, { base64: b, mimeType: 'image/jpeg', label: 'Photo B (extended):' }],
+    'Does Photo B add people, writing or a logo to Photo A, and does it look like one natural photograph?',
+    { model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 1024, timeout: params.timeoutMs, responseFormat: { type: 'json_object' }, tag: 'carousel.photo-fix.extend-check' },
+  )
+  const reply = extendCheckSchema.safeParse(parseAIResponse(completion.content))
+  return reply.success ? reply.data : null
+}
+
+/** How far (0–255, mean per channel) the answer's area at `rect` is from the photo put there, both read 48 × 48 in colour. */
+async function photoDrift(answer: Buffer, photo: Buffer, rect: { left: number; top: number; width: number; height: number }): Promise<number> {
+  const small = (input: sharp.Sharp) => input.resize(48, 48, { fit: 'fill' }).removeAlpha().raw().toBuffer()
+  const [a, b] = await Promise.all([small(sharp(answer).extract(rect)), small(sharp(photo))])
+  let sum = 0
+  for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i])
+  return sum / a.length
+}
+
+/**
+ * ENG-2445 — where Gemini put the photo in its answer: the scale (`s`, the photo's size there over its size sent; Flash
+ * often zooms out) and top-left corner (answer px) where it matches best, and how well (mean difference a channel,
+ * 0–255). Searched on small copies (the answer 160 px wide), scales 0.5 to 1.05. PURE but for sharp.
+ */
+export async function locatePhoto(answer: Buffer, photo: Buffer, expected: { left: number; top: number; width: number; height: number }): Promise<{ s: number; left: number; top: number; drift: number }> {
+  const meta = await sharp(answer).metadata()
+  const AW = meta.width ?? 1
+  const AH = meta.height ?? 1
+  const k = 160 / AW
+  const sw = 160
+  const sh = Math.max(1, Math.round(AH * k))
+  const small = await sharp(answer).resize(sw, sh, { fit: 'fill' }).removeAlpha().raw().toBuffer()
+  const G = 12
+  const probes = await sharp(photo).resize(G, G, { fit: 'fill' }).removeAlpha().raw().toBuffer()
+  let best = { s: 1, left: expected.left, top: expected.top, drift: Number.POSITIVE_INFINITY }
+  for (let s = 0.5; s <= 1.0501; s += 0.025) {
+    const tw = expected.width * s * k
+    const th = expected.height * s * k
+    if (tw < 6 || th < 6 || tw > sw || th > sh) continue
+    for (let y = 0; y + th <= sh; y += 1) {
+      for (let x = 0; x + tw <= sw; x += 1) {
+        let sum = 0
+        for (let gy = 0; gy < G; gy++) {
+          const py = Math.min(sh - 1, Math.round(y + ((gy + 0.5) * th) / G))
+          for (let gx = 0; gx < G; gx++) {
+            const px = Math.min(sw - 1, Math.round(x + ((gx + 0.5) * tw) / G))
+            const a = (py * sw + px) * 3
+            const b = (gy * G + gx) * 3
+            sum += Math.abs(small[a] - probes[b]) + Math.abs(small[a + 1] - probes[b + 1]) + Math.abs(small[a + 2] - probes[b + 2])
+          }
+        }
+        const drift = sum / (G * G * 3)
+        if (drift < best.drift) best = { s, left: x / k, top: y / k, drift }
+      }
+    }
+  }
+  return best
+}
+
+/** ENG-2445 — how far in from the photo's edge it is blended into its extension (a share of its shorter side; 6–24 px). */
+export const EXTEND_EDGE_BLEND = 0.03
+
+/**
+ * The photo with an alpha ramp on each edge that meets its extension (never on one at the window's own edge), so the
+ * two meet without a line (27 Nov: the check saw a seam where a real wall met its painted continuation). Only that thin
+ * band blends; the rest of the photo is its own pixels.
+ */
+async function withSoftEdges(photo: Buffer, rect: { left: number; top: number; width: number; height: number }, width: number, height: number): Promise<Buffer> {
+  const band = Math.max(6, Math.min(24, Math.round(Math.min(rect.width, rect.height) * EXTEND_EDGE_BLEND)))
+  const open = { left: rect.left > 0, top: rect.top > 0, right: rect.left + rect.width < width, bottom: rect.top + rect.height < height }
+  const alpha = Buffer.alloc(rect.width * rect.height)
+  for (let y = 0; y < rect.height; y++) {
+    for (let x = 0; x < rect.width; x++) {
+      let a = 1
+      if (open.left) a = Math.min(a, (x + 0.5) / band)
+      if (open.right) a = Math.min(a, (rect.width - x - 0.5) / band)
+      if (open.top) a = Math.min(a, (y + 0.5) / band)
+      if (open.bottom) a = Math.min(a, (rect.height - y - 0.5) / band)
+      alpha[y * rect.width + x] = Math.round(255 * Math.max(0, Math.min(1, a)))
+    }
+  }
+  const rgb = await sharp(photo).resize(rect.width, rect.height, { fit: 'fill' }).removeAlpha().raw().toBuffer()
+  return sharp(rgb, { raw: { width: rect.width, height: rect.height, channels: 3 } })
+    .joinChannel(alpha, { raw: { width: rect.width, height: rect.height, channels: 1 } }).png().toBuffer()
+}
+
+export interface ExtendAttempt {
+  width: number
+  height: number
+  outcome: 'extended' | 'refused' | 'failed' | 'skipped'
+  reason?: string
+  ms?: number
+}
+
+export interface ExtenderDeps {
+  edit: typeof callGeminiImageGen
+  check: typeof checkPhotoExtension
+}
+
+/**
+ * ENG-2445 — the render's extender (`withPhotoExtender`): Nano Banana Flash at 2K fills the grey around the photo; the
+ * answer is used only if the photo stayed where it was put ({@link EXTEND_MAX_DRIFT}) and, with the photo's own pixels
+ * laid back, one small check finds no person, writing or logo added and one natural photograph. At most
+ * {@link EXTEND_MAX_PER_RENDER} windows, never with under {@link EXTEND_MIN_LEFT_MS} left; one photo at one size is
+ * extended once (a repaint reuses it). Every attempt is kept in `attempts` for the render's record.
+ */
+export function createPhotoExtender(params: { deadlineAt?: number; max?: number; deps?: ExtenderDeps }): PhotoExtender & { attempts: ExtendAttempt[] } {
+  const deps = params.deps ?? { edit: callGeminiImageGen, check: checkPhotoExtension }
+  const max = params.max ?? EXTEND_MAX_PER_RENDER
+  const attempts: ExtendAttempt[] = []
+  const done = new Map<string, Promise<Buffer | null>>()
+  let started = 0
+  const extend = async ({ canvas, photo, width, height, rect }: Parameters<PhotoExtender>[0]): Promise<Buffer | null> => {
+    const key = `${width}x${height}:${rect.left},${rect.top},${rect.width},${rect.height}:${createHash('sha1').update(photo).digest('hex')}`
+    const earlier = done.get(key)
+    if (earlier) return earlier
+    const work = (async (): Promise<Buffer | null> => {
+      const left = params.deadlineAt === undefined ? Number.POSITIVE_INFINITY : params.deadlineAt - Date.now()
+      if (started >= max || left < EXTEND_MIN_LEFT_MS) {
+        attempts.push({ width, height, outcome: 'skipped', reason: started >= max ? 'max_per_render' : 'no_time_left' })
+        return null
+      }
+      started++
+      const startedAt = Date.now()
+      const note = (outcome: ExtendAttempt['outcome'], reason?: string) => attempts.push({ width, height, outcome, ...(reason ? { reason } : {}), ms: Date.now() - startedAt })
+      try {
+        // The canvas is sent in a shape Gemini answers in (the nearest of its ratios, the window centred in it, more grey
+        // round it), so its answer is never stretched back to the window: a stretch reads as the photo moving.
+        const ratio = nearestAspectRatio(width, height, GEMINI_EDIT_RATIOS)
+        const [rw, rh] = ratio.split(':').map(Number)
+        const outer = rw / rh >= width / height
+          ? { width: Math.round(height * (rw / rh)), height }
+          : { width, height: Math.round(width / (rw / rh)) }
+        const offset = { left: Math.floor((outer.width - width) / 2), top: Math.floor((outer.height - height) / 2) }
+        const sent = await sharp({ create: { ...outer, channels: 3, background: { r: 128, g: 128, b: 128 } } })
+          .composite([{ input: canvas, ...offset }]).jpeg({ quality: 95 }).toBuffer()
+        const answer = await deps.edit(EXTEND_PROMPT, {
+          // Flash: Pro moved or recomposed the photo more often in the 27 Nov tests, and took longer.
+          model: PHOTO_FIX_MODEL,
+          aspectRatio: ratio,
+          imageSize: '2K',
+          referenceImageBase64s: [{ base64: sent.toString('base64'), mimeType: 'image/jpeg' }],
+          timeoutMs: EXTEND_MAX_MS,
+          maxRetries: 1,
+        })
+        const whole = await sharp(Buffer.from(answer.base64Data, 'base64')).resize(outer.width, outer.height, { fit: 'fill' }).removeAlpha().png().toBuffer()
+        // Where the photo really is in the answer (Flash often zooms out): the answer is scaled back so the photo is its
+        // own size again, and the window cut round it. A photo the answer enlarged, or no surround left to cut, refuses.
+        const found = await locatePhoto(whole, photo, { left: offset.left + rect.left, top: offset.top + rect.top, width: rect.width, height: rect.height })
+        if (found.drift > EXTEND_MAX_DRIFT) { note('refused', `photo_not_found:${Math.round(found.drift)}`); return null }
+        const f = 1 / found.s
+        const scaled = { width: Math.round(outer.width * f), height: Math.round(outer.height * f) }
+        const want = { left: Math.round(found.left * f) - rect.left, top: Math.round(found.top * f) - rect.top }
+        // A few pixels over the answer's edge (the search reads it small) is moved back inside; the drift check below
+        // still decides. Further over, there is no surround to cut the window from.
+        const slack = { x: Math.round(width * 0.03), y: Math.round(height * 0.03) }
+        const cut = {
+          left: Math.min(Math.max(0, want.left), scaled.width - width),
+          top: Math.min(Math.max(0, want.top), scaled.height - height),
+          width,
+          height,
+        }
+        if (scaled.width < width || scaled.height < height || Math.abs(cut.left - want.left) > slack.x || Math.abs(cut.top - want.top) > slack.y) {
+          note('refused', `surround_short:${found.s.toFixed(2)}`)
+          return null
+        }
+        const sized = await sharp(whole).resize(scaled.width, scaled.height, { fit: 'fill' }).extract(cut).png().toBuffer()
+        const drift = await photoDrift(sized, photo, rect)
+        if (drift > EXTEND_MAX_DRIFT) { note('refused', `photo_moved:${Math.round(drift)}`); return null }
+        const laid = await sharp(sized).composite([{ input: await withSoftEdges(photo, rect, width, height), left: rect.left, top: rect.top }]).png().toBuffer()
+        const check = await deps.check({ original: photo, extended: laid, timeoutMs: 20_000 })
+        if (!check) { note('failed', 'check_unreadable'); return null }
+        if (check.adds_people || check.adds_text_or_logo || !check.looks_natural) {
+          note('refused', check.adds_people ? 'adds_people' : check.adds_text_or_logo ? 'adds_text_or_logo' : 'not_natural')
+          return null
+        }
+        note('extended')
+        return laid
+      } catch (error) {
+        note('failed', (error instanceof Error ? error.message : String(error)).slice(0, 120))
+        return null
+      }
+    })()
+    done.set(key, work)
+    return work
+  }
+  return Object.assign(extend, { attempts })
 }
