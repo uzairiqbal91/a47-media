@@ -229,7 +229,7 @@ import {
   type PhotoDeskRecord,
   photoFitsWindow,
 } from '@/lib/content/carousel-photo-desk'
-import { runPhotoDeskSearch, type PhotoDeskSearchAgain } from '@/lib/content/carousel-photo-desk-search'
+import { googlePhotoFates, runPhotoDeskSearch, type GooglePhotoTrace, type PhotoDeskSearchAgain, type PhotoDeskSearchResult } from '@/lib/content/carousel-photo-desk-search'
 import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-request'
 import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
@@ -453,8 +453,23 @@ export interface PhotoDeskSummary {
   openverse?: { status: string; queries: string[]; photos: number; error?: string }
   /** ENG-982 — each searched slide's library queries (`photoLibraryQueries`). */
   library_queries?: { status: string; by_slide: Record<string, string[]>; error?: string }
-  /** ENG-2444 — the Google Images search with the briefs' queries (absent on decks rendered before it). */
-  google?: { status: string; queries: string[]; photos: number; error?: string }
+  /**
+   * ENG-2444 — the Google Images search with the briefs' queries (absent on decks rendered before it): each slide's
+   * share (`per_slide`, slide → photos it may take) and what became of every Google photo tried (`fates`).
+   */
+  google?: {
+    status: string
+    queries: string[]
+    /** The Google photos the pool took. */
+    photos: number
+    /** Every Google photo the desk tried to download (absent on decks rendered before it). */
+    tried?: number
+    error?: string
+    per_slide?: Record<string, number>
+    fates?: ReturnType<typeof googlePhotoFates>
+  }
+  /** ENG-2444 — each round's matcher trouble (a failed batch, unreadable rows), never hidden by a later round. */
+  matcher_errors?: NonNullable<PhotoDeskSearchResult['matcherErrors']>
   /** ENG-2444 — each slide's picture brief, as the desk used it (absent on decks rendered before it). */
   picture_briefs?: {
     status: string
@@ -1381,6 +1396,17 @@ export function relaxGateForPhotoPolicy(params: {
   // ENG-2402 — one deal: `assignCarouselImages` gives portraits only the slides and photos every other pair left.
   return assignCarouselImages(params.slides, params.candidates, eligibleScoresForPhotoPolicy(params), PHOTO_POLICY_MIN_SCORE, params.sameAs)
     .map((assignment) => ({ ...assignment, candidate: candidateById.get(assignment.candidateId) ?? assignment.candidate }))
+}
+
+/**
+ * ENG-2444 review — the photos a deck places, by candidate (→ slide), for the Google fates: an assignment counts only
+ * where its slide's photo resolved (`resolved`: the slides with a real asset). PURE.
+ */
+export function placedPhotosForFates(
+  assignments: ReadonlyArray<Pick<CarouselImageAssignment, 'candidateId' | 'slidePosition'>>,
+  resolved: { has: (position: number) => boolean },
+): Map<string, number> {
+  return new Map(assignments.filter((assignment) => resolved.has(assignment.slidePosition)).map((assignment) => [assignment.candidateId, assignment.slidePosition]))
 }
 
 /**
@@ -3669,6 +3695,22 @@ export async function loadHtmlCarouselContext(
   }))
   // ENG-917 — the operator chose artwork for these slides: a photo this search found does not undo it.
   for (const position of chosenArtwork) realAssetsByPosition.delete(position)
+  /** ENG-2444 — what became of each Google photo the desk tried, read off this deck's own pool, match and deal. */
+  const googleFates = (trace: GooglePhotoTrace[]) => googlePhotoFates({
+    trace,
+    pooled: new Set(realImageCandidates.map((candidate) => candidate.id)),
+    downloadFailures: photoDesk?.downloadFailures,
+    scored: new Set(imageMatch.analyses.map((analysis) => analysis.candidateId)),
+    // Review: placed only where the slide's photo resolved (not where the operator chose artwork, or it would not load).
+    placed: placedPhotosForFates(assignments, realAssetsByPosition),
+    verdicts: deskAssignment?.verdicts ?? [],
+    screened: imageMatch.status === 'matched'
+      ? screenedOutPairs({
+          match: imageMatch,
+          eligible: eligibleScoresForPhotoPolicy({ match: imageMatch, slides: matchSlides, candidates: realImageCandidates, requirements: subjectRequirements, policy: photoPolicy }),
+        })
+      : [],
+  })
   // ENG-1893 (staging f4e91105, 4 Nov: a 3-panel example slide got ONE still and two painted panels) —
   // a desk slide whose reference shows several photographs takes a different real photo in each: from
   // the photos the desk already passed for THAT slide (the subject gate's pairs, the video's stills
@@ -4319,9 +4361,14 @@ export async function loadHtmlCarouselContext(
             google: {
               status: photoDesk.google.status,
               queries: photoDesk.google.queries,
-              photos: photoDesk.google.photos.length,
+              // Review: the Google photos the pool took (`tried`: every one the desk tried to download).
+              photos: (photoDesk.googleTrace ?? []).filter((entry) => realImageCandidates.some((candidate) => candidate.id === entry.id)).length,
+              ...(photoDesk.googleTrace ? { tried: photoDesk.googleTrace.length } : {}),
               ...(photoDesk.google.error ? { error: photoDesk.google.error } : {}),
+              ...(photoDesk.googlePlan ? { per_slide: Object.fromEntries(photoDesk.googlePlan.map((slide) => [String(slide.position), slide.limit])) } : {}),
+              ...(photoDesk.googleTrace ? { fates: googleFates(photoDesk.googleTrace) } : {}),
             },
+            ...(photoDesk.matcherErrors?.length ? { matcher_errors: photoDesk.matcherErrors } : {}),
             picture_briefs: {
               status: pictureBriefs.status,
               ...(pictureBriefs.error ? { error: pictureBriefs.error } : {}),

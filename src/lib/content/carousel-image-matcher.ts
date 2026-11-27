@@ -215,58 +215,134 @@ export interface CarouselImageMatchResult {
   webPhotoMatch?: { status: 'matched' | 'vision_unavailable'; candidateCount: number; error?: string }
 }
 
-const responseSchema = z.object({
-  candidates: z.array(z.object({
-    candidate_index: z.number().int().nonnegative(),
-    visual_summary: z.string().max(600),
-    subjects: z.array(z.string().max(100)).max(12).default([]),
-    entities: z.array(z.string().max(100)).max(12).default([]),
-    // Defaulted, not required: a model that omits the field must not invalidate the whole response
-    // and take every photo down with it. `true` is the fail-closed default — it keeps the identity
-    // gate switched ON for a frame we cannot characterize, where `false` would wave it through.
-    depicts_identifiable_people: z.boolean().default(true),
-    // ENG-986 — optional, and never fatal: an omitted, null or unreadable count skips the
-    // unnamed-person check (today's behaviour) rather than invalidating the reply and taking the
-    // deck's photos down with it. Rounded when read; a negative is no count.
-    prominent_people: z.number().nullish().catch(undefined),
-    text_density: z.number().min(0).max(1),
-    editorial_photo: z.boolean(),
-    crop_suitability: z.number().min(0).max(1),
-    // ENG-763 — defaulted so an older reply shape cannot take every photo down with it; `false`
-    // keeps today's behaviour for a model that omits the field, and `embedded_text` names the mark.
-    watermarked: z.boolean().default(false),
-    // ENG-2385 — null is "none" (production, 2–22 Nov: 23 of 270 decks lost a batch of photos, or all, to a null here).
-    embedded_text: z.string().max(200).nullish().transform((value) => value ?? ''),
-    // ENG-891 — defaulted like `watermarked`: an older reply shape keeps today's behaviour.
-    unsafe: z.boolean().default(false),
-    // ENG-2444 phase 2b — omitted, null or unreadable is false: an older reply shape keeps today's behaviour.
-    collage: z.boolean().nullish().catch(false),
-    // ENG-1822 — named edges in thousandths of the image, or null; never fatal (named, so no model's own
-    // coordinate order can swap the axes: review).
-    scene_text_box: z.object({ left: z.number(), top: z.number(), right: z.number(), bottom: z.number() }).nullish().catch(undefined),
-    slide_scores: z.array(z.object({
-      slide_position: z.number().int().positive(),
-      semantic_relevance: z.number().min(0).max(1),
-      entity_match: z.number().min(0).max(1),
-      same_event: z.boolean(),
-      // ENG-986 — an omitted, null or unreadable flag is false: an older reply shape keeps today's
-      // behaviour, and one odd value never invalidates the batch.
-      place_mismatch: z.boolean().nullish().catch(false),
-      contradicts_slide: z.boolean().nullish().catch(false),
-      // ENG-982 — asked only on the photo desk; omitted or unreadable is false.
-      representative: z.boolean().nullish().catch(false),
-      // Asked only when the caller allows a product's own material; omitted or unreadable is false.
-      own_material: z.boolean().nullish().catch(false),
-      // ENG-2061 — asked only for a slide with `photoWanted`; omitted or unreadable is false (not shown).
-      shows_photo_wanted: z.boolean().nullish().catch(false),
-      // ENG-2385 — asked only for a slide naming a person and an event; omitted or unreadable is none.
-      named_portrait: z.number().min(0).max(1).nullish().catch(undefined),
-      // ENG-2403 — asked only for a carousel slide about one event; omitted or unreadable is false.
-      other_occasion: z.boolean().nullish().catch(false),
-      rationale: z.string().max(300),
-    })),
-  })),
+/**
+ * ENG-2444 (staging 90a9918c, 27 Nov) — the reply is read candidate by candidate and score by score: one value out of
+ * range or one row missing a field drops only that row (or score), never the batch. A whole batch of five web photos (three
+ * of them Google portraits of the slide's person) vanished from a render that way, and staging's records show the
+ * same drop weekly (`crop_suitability` 1.2, a missing `text_density`, a `{"candidates"}` wrapper inside an array).
+ * Plain quality scores out of range are clamped to 0..1 and over-long text is cut; an identity reading
+ * (`entity_match`, `named_portrait`) out of range is never clamped into a match.
+ */
+const unit = z.number().transform((value) => Math.min(1, Math.max(0, value)))
+const cutText = (max: number) => z.string().transform((value) => value.slice(0, max))
+const nameList = z.array(z.string()).default([]).transform((names) => names.slice(0, 12).map((name) => name.slice(0, 100)))
+
+const slideScoreSchema = z.object({
+  slide_position: z.number().int().positive(),
+  semantic_relevance: unit,
+  // Review: an identity reading out of range stays unreadable (its score is dropped), never clamped into a match.
+  entity_match: z.number().min(0).max(1),
+  same_event: z.boolean(),
+  // ENG-986 — an omitted, null or unreadable flag is false: an older reply shape keeps today's
+  // behaviour, and one odd value never invalidates the batch.
+  place_mismatch: z.boolean().nullish().catch(false),
+  contradicts_slide: z.boolean().nullish().catch(false),
+  // ENG-982 — asked only on the photo desk; omitted or unreadable is false.
+  representative: z.boolean().nullish().catch(false),
+  // Asked only when the caller allows a product's own material; omitted or unreadable is false.
+  own_material: z.boolean().nullish().catch(false),
+  // ENG-2061 — asked only for a slide with `photoWanted`; omitted or unreadable is false (not shown).
+  shows_photo_wanted: z.boolean().nullish().catch(false),
+  // ENG-2385 — asked only for a slide naming a person and an event; omitted or unreadable is none.
+  // Review: out of range is no reading at all (fail-closed), never clamped to a full match.
+  named_portrait: z.number().min(0).max(1).nullish().catch(undefined),
+  // ENG-2403 — asked only for a carousel slide about one event; omitted or unreadable is false.
+  other_occasion: z.boolean().nullish().catch(false),
+  rationale: cutText(300),
 })
+
+const candidateRowSchema = z.object({
+  candidate_index: z.number().int().nonnegative(),
+  visual_summary: cutText(600),
+  subjects: nameList,
+  entities: nameList,
+  // Defaulted, not required: a model that omits the field must not invalidate the whole response
+  // and take every photo down with it. `true` is the fail-closed default — it keeps the identity
+  // gate switched ON for a frame we cannot characterize, where `false` would wave it through.
+  depicts_identifiable_people: z.boolean().default(true),
+  // ENG-986 — optional, and never fatal: an omitted, null or unreadable count skips the
+  // unnamed-person check (today's behaviour) rather than invalidating the reply and taking the
+  // deck's photos down with it. Rounded when read; a negative is no count.
+  prominent_people: z.number().nullish().catch(undefined),
+  text_density: unit,
+  editorial_photo: z.boolean(),
+  crop_suitability: unit,
+  // ENG-763 — defaulted so an older reply shape cannot take every photo down with it; `false`
+  // keeps today's behaviour for a model that omits the field, and `embedded_text` names the mark.
+  watermarked: z.boolean().default(false),
+  // ENG-2385 — null is "none" (production, 2–22 Nov: 23 of 270 decks lost a batch of photos, or all, to a null here).
+  embedded_text: z.string().nullish().transform((value) => (value ?? '').slice(0, 200)),
+  // ENG-891 — defaulted like `watermarked`: an older reply shape keeps today's behaviour.
+  unsafe: z.boolean().default(false),
+  // ENG-2444 phase 2b — omitted, null or unreadable is false: an older reply shape keeps today's behaviour.
+  collage: z.boolean().nullish().catch(false),
+  // ENG-1822 — named edges in thousandths of the image, or null; never fatal (named, so no model's own
+  // coordinate order can swap the axes: review).
+  scene_text_box: z.object({ left: z.number(), top: z.number(), right: z.number(), bottom: z.number() }).nullish().catch(undefined),
+  // Each score is read on its own (`slideScoreSchema`): one unreadable score drops only itself.
+  slide_scores: z.array(z.unknown()).default([]),
+})
+
+type MatcherReplyRow = Omit<z.output<typeof candidateRowSchema>, 'slide_scores'> & { slide_scores: Array<z.output<typeof slideScoreSchema>> }
+
+/**
+ * The candidate rows of a matcher reply: `{"candidates": [...]}`, the bare array (staging 5ff3513e), or that object
+ * inside an array (staging, 2 and 21 Nov). Null: no rows to read. PURE.
+ */
+function matcherReplyRows(value: unknown): unknown[] | null {
+  const rowsOf = (entry: unknown) => (entry && typeof entry === 'object' && !Array.isArray(entry) && Array.isArray((entry as { candidates?: unknown }).candidates)
+    ? (entry as { candidates: unknown[] }).candidates
+    : null)
+  if (Array.isArray(value)) {
+    const wrapped = value.map(rowsOf)
+    return value.length > 0 && wrapped.every((rows) => rows !== null) ? wrapped.flat() as unknown[] : value
+  }
+  return rowsOf(value)
+}
+
+/** ENG-2444 — one unreadable row of a matcher reply: its `candidate_index` when that much was readable. */
+interface MatcherRowProblem {
+  rowIndex: number
+  candidateIndex?: number
+  /** `text_density: Invalid input: …` */
+  problem: string
+}
+
+/**
+ * ENG-2444 — a matcher reply read row by row: the rows that parse, each row that did not (with the photo it was
+ * about, where readable), and each unreadable score (`photo 2, slide_scores.1.same_event: …`). Exported for tests. PURE.
+ */
+export function readMatcherReply(value: unknown): { rows: MatcherReplyRow[]; rowProblems: MatcherRowProblem[]; scoreProblems: string[] } | null {
+  const rows = matcherReplyRows(value)
+  if (!rows) return null
+  const rowProblems: MatcherRowProblem[] = []
+  const scoreProblems: string[] = []
+  const read: MatcherReplyRow[] = []
+  const issueText = (error: z.ZodError, prefix: Array<string | number> = []) => {
+    const issue = error.issues[0]
+    return issue ? `${[...prefix, ...issue.path].join('.') || '(row)'}: ${issue.message}` : `${prefix.join('.') || '(row)'}: unparseable`
+  }
+  rows.forEach((row, rowIndex) => {
+    const parsed = candidateRowSchema.safeParse(row)
+    if (!parsed.success) {
+      const index = row && typeof row === 'object' ? (row as { candidate_index?: unknown }).candidate_index : undefined
+      rowProblems.push({
+        rowIndex,
+        ...(typeof index === 'number' && Number.isInteger(index) && index >= 0 ? { candidateIndex: index } : {}),
+        problem: issueText(parsed.error),
+      })
+      return
+    }
+    const scores = parsed.data.slide_scores.flatMap((score, scoreIndex) => {
+      const scoreParsed = slideScoreSchema.safeParse(score)
+      if (scoreParsed.success) return [scoreParsed.data]
+      scoreProblems.push(`photo ${parsed.data.candidate_index}, ${issueText(scoreParsed.error, ['slide_scores', scoreIndex])}`)
+      return []
+    })
+    read.push({ ...parsed.data, slide_scores: scores })
+  })
+  return { rows: read, rowProblems, scoreProblems }
+}
 
 const MATCHER_SYSTEM = `You are the photo editor for a factual Instagram news carousel.
 Analyze each numbered candidate image, then score how well it illustrates each numbered slide.
@@ -580,6 +656,11 @@ interface ScoredCandidates {
   analyses: CarouselImageAnalysis[]
   /** Pre-gate: `reasonCodes` hold only the score's own codes. */
   scores: CarouselSlideImageScore[]
+  /**
+   * ENG-2444 — what the reply left unread, though the batch was read: each photo it dropped (an unreadable row, or none
+   * at all: `photo 1: text_density: …`, `photo 3: not in the reply`) and, apart, each score it dropped.
+   */
+  problems?: { photos: string[]; scores: string[] }
 }
 
 type ScoreOutcome = ({ ok: true } & ScoredCandidates) | { ok: false; error: string }
@@ -711,17 +792,19 @@ Return:
     // received array"). The array is the whole answer; wrap it rather than throw the deck's photos
     // away over the envelope.
     const replyValue = parseAIResponse(raw)
-    const parsed = responseSchema.safeParse(Array.isArray(replyValue) ? { candidates: replyValue } : replyValue)
-    if (!parsed.success) {
-      const issue = parsed.error.issues[0]
-      const where = issue ? `${issue.path.join('.') || '(root)'}: ${issue.message}` : 'unparseable'
-      throw new Error(`matcher returned invalid JSON — ${where}; reply began "${raw.trim().slice(0, 120).replace(/\s+/g, ' ')}"`)
+    const reply = readMatcherReply(replyValue)
+    const began = raw.trim().slice(0, 120).replace(/\s+/g, ' ')
+    // ENG-2444 — only a reply with no readable row at all fails the batch.
+    if (!reply) throw new Error(`matcher returned invalid JSON — (root): no candidates list; reply began "${began}"`)
+    if (reply.rows.length === 0 && reply.rowProblems.length > 0) {
+      const first = reply.rowProblems[0]
+      throw new Error(`matcher returned invalid JSON — candidates.${first.rowIndex}.${first.problem}; reply began "${began}"`)
     }
 
     const validSlides = new Set(slides.map((slide) => slide.position))
     const analyses: CarouselImageAnalysis[] = []
     const scores: CarouselSlideImageScore[] = []
-    for (const row of parsed.data.candidates) {
+    for (const row of reply.rows) {
       const candidate = attachedCandidates[row.candidate_index]
       if (!candidate) continue
       // A company's own logo prints its own name: that is the subject, not a watermark (any other
@@ -794,7 +877,12 @@ Return:
         })
       }
     }
-    return { ok: true, attachedCandidates, analyses, scores }
+    const answered = new Set(analyses.map((analysis) => analysis.candidateId))
+    // Every photo the reply left without a reading, named by its row's problem where that row said which photo it was.
+    const problemFor = new Map(reply.rowProblems.flatMap((row) => (row.candidateIndex === undefined ? [] : [[row.candidateIndex, row.problem] as const])))
+    const photos = attachedCandidates.flatMap((candidate, index) => (answered.has(candidate.id) ? [] : [`photo ${index}: ${problemFor.get(index) ?? 'not in the reply'}`]))
+    const problems = photos.length > 0 || reply.scoreProblems.length > 0 ? { photos, scores: reply.scoreProblems } : undefined
+    return { ok: true, attachedCandidates, analyses, scores, ...(problems ? { problems } : {}) }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
@@ -950,12 +1038,26 @@ export async function matchCarouselImages(
     return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
   }
   if (scored.attachedCandidates.length === 0) return emptyMatch()
+  // ENG-2444 review — the photos (and scores) the reply left unread are on the record, though the call was read.
+  const unread = unreadText(scored.problems)
   return {
     model: CAROUSEL_IMAGE_MATCHER_MODEL,
     status: 'matched',
     analyses: scored.analyses,
     ...gateAndAssign(slides, scored.attachedCandidates, scored.analyses, scored.scores, requirements, options.portraits === true),
+    ...(unread ? { error: unread } : {}),
   }
+}
+
+/** ENG-2444 — what replies left unread, as one line: dropped photos and dropped scores counted apart. PURE. */
+function unreadText(...problems: Array<ScoredCandidates['problems']>): string | undefined {
+  const photos = problems.flatMap((entry) => entry?.photos ?? [])
+  const scores = problems.flatMap((entry) => entry?.scores ?? [])
+  const parts = [
+    ...(photos.length > 0 ? [`${photos.length} photo${photos.length === 1 ? '' : 's'} unread (${photos[0]})`] : []),
+    ...(scores.length > 0 ? [`${scores.length} score${scores.length === 1 ? '' : 's'} unread (${scores[0]})`] : []),
+  ]
+  return parts.length > 0 ? parts.join('; ').slice(0, 300) : undefined
 }
 
 /**
@@ -1037,6 +1139,7 @@ export async function extendCarouselImageMatch(params: {
       webPhotoMatch: { status: 'vision_unavailable', candidateCount: newCandidates.length, error: failed[0]?.error },
     }
   }
+  const unread = unreadText(...succeeded.map((outcome) => outcome.problems))
   const scored = {
     attachedCandidates: succeeded.flatMap((outcome) => outcome.attachedCandidates),
     analyses: succeeded.flatMap((outcome) => outcome.analyses),
@@ -1064,7 +1167,15 @@ export async function extendCarouselImageMatch(params: {
     webPhotoMatch: {
       status: 'matched',
       candidateCount: scored.attachedCandidates.length,
-      ...(failed.length > 0 ? { error: `${failed.length} of ${outcomes.length} batches failed: ${failed[0].error}` } : {}),
+      ...(failed.length > 0 || unread
+        ? {
+            error: [
+              ...(failed.length > 0 ? [`${failed.length} of ${outcomes.length} batches failed: ${failed[0].error}`] : []),
+              // ENG-2444 — photos and scores dropped from a batch that was otherwise read.
+              ...(unread ? [unread] : []),
+            ].join('; '),
+          }
+        : {}),
     },
   }
 }

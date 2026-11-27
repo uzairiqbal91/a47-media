@@ -40,6 +40,12 @@ const MAX_CREDIT_CHARS = 80
 
 /** Social posts and the CDNs their images sit on (their downloads are refused, or the page is a post). */
 const SOCIAL_HOST = /(?:^|\.)(?:instagram\.com|cdninstagram\.com|facebook\.com|fbsbx\.com|fbcdn\.net|tiktok\.com|tiktokcdn\.com|threads\.net|threads\.com|x\.com|twitter\.com|twimg\.com|pinimg\.com)$|(?:^|\.)(?:pinterest|lookaside)\./i
+/**
+ * ENG-2444 2b follow-up — video thumbnails (YouTube): a frame of a clip, usually with the channel's title or logo printed on
+ * it, so the desk refuses it as watermarked (staging 27 Nov, Mattar Al Tayer: two of four results). A clip's frames come
+ * through the video-stills path instead.
+ */
+const VIDEO_THUMBNAIL_HOST = /(?:^|\.)(?:ytimg\.com|youtube\.com|youtu\.be|vimeocdn\.com)$/i
 
 interface SerperImage {
   title?: string | null
@@ -69,6 +75,7 @@ export function serperImageCandidate(image: SerperImage): ResolvedSourceImage | 
   const imageHost = hostOf(imageUrl)
   const pageHost = hostOf(sourceUrl)
   if (!imageHost || !pageHost || SOCIAL_HOST.test(imageHost) || SOCIAL_HOST.test(pageHost)) return null
+  if (VIDEO_THUMBNAIL_HOST.test(imageHost) || VIDEO_THUMBNAIL_HOST.test(pageHost)) return null
   // Paid stock is refused by the desk anyway (`keep`): dropped here, it never takes one of the search's places.
   if (isPaidStockUrl(imageUrl) || isPaidStockUrl(sourceUrl)) return null
   // A size Google knows must be big enough; an unknown one is measured by the desk.
@@ -87,6 +94,11 @@ export function serperImageCandidate(image: SerperImage): ResolvedSourceImage | 
 /** The search's result, with the size Google gives for each photo it returns (by `imageUrl`), when it gives one. */
 export interface GoogleImagesSearchResult extends CommonsPhotoSearchResult {
   sizes?: Record<string, { width: number; height: number }>
+  /**
+   * ENG-2444 — every usable photo each query found, in Google's order, aligned with `queries` (a failed query: none):
+   * the photo desk takes each slide's photos from its own queries, and a spare when one will not download.
+   */
+  byQuery?: ResolvedSourceImage[][]
 }
 
 async function searchOnce(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, tbs?: string, timeoutMs = TIMEOUT_MS): Promise<ResolvedSourceImage[]> {
@@ -190,5 +202,5 @@ export async function searchGoogleImages(params: { queries: string[]; limit: num
     const size = known.get(photo.imageUrl)
     return size ? [[photo.imageUrl, size] as const] : []
   }))
-  return { status: 'completed', queries, photos, searches, ...(Object.keys(sizes).length > 0 ? { sizes } : {}) }
+  return { status: 'completed', queries, photos, searches, byQuery: lists, ...(Object.keys(sizes).length > 0 ? { sizes } : {}) }
 }
