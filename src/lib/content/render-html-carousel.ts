@@ -4203,7 +4203,9 @@ export async function loadHtmlCarouselContext(
    */
   const likenessPositions = options.photoDesk === true && deskWindows
     && (options.deadlineAt === undefined || options.deadlineAt - Date.now() >= LIKENESS_REFERENCE_MIN_LEFT_MS)
-    ? unresolvedSlides.filter((slide) => likenessNamesFor(slide.position).length > 0).map((slide) => slide.position)
+    // Staging c5f4f01f (28 Nov): the likeness was the desk's own artwork slide (a photo spot no photo passed), not a
+    // story-picture slide — both kinds keep a photo.
+    ? [...uncoveredDeskSlides, ...unresolvedSlides].filter((slide) => likenessNamesFor(slide.position).length > 0).map((slide) => slide.position)
     : []
   const likenessWindow = deskWindows
     ? [...deskWindows.values()].reduce<{ width: number; height: number }>((largest, size) => (size.width * size.height > largest.width * largest.height ? { width: size.width, height: size.height } : largest), { width: CAROUSEL_RENDER_WIDTH, height: Math.round(CAROUSEL_RENDER_HEIGHT * 0.5) })
@@ -4333,6 +4335,12 @@ export async function loadHtmlCarouselContext(
   // ENG-2446 — the real photo found for each person a likeness shows, for a drawn set to draw them from: attached once
   // every picture is made (never holding a picture's turn), and only as long as its round's own time allows.
   const foundLikenessPhotos = await likenessPhotos
+  // The desk's artwork slides that show a likeness keep their photo too.
+  for (const [position, entry] of artworkByDesk) {
+    const likeness = entry.asset.personLikeness
+    const photo = likeness ? foundLikenessPhotos.get(position) : undefined
+    if (likeness && photo) artworkByDesk.set(position, { ...entry, asset: { ...entry.asset, personLikeness: { ...likeness, photo } } })
+  }
   const aiAssets = foundLikenessPhotos.size === 0 ? madeAssets : madeAssets.map((resolved, index) => {
     const likeness = resolved.asset.personLikeness
     const photo = likeness ? foundLikenessPhotos.get(unresolvedSlides[index].position) : undefined
