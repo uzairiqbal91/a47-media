@@ -15,6 +15,7 @@ import {
   planCarouselPictureBriefs,
   readPictureBriefs,
   samePerson,
+  storySpelling,
   type PictureBrief,
 } from '@/lib/content/carousel-picture-brief'
 import { evaluateCarouselSubjectGate, takesPortraitForEvent, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
@@ -238,5 +239,14 @@ describe('ENG-2444 — a person brief decides who a slide\'s photo shows', () =>
     const same = applyPictureBriefs(requirements, new Map(), none)
     expect(same[0]).toBe(slide2)
     expect(same[1]).toBe(slide3)
+  })
+})
+
+describe('ENG-2444 review — the story\'s own spelling of a briefed name', () => {
+  it('keeps the story\'s form when the brief only adds titles, never pairs a different person', () => {
+    const known = ['Sultan bin Mohammed Al Qasimi', 'Mohammed bin Rashid']
+    expect(storySpelling('Sheikh Dr Sultan bin Mohammed Al Qasimi', known)).toBe('Sultan bin Mohammed Al Qasimi')
+    expect(storySpelling('Hamdan bin Mohammed bin Rashid', known)).toBe('Hamdan bin Mohammed bin Rashid')
+    expect(storySpelling('MS Dhoni', known)).toBe('MS Dhoni')
   })
 })

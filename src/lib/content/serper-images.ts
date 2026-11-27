@@ -1,4 +1,5 @@
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { isPaidStockUrl } from '@/lib/content/carousel-photo-desk'
 import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import type { CommonsPhotoSearchResult } from '@/lib/content/wikimedia-commons-photos'
 
@@ -19,6 +20,10 @@ const TIMEOUT_MS = 10_000
 const RESULTS_PER_QUERY = 10
 const MIN_SHORT_SIDE = 400
 const MAX_QUERIES = 8
+/** At most this many searches in flight: Serper's free plan answers 429 to a burst (27 Nov: 80 at once). */
+const CONCURRENCY = 3
+/** One more try after a 429, this long after it. */
+const RATE_LIMIT_RETRY_MS = 1_000
 /** The caption cuts an outlet at 80 characters (`photo-credits.ts`). */
 const MAX_CREDIT_CHARS = 80
 
@@ -53,6 +58,8 @@ export function serperImageCandidate(image: SerperImage): ResolvedSourceImage | 
   const imageHost = hostOf(imageUrl)
   const pageHost = hostOf(sourceUrl)
   if (!imageHost || !pageHost || SOCIAL_HOST.test(imageHost) || SOCIAL_HOST.test(pageHost)) return null
+  // Paid stock is refused by the desk anyway (`keep`): dropped here, it never takes one of the search's places.
+  if (isPaidStockUrl(imageUrl) || isPaidStockUrl(sourceUrl)) return null
   // A size Google knows must be big enough; an unknown one is measured by the desk.
   if (image.imageWidth && image.imageHeight && Math.min(image.imageWidth, image.imageHeight) < MIN_SHORT_SIDE) return null
   const title = (image.title ?? '').replace(/\s+/g, ' ').trim()
@@ -72,12 +79,17 @@ export interface GoogleImagesSearchResult extends CommonsPhotoSearchResult {
 }
 
 async function searchOnce(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>): Promise<ResolvedSourceImage[]> {
-  const res = await safeFetch(API, {
+  const ask = () => safeFetch(API, {
     method: 'POST',
     headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ q: query, num: RESULTS_PER_QUERY }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   })
+  let res = await ask()
+  if (res.status === 429) {
+    await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_RETRY_MS))
+    res = await ask()
+  }
   if (!res.ok) throw new Error(`serper images ${res.status}`)
   const body = await res.json() as { images?: SerperImage[] }
   return (body.images ?? []).flatMap((image) => {
@@ -89,7 +101,7 @@ async function searchOnce(apiKey: string, query: string, sizes: Map<string, { wi
 }
 
 /**
- * Search Google Images with each query (all at once) and return up to `limit` distinct photos, each query's first
+ * Search Google Images with each query (three at a time) and return up to `limit` distinct photos, each query's first
  * result, then each one's second, so every query is represented. Fails open: no key or an outage leaves the desk its
  * other sources, and one failing query never loses the others' photos.
  */
@@ -98,7 +110,18 @@ export async function searchGoogleImages(params: { queries: string[]; limit: num
   const queries = Array.from(new Set(params.queries.map((query) => query.replace(/\s+/g, ' ').trim()).filter((query) => query.length >= 3))).slice(0, MAX_QUERIES)
   if (!apiKey || queries.length === 0 || params.limit <= 0) return { status: 'skipped', queries, photos: [] }
   const known = new Map<string, { width: number; height: number }>()
-  const settled = await Promise.allSettled(queries.map((query) => searchOnce(apiKey, query, known)))
+  // At most CONCURRENCY at a time, results kept in query order.
+  const settled: PromiseSettledResult<ResolvedSourceImage[]>[] = new Array(queries.length)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queries.length) }, async () => {
+    while (next < queries.length) {
+      const index = next++
+      settled[index] = await searchOnce(apiKey, queries[index], known).then(
+        (value) => ({ status: 'fulfilled' as const, value }),
+        (reason: unknown) => ({ status: 'rejected' as const, reason }),
+      )
+    }
+  }))
   const lists = settled.map((result) => (result.status === 'fulfilled' ? result.value : []))
   const seen = new Set<string>()
   const photos: ResolvedSourceImage[] = []

@@ -19,7 +19,11 @@ import { asNamedPersonRequirement, type CarouselSubjectRequirement } from '@/lib
  */
 
 export const CAROUSEL_PICTURE_BRIEF_TAG = 'carousel.picture-brief'
-const TIMEOUT_MS = 25_000
+/**
+ * ENG-2444 — every carousel render waits on this beside the entity classifier: one try, then the desk runs as before.
+ * 20 s timed out on a busy afternoon (27 Nov, five briefs at once); a deck takes minutes, so 30 s once is the trade.
+ */
+const TIMEOUT_MS = 30_000
 /** ENG-2444 — with less than this left before the render's deadline the brief is not asked (as the entity classifier). */
 export const PICTURE_BRIEF_MIN_LEFT_MS = 90_000
 const MAX_QUERIES = 3
@@ -240,7 +244,7 @@ export async function planCarouselPictureBriefs(params: {
       temperature: 0.2,
       maxTokens: 4096,
       timeout: TIMEOUT_MS,
-      maxRetries: 1,
+      maxRetries: 0,
       responseFormat: { type: 'json_object' },
       reasoning: { effort: 'low', exclude: true },
       tag: CAROUSEL_PICTURE_BRIEF_TAG,
@@ -270,9 +274,29 @@ export function applyPictureBriefs(
   briefs: ReadonlyMap<number, PictureBrief>,
   options: { notedPositions: ReadonlySet<number> },
 ): CarouselSubjectRequirement[] {
+  const storyNames = [...new Set(requirements.flatMap((requirement) => [
+    ...(requirement.identityEntities ?? []),
+    ...(requirement.personEntities ?? []),
+    ...(requirement.wordsPersonNames ?? []),
+  ]))]
   return requirements.map((requirement) => {
     const brief = briefs.get(requirement.position)
     if (!brief || brief.kind !== 'person' || brief.people.length === 0 || options.notedPositions.has(requirement.position)) return requirement
-    return asNamedPersonRequirement(requirement, brief.people, PICTURE_BRIEF_NAMES_PERSON_CODE, { requiresExactEvent: brief.occasionRequired })
+    const people = [...new Set(brief.people.map((name) => storySpelling(name, storyNames)))]
+    return asNamedPersonRequirement(requirement, people, PICTURE_BRIEF_NAMES_PERSON_CODE, { requiresExactEvent: brief.occasionRequired })
   })
+}
+
+/** A name without its titles, as one key: "Sheikh Dr Sultan bin Mohammed Al Qasimi" → "sultan bin mohammed al qasimi". */
+const untitledKey = (name: string): string => words(name).filter((word) => !HONORIFICS.has(word)).join(' ')
+
+/**
+ * The story's own spelling of a brief's name when the two differ only by titles ("Sheikh Dr Sultan bin Mohammed Al
+ * Qasimi" → the derived "Sultan bin Mohammed Al Qasimi"): the right-person check reads names in the photo's page, so the
+ * story's form is the one known to be written there. Any other difference ("Hamdan bin Mohammed bin Rashid" against
+ * "Mohammed bin Rashid") is a different person, and the brief's name stands. PURE.
+ */
+export function storySpelling(name: string, storyNames: readonly string[]): string {
+  const key = untitledKey(name)
+  return key ? storyNames.find((known) => untitledKey(known) === key) ?? name : name
 }

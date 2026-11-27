@@ -45,11 +45,13 @@ async function main() {
   const results = await Promise.all(stories.map(async (story) => {
     const result = await planCarouselPictureBriefs({ articleTitle: story.articleTitle, slides: story.slides, sources: story.sources })
     const byPosition = new Map<number, PictureBrief>(result.briefs.map((brief) => [brief.position, brief]))
-    const slides = await Promise.all(story.slides.map(async (slide) => {
+    // One slide's searches at a time: a free Serper plan refuses a burst.
+    const slides = []
+    for (const slide of story.slides) {
       const brief = byPosition.get(slide.position)
       const search = withSearch && brief && brief.queries.length > 0 ? await searchGoogleImages({ queries: brief.queries, limit: SEARCH_RESULTS }) : undefined
-      return { position: slide.position, headline: slide.headline, brief, misses: checkPictureBrief(brief, slide.expect), asad: slide.expect.asad, search }
-    }))
+      slides.push({ position: slide.position, headline: slide.headline, brief, misses: checkPictureBrief(brief, slide.expect), asad: slide.expect.asad, search })
+    }
     return { story: story.id, label: story.label, status: result.status, error: result.error, slides }
   }))
 

@@ -99,4 +99,40 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
     const none = await searchGoogleImages({ queries: ['GTA VI gameplay', 'Worldwide FM radio'], limit: 3, apiKey: 'k' })
     expect(none).toMatchObject({ status: 'failed', photos: [], error: 'fetch failed' })
   })
+  it('review: drops paid stock before it takes a place, and tries once more after a 429', async () => {
+    expect(serperImageCandidate(image(1, { link: 'https://www.istockphoto.com/photos/sharjah-skyline' }))).toBeNull()
+    expect(serperImageCandidate(image(1, { imageUrl: 'https://media.gettyimages.com/x.jpg' }))).toBeNull()
+    vi.useFakeTimers()
+    try {
+      vi.mocked(safeFetch)
+        .mockResolvedValueOnce({ ok: false, status: 429, json: async () => ({}) } as unknown as Response)
+        .mockResolvedValueOnce(apiResponse([image(1)]))
+      const pending = searchGoogleImages({ queries: ['MS Dhoni batting'], limit: 3, apiKey: 'k' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      const result = await pending
+      expect(result.status).toBe('completed')
+      expect(result.photos).toHaveLength(1)
+      expect(safeFetch).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('review: runs at most three searches at once, keeping the query order', async () => {
+    let inFlight = 0
+    let peak = 0
+    let started = 0
+    vi.mocked(safeFetch).mockImplementation(async () => {
+      // The queue starts the queries in order, so the n-th call is query n.
+      const n = ++started
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      inFlight -= 1
+      return apiResponse([image(n)])
+    })
+    const result = await searchGoogleImages({ queries: ['q 1', 'q 2', 'q 3', 'q 4', 'q 5', 'q 6'], limit: 6, apiKey: 'k' })
+    expect(peak).toBe(3)
+    expect(result.photos.map((photo) => photo.sourceUrl)).toEqual([1, 2, 3, 4, 5, 6].map((n) => `https://www.example${n}.com/story-${n}`))
+  })
 })
