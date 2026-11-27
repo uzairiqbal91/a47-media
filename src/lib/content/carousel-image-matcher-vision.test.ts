@@ -628,7 +628,9 @@ describe('ENG-2385 — a portrait of the named person on a slide that mentions a
   it('ENG-2444 — a slide naming a person and no event is asked too; a portrait it names is scored and placed as before, never held', async () => {
     visionMock.mockResolvedValue(headshot())
     const result = await matchCarouselImages(slides, candidates, [requirement({ requiresExactEvent: false, eventLabel: undefined })], { portraits: true })
-    expect(result.scores[0]).toMatchObject({ namedPortrait: true, totalScore: 0.49 })
+    expect(result.scores[0]).toMatchObject({ totalScore: 0.49 })
+    // Recognised (entity_match 1): never marked as a portrait nobody could confirm.
+    expect(result.scores[0]).not.toHaveProperty('namedPortrait')
     expect(result.scores[0].reasonCodes).not.toContain('named_person_page_portrait')
     const [system] = visionMock.mock.calls[0]
     expect(system).toContain('slide 1 names a person and no\n  occurrence')
@@ -747,6 +749,43 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
   ])('never places it when %s', async (_, over) => {
     visionMock.mockResolvedValue(reply())
     expect((await matchCarouselImages(slides, [{ ...businessYear, ...over }], [requirement()], { portraits: true })).assignments).toEqual([])
+  })
+
+  it('the portrait\'s score is given only to a page portrait: a frame passed under another code keeps its own (review)', async () => {
+    // An office photo (0.708, no one in it) and a back-of-head frame the matcher cannot call identifiable (0.602 plain,
+    // named_portrait 0.9): the gate passes the second as `no_identity_claim_in_frame`, so it gets no bonus and loses.
+    visionMock.mockResolvedValue(JSON.stringify({
+      candidates: [
+        {
+          candidate_index: 0, visual_summary: 'The ministry office', subjects: ['office'], entities: [], depicts_identifiable_people: false,
+          prominent_people: 0, text_density: 0, editorial_photo: true, crop_suitability: 0.9,
+          slide_scores: [{ slide_position: 2, semantic_relevance: 1, entity_match: 0.4, same_event: false, named_portrait: 0, rationale: 'The ministry.' }],
+        },
+        {
+          candidate_index: 1, visual_summary: 'A man seen from behind', subjects: ['man'], entities: [], depicts_identifiable_people: false,
+          prominent_people: 1, text_density: 0, editorial_photo: true, crop_suitability: 0.9,
+          slide_scores: [{ slide_position: 2, semantic_relevance: 0.95, entity_match: 0, same_event: false, named_portrait: 0.9, rationale: 'A man.' }],
+        },
+      ],
+    }))
+    const office = { id: 'office', imageUrl: 'https://cdn/office.jpg', sourceUrl: 'https://news/office', pageText: 'The Ministry of Energy and Infrastructure' }
+    const result = await matchCarouselImages(slides, [office, businessYear], [requirement()], { portraits: true })
+    const back = result.scores.find((entry) => entry.candidateId === businessYear.id)!
+    expect(result.gateResults.find((entry) => entry.candidateId === businessYear.id)?.reasonCodes).toEqual(['no_identity_claim_in_frame'])
+    expect(back.reasonCodes).not.toContain('named_person_page_portrait')
+    expect(back.totalScore).toBe(0.602)
+    expect(back).not.toHaveProperty('pagePortraitBonus')
+    expect(result.assignments.map((entry) => entry.candidateId)).toEqual(['office'])
+  })
+
+  it('a later gate over the same scores gives the bonus once', async () => {
+    visionMock.mockResolvedValueOnce(reply())
+    const first = await matchCarouselImages(slides, [businessYear], [requirement()], { portraits: true })
+    visionMock.mockResolvedValueOnce(reply({ visual_summary: 'A road', subjects: ['road'], depicts_identifiable_people: false, prominent_people: 0 }, { semantic_relevance: 0.2, named_portrait: 0 }))
+    const road = { id: 'road', imageUrl: 'https://cdn/road.jpg', sourceUrl: 'https://news/road' }
+    const again = await extendCarouselImageMatch({ slides, requirements: [requirement()], previous: first, previousCandidates: [businessYear], newCandidates: [road], portraits: true })
+    expect(again.scores.find((entry) => entry.candidateId === businessYear.id)).toMatchObject({ totalScore: 0.632, pagePortraitBonus: 0.16 })
+    expect(again.assignments.map((entry) => entry.candidateId)).toEqual([businessYear.id])
   })
 
   it('a reel (no `portraits`) is never asked, and never takes it', async () => {

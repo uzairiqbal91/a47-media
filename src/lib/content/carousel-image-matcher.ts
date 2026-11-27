@@ -193,6 +193,8 @@ export interface CarouselSlideImageScore {
    * on a carousel slide about one event, in a frame that is not of it. Absent: not asked, or not.
    */
   otherOccasion?: boolean
+  /** ENG-2444 review — what the gate added to `totalScore` for a page portrait ({@link withPagePortraitBonus}). Absent: nothing. */
+  pagePortraitBonus?: number
   totalScore: number
   rationale: string
   reasonCodes: string[]
@@ -869,11 +871,12 @@ Return:
           && !row.depicts_identifiable_people && (row.prominent_people ?? 0) <= 0
           && representativeFor?.(score.slide_position, score.entity_match) === true
         const own = ownMaterial && !row.unsafe && score.own_material === true
+        // ENG-2444 — on a slide naming no event, only a frame the matcher could not name is a portrait (its page must name
+        // them): a photo it is sure of (`entity_match`) is judged as before, never as an unconfirmed portrait.
+        const plainSlide = plainPortraits.has(score.slide_position)
         const namedPortrait = portraits.has(score.slide_position) && !score.same_event && row.prominent_people === 1
           && (score.named_portrait ?? 0) >= MIN_PERSON_IDENTITY_ENTITY_MATCH
-        // ENG-2444 — on a slide naming no event, only a portrait the matcher could not name gets the portrait's score: a
-        // photo it is sure of (`entity_match`) is scored as before, so the ordinary choice between them never moves.
-        const portraitScored = namedPortrait && (!plainPortraits.has(score.slide_position) || score.entity_match < MIN_PERSON_IDENTITY_ENTITY_MATCH)
+          && (!plainSlide || score.entity_match < MIN_PERSON_IDENTITY_ENTITY_MATCH)
         const totalScore = calculateImageMatchScore({
           semanticRelevance: score.semantic_relevance,
           entityMatch: score.entity_match,
@@ -885,7 +888,9 @@ Return:
           textDensity: own ? 0 : row.text_density,
           isCover: score.slide_position === 1,
           representative,
-          namedPortrait: portraitScored,
+          // ENG-2444 review — on a slide naming no event the bonus waits for the gate: only a page portrait gets it
+          // (`withPagePortraitBonus`), never a frame the gate passes under an ordinary code.
+          namedPortrait: namedPortrait && !plainSlide,
         })
         const notPhotoWanted = photoWanted.has(score.slide_position) && score.shows_photo_wanted !== true
         const otherOccasion = occasions.has(score.slide_position) && !score.same_event && score.other_occasion === true && !isDecksOwnPhoto(candidate)
@@ -937,7 +942,12 @@ function gateAndAssign(
   carousel = false,
 ): Pick<CarouselImageMatchResult, 'scores' | 'gateResults' | 'assignments'> {
   // Copies: the gate appends its codes to the RECORDED score, never to the caller's.
-  const scores = preGateScores.map((score) => ({ ...score, reasonCodes: [...score.reasonCodes] }))
+  // ENG-2444 review — a page portrait's bonus comes from this gate alone: one a previous gate gave is taken off first.
+  const scores = preGateScores.map(({ pagePortraitBonus, ...score }) => ({
+    ...score,
+    totalScore: pagePortraitBonus ? Number((score.totalScore - pagePortraitBonus).toFixed(4)) : score.totalScore,
+    reasonCodes: [...score.reasonCodes],
+  }))
   const requirementByPosition = new Map(
     requirements.map((requirement) => [requirement.position, requirement]),
   )
@@ -1025,10 +1035,26 @@ function gateAndAssign(
       for (const code of [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT, NAMED_PERSON_PORTRAIT, NAMED_PERSON_PAGE_PORTRAIT]) {
         if (gate.reasonCodes.includes(code) && !score.reasonCodes.includes(code)) score.reasonCodes.push(code)
       }
+      if (gate.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT)) withPagePortraitBonus(score, analysis?.editorialPhoto === true || score.ownMaterial === true)
       eligibleScores.push(score)
     } else score.reasonCodes.push(...gate.reasonCodes)
   }
   return { scores, gateResults, assignments: assignCarouselImages(slides, candidates, eligibleScores) }
+}
+
+/**
+ * ENG-2444 review — a page portrait's score: the portrait's {@link NAMED_PORTRAIT_BONUS}, as an event slide's portrait
+ * gets it when scored, given only once the gate has passed the pair as `named_person_page_portrait` (a frame the gate
+ * passes under any other code keeps its plain score), and recorded so a later gate (`extendCarouselImageMatch`) starts
+ * from the plain score again.
+ */
+function withPagePortraitBonus(score: CarouselSlideImageScore, editorialPhoto: boolean): void {
+  if (!editorialPhoto || score.sameEvent) return
+  const raised = Number(clamp01(score.totalScore + NAMED_PORTRAIT_BONUS).toFixed(4))
+  const capped = score.notPhotoWanted ? Math.min(raised, PHOTO_WANTED_MISS_MAX_SCORE) : raised
+  if (capped <= score.totalScore) return
+  score.pagePortraitBonus = Number((capped - score.totalScore).toFixed(4))
+  score.totalScore = capped
 }
 
 const withOccasionSource = (source: { anotherOccasion: boolean; strong: boolean } | undefined) => (source ? { occasionSource: source } : {})
