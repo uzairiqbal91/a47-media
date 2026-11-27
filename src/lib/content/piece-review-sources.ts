@@ -149,6 +149,10 @@ const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
   right_person: 'did not show the right person',
   paid_stock: 'came from a paid stock library',
   measured: 'could not be downloaded',
+  // ENG-2444 phase 2b — the desk's carousel-wide person check and collage refusal.
+  collage: 'were collages of several photos',
+  person_refused_on_another_slide: 'showed someone found to be a different person on another slide',
+  person_on_non_person_slide: 'showed a person on a slide that is not about a person',
 }
 
 /** ENG-921 — one refusal's phrase, completing "the photos found …"; undefined for a code with none. */
