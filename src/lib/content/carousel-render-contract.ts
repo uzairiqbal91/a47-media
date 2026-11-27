@@ -137,7 +137,15 @@ export interface CarouselSlideAssetDecision {
    * on a drawn one. Set beside `figureBan` (which still keeps an unchecked stock photo off the slide); the figure
    * ban itself stands down (`isNamedPersonSlideAsset`). The slide carries `ai_person_likeness`, a publish hold.
    */
-  personLikeness?: { names: string[]; depiction: import('@/lib/content/no-photo-picture-subject').PersonLikenessDepiction }
+  personLikeness?: {
+    names: string[]
+    depiction: import('@/lib/content/no-photo-picture-subject').PersonLikenessDepiction
+    /**
+     * ENG-2446 — a real photo of the person the render found (never placed): a slide the painter reads as drawn draws
+     * them from it, so the drawing looks like them.
+     */
+    photo?: import('@/lib/content/carousel-likeness-reference').LikenessPhoto
+  }
   /**
    * ENG-2231 (closing-slide gap) — the render checked this slide's editor picture note for real people (and set
    * `personLikeness`, or the figure ban and its hold, from it). A painter hands a picture note on only to a slide

@@ -248,7 +248,7 @@ export function slideShipsAiPhotoStylePicture(value: unknown): boolean {
   if (slide.rendered === false || slide.status === 'failed') return false
   // ENG-2231 (Andre, 22 Nov) — an AI likeness of a real person, photo-real or drawn: the caption always says so.
   const codes = [slide.reasonCodes, slide.reason_codes].flatMap((list) => (Array.isArray(list) ? list : []))
-  if (codes.includes('ai_person_likeness')) return true
+  if (codes.includes('ai_person_likeness') || codes.includes('person_drawn_from_photo')) return true
   const asset = record(slide.asset)
   if (Object.keys(asset).length > 0) {
     return asset.type === 'ai_fallback' && asset.imageRegister === 'photographic' && asset.rendered !== false

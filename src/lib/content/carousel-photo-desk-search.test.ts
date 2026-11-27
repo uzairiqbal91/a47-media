@@ -738,3 +738,17 @@ describe('ENG-2445 phase 3 — the fix round', () => {
     expect((await runPhotoDeskSearch({ ...runParams(), briefs })).fix).toBeUndefined()
   })
 })
+
+describe('ENG-2446 — a Google-only round (a likeness\'s reference photo)', () => {
+  it('reads no web pages and no free libraries: only the briefs\' Google Images searches', async () => {
+    const brief: PictureBrief = { position: 2, kind: 'person', subject: 'Rupa Biswas Sen', people: ['Rupa Biswas Sen'], because: '', occasion: null, occasionRequired: false, queries: ['Rupa Biswas Sen'] }
+    mocks.google.mockResolvedValue({ status: 'completed', queries: ['Rupa Biswas Sen'], photos: [], byQuery: [[{ imageUrl: 'https://img.example/sen.jpg', sourceUrl: 'https://news.example/sen', outlet: 'News Example', pageText: 'Rupa Biswas Sen' }]] })
+    const got = await runPhotoDeskSearch({ ...runParams(), briefs: new Map([[2, brief]]), googleOnly: true, coveredSlides: () => new Set() })
+    expect(mocks.focused).not.toHaveBeenCalled()
+    expect(mocks.commons).not.toHaveBeenCalled()
+    expect(mocks.openverse).not.toHaveBeenCalled()
+    expect(mocks.queries).not.toHaveBeenCalled()
+    expect(got.candidates.map((candidate) => candidate.sourceUrl)).toContain('https://news.example/sen')
+    expect(got).toMatchObject({ visualSearch: { status: 'skipped' }, commons: { status: 'skipped' }, openverse: { status: 'skipped' } })
+  })
+})
