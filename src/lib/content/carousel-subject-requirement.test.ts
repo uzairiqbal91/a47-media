@@ -11,6 +11,7 @@ import {
   identityNames,
   isSourceVideoStillCandidate,
   isTitleCaseCopy,
+  NAMED_PERSON_PAGE_PORTRAIT,
   NAMED_PERSON_PORTRAIT,
   properNounPhrases,
   redactProtectedPersonNames,
@@ -18,6 +19,9 @@ import {
   pageAndReadingName,
   readsAsPerson,
   sourceIsAnotherOccasion,
+  takesPagePortrait,
+  takesPortrait,
+  takesPortraitForEvent,
   sourceNamesAnotherOccasion,
   occasionInSource,
   isOccasionSlide,
@@ -1591,6 +1595,149 @@ describe('ENG-2385 — a portrait of the right person when no photo of the event
     const anwar = { ...portrait, requirement: { ...requirement, protectedEntities: ['Anwar Ibrahim'], identityEntities: ['Anwar Ibrahim'] }, analysis: { ...portrait.analysis, entities: ['Anwar Ibrahim'] } }
     expect(evaluateCarouselSubjectGate({ ...anwar, portraitSource: { text, anotherOccasion: false } }).passed).toBe(false)
     expect(evaluateCarouselSubjectGate({ ...anwar, portraitSource: { text: 'Prime Minister Anwar Ibrahim', anotherOccasion: false } }).passed).toBe(true)
+  })
+})
+
+describe('ENG-2444 — a portrait its own page names, on a slide naming a person and no event', () => {
+  // Staging render adf3d064 (27 Nov), the Mattar Al Tayer carousel: slide 2's requirement as stored, and the two Business
+  // Year portraits Google found for it (Serper's title and addresses, read 27 Nov), refused as
+  // `identity_evidence_unavailable`: one man in the frame, no name read off it. The slide got a held AI likeness.
+  const mattar: CarouselSubjectRequirement = {
+    position: 2, kind: 'named_person', reasonCodes: ['entity_not_corroborated_by_research', 'requires_named_person_photo', 'picture_brief_names_person'],
+    personEntities: ['Mattar Al Tayer'], identityEntities: ['Mattar Al Tayer'], protectedEntities: ['Ministry', 'Energy', 'Al Nahda', 'Mattar Al Tayer'],
+    storyEntities: ['Mattar Al Tayer', 'Suhail Al Mazrouei'], requiresExactEvent: false,
+  }
+  // What `ownSourceText` reads: the page's title, its name, the page's and the file's paths and queries.
+  const businessYear = 'Mattar Al Tayer - The Business Year . The Business Year . /interview/mattar-al-tayer/ ?srsltid=AY6E960CzVAZwA5gecaRDRmFhrP0sknBO6xleYmLNG_yFp2Cjra-0LJB . /wp-content/uploads/2022/08/06211822/2ac9fd85-10cd-4e6f-88c6-c8319bdb1c1f.jpg '
+  const headshot = { entities: [] as string[], subjects: ['man', 'portrait'], depictsIdentifiablePeople: true, prominentPeople: 1 }
+  const gate = (over: Partial<Parameters<typeof evaluateCarouselSubjectGate>[0]> = {}) => evaluateCarouselSubjectGate({
+    requirement: mattar,
+    candidateId: 'visual-search-image-google-2-2',
+    analysis: headshot,
+    score: { entityMatch: 0, sameEvent: false, namedPortrait: true },
+    portraitSource: { text: businessYear, anotherOccasion: sourceIsAnotherOccasion(businessYear, 'Mattar Al Tayer opens the Al Ittihad Road upgrade', 2026, true) },
+    ...over,
+  })
+
+  it('is a slide that may take one: a named person, no event', () => {
+    expect([takesPagePortrait(mattar), takesPortrait(mattar), takesPortraitForEvent(mattar)]).toEqual([true, true, false])
+    expect(takesPagePortrait({ ...mattar, kind: 'generic' })).toBe(false)
+    expect(takesPagePortrait({ ...mattar, requiresExactEvent: true })).toBe(false)
+  })
+
+  it('places the Business Year portrait as a page portrait, never as the event portrait; unasked, it is refused as on staging', () => {
+    expect(gate()).toMatchObject({ passed: true, reasonCodes: [NAMED_PERSON_PAGE_PORTRAIT] })
+    expect(gate().reasonCodes).not.toContain(NAMED_PERSON_PORTRAIT)
+    expect(gate({ score: { entityMatch: 0, sameEvent: false } })).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+  })
+
+  it('a year in its file\'s address is no other occasion on a slide naming no event; an occasion in its words still is', () => {
+    expect(sourceIsAnotherOccasion(businessYear, 'Mattar Al Tayer', 2026)).toBe(true)
+    expect(sourceIsAnotherOccasion(businessYear, 'Mattar Al Tayer', 2026, true)).toBe(false)
+    expect(sourceIsAnotherOccasion('Mattar Al Tayer speaks at the World Government Summit', 'Mattar Al Tayer', 2026, true)).toBe(true)
+  })
+
+  it('a plain word ("talks", "interview", "panel") is no named event there: placed, held (review)', () => {
+    const talks = 'Mattar Al Tayer talks infrastructure - The Business Year'
+    expect(sourceIsAnotherOccasion(talks, 'Mattar Al Tayer', 2026)).toBe(true)
+    expect(sourceIsAnotherOccasion(talks, 'Mattar Al Tayer', 2026, true)).toBe(false)
+    expect(gate({ portraitSource: { text: talks, anotherOccasion: sourceIsAnotherOccasion(talks, 'Mattar Al Tayer', 2026, true) } }).reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
+    expect(sourceIsAnotherOccasion('Mattar Al Tayer on a panel at the Arab Health Expo', 'Mattar Al Tayer', 2026, true)).toBe(true)
+  })
+
+  it.each([
+    ['a page naming someone else', { portraitSource: { text: 'Suhail Al Mazrouei - The Business Year', anotherOccasion: false } }],
+    ['a page naming him and another of the story\'s people', { portraitSource: { text: 'Mattar Al Tayer and Suhail Al Mazrouei inspect the road', anotherOccasion: false } }],
+    ['a page of a namesake with a "Jr"', { portraitSource: { text: 'Mattar Al Tayer Jr. - The Business Year', anotherOccasion: false } }],
+    ['a page of a son, "bin Mattar Al Tayer"', { portraitSource: { text: 'Rashid bin Mattar Al Tayer - profile', anotherOccasion: false } }],
+    ['a page naming no one', { portraitSource: { text: 'The Business Year . /interview/', anotherOccasion: false } }],
+    ['a page whose address runs his name on into another', { portraitSource: { text: 'The Business Year . /interview/mattar-al-tayer-alhashimi/', anotherOccasion: false } }],
+    ['a page whose caption runs his name on into another', { portraitSource: { text: 'Mattar Al Tayer Alhashimi, investor', anotherOccasion: false } }],
+    ['a source from another occasion', { portraitSource: { text: businessYear, anotherOccasion: true } }],
+    ['a source nobody read', { portraitSource: undefined }],
+    ['a second main person', { analysis: { ...headshot, prominentPeople: 2 } }],
+    ['an uncounted frame', { analysis: { ...headshot, prominentPeople: undefined } }],
+    ['a frame with a reading that could be a name', { analysis: { ...headshot, entities: ['MESSI 10'] } }],
+    ['a frame the matcher is not sure is a portrait', { score: { entityMatch: 0, sameEvent: false, namedPortrait: false } }],
+  ])('refuses %s', (_, over) => {
+    expect(gate(over).passed).toBe(false)
+  })
+
+  it('a page naming the person only as a father ("bin Mohammed bin Rashid") is refused for either portrait (review)', () => {
+    const mbr = { ...mattar, personEntities: ['Mohammed bin Rashid'], identityEntities: ['Mohammed bin Rashid'], protectedEntities: ['Mohammed bin Rashid'], storyEntities: ['Mohammed bin Rashid'] }
+    const hamdan = { text: 'Sheikh Hamdan bin Mohammed bin Rashid - The Business Year', anotherOccasion: false }
+    expect(gate({ requirement: mbr, portraitSource: hamdan }).passed).toBe(false)
+    expect(gate({ requirement: mbr, portraitSource: { text: 'Sheikh Mohammed bin Rashid - The Business Year', anotherOccasion: false } }).reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
+    // The event slide's portrait, read as him by the matcher: a page of his son is refused there too.
+    const event = { requirement: { ...mattar, requiresExactEvent: true, eventLabel: 'visit' }, analysis: { ...headshot, entities: ['Mattar Al Tayer'] }, score: { entityMatch: 1, sameEvent: false, namedPortrait: true } }
+    expect(gate({ ...event, portraitSource: { text: 'Rashid bin Mattar Al Tayer - The Business Year', anotherOccasion: false } }).passed).toBe(false)
+    expect(gate({ ...event, portraitSource: { text: 'Mattar Al Tayer - The Business Year', anotherOccasion: false } }).reasonCodes).toEqual([NAMED_PERSON_PORTRAIT])
+  })
+
+  it('the desk\'s right-person reading is not touched: a caption naming him beside his son still names him (review)', () => {
+    const slide = deriveCarouselSubjectRequirements({
+      articleTitle: 'Mohammed bin Rashid opens the Blue Line', articleSummary: 'Sheikh Mohammed bin Rashid opened it with Sheikh Hamdan bin Mohammed bin Rashid.',
+      verifiedSources: [], slides: [{ position: 1, headline: 'Mohammed bin Rashid opens the Blue Line', body: 'He rode the first train.' }],
+    })[0]
+    expect(pageAndReadingName(slide, 'Mohammed bin Rashid', 'Sheikh Mohammed bin Rashid with Sheikh Hamdan bin Mohammed bin Rashid at the opening', ['Mohammed bin Rashid']).named).toBe(true)
+  })
+
+  it('a frame naming someone else is refused as that, whatever its page says', () => {
+    expect(gate({ analysis: { ...headshot, entities: ['Suhail Al Mazrouei'] } })).toMatchObject({ passed: false, reasonCodes: ['depicts_different_person_than_named'] })
+  })
+
+  it('a frame the matcher names as him is judged as before, never held', () => {
+    expect(gate({ analysis: { ...headshot, entities: ['Mattar Al Tayer'] }, score: { entityMatch: 1, sameEvent: false, namedPortrait: true } }))
+      .toMatchObject({ passed: true, reasonCodes: ['named_entity_confirmed'] })
+  })
+
+  describe('a page naming the person by a short form, under the ENG-2402 rules', () => {
+    const rupa: CarouselSubjectRequirement = { ...mattar, personEntities: ['Rupa Biswas Sen'], identityEntities: ['Rupa Biswas Sen'], protectedEntities: ['Rupa Biswas Sen'], storyEntities: ['Rupa Biswas Sen'] }
+    const page = (text: string, requirement = rupa) => gate({ requirement, portraitSource: { text, anotherOccasion: false } })
+
+    it('takes "Rupa Biswas" for "Rupa Biswas Sen", held as a page portrait', () => {
+      expect(page('Rupa Biswas, singer, at home in Kolkata').reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
+    })
+
+    it.each([
+      ['a longer name', 'Rupa Biswas Roy, singer'],
+      ['an address running on into another family name', '/uploads/rupa-biswas-roy.jpg'],
+      ['a first name alone', 'Rupa, singer'],
+    ])('refuses %s', (_, text) => {
+      expect(page(text).passed).toBe(false)
+    })
+
+    it('refuses a short form another of the story\'s people shares, unless the page writes her whole name', () => {
+      const both = { ...rupa, storyEntities: ['Rupa Biswas Sen', 'Rupa Biswas Roy'] }
+      expect(page('Rupa Biswas, singer', both).passed).toBe(false)
+      expect(page('Rupa Biswas Sen, singer', both).reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
+    })
+
+    it('a whole name running on into another name is someone else\'s (review)', () => {
+      const adams = { ...rupa, personEntities: ['John Adams'], identityEntities: ['John Adams'], protectedEntities: ['John Adams'], storyEntities: ['John Adams'] }
+      expect(page('John Adams Smith, musician', adams).passed).toBe(false)
+      expect(page('John Adams, musician', adams).reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
+    })
+
+    it('a two-word name or one with a joining word has no short form', () => {
+      expect(page('Mattar, minister').passed).toBe(false)
+      expect(gate({ portraitSource: { text: 'Mattar Tayer - The Business Year', anotherOccasion: false } }).passed).toBe(false)
+    })
+  })
+
+  it('leaves every other slide as it was: an event slide refuses an unnamed face, a generic one permits it', () => {
+    expect(gate({ requirement: { ...mattar, requiresExactEvent: true, eventLabel: 'visit' } }))
+      .toMatchObject({ passed: false, reasonCodes: ['exact_event_not_confirmed'] })
+    expect(gate({ requirement: { ...mattar, kind: 'generic', identityEntities: [], protectedEntities: [] } }).reasonCodes).toEqual(['unnamed_person_permitted_on_generic_slide'])
+  })
+
+  it('an event slide\'s portrait keeps its own code', () => {
+    expect(gate({
+      requirement: { ...mattar, requiresExactEvent: true, eventLabel: 'visit' },
+      analysis: { ...headshot, entities: ['Mattar Al Tayer'] },
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
+      portraitSource: { text: 'Mattar Al Tayer - The Business Year', anotherOccasion: false },
+    })).toMatchObject({ passed: true, reasonCodes: [NAMED_PERSON_PORTRAIT] })
   })
 })
 

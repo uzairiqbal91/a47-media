@@ -15,6 +15,8 @@ import {
   isSourceVideoStillCandidate,
   MIN_ORG_PLACE_ENTITY_MATCH,
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
+  isPortraitPlacement,
+  NAMED_PERSON_PAGE_PORTRAIT,
   NAMED_PERSON_PORTRAIT,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   readableAddress,
@@ -26,7 +28,8 @@ import {
   SOURCE_VIDEO_STILL_ID_PREFIX,
   sourceIsAnotherOccasion,
   VERIFIED_SOURCE_IMAGE_ID_PREFIX,
-  takesPortraitForEvent,
+  takesPagePortrait,
+  takesPortrait,
   type CarouselSubjectGateResult,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
@@ -181,7 +184,8 @@ export interface CarouselSlideImageScore {
   /**
    * ENG-2385 — the matcher is sure (at {@link MIN_PERSON_IDENTITY_ENTITY_MATCH}) it is a plain portrait of a person the
    * slide names, alone, and not of the event it mentions. Asked only on carousels, for a slide that names a person and
-   * an event. Absent: not asked, or not one.
+   * an event; ENG-2444 — and for one that names a person and no event, where it need not know who it is (its page must).
+   * Absent: not asked, or not one.
    */
   namedPortrait?: boolean
   /**
@@ -189,6 +193,8 @@ export interface CarouselSlideImageScore {
    * on a carousel slide about one event, in a frame that is not of it. Absent: not asked, or not.
    */
   otherOccasion?: boolean
+  /** ENG-2444 review — what the gate added to `totalScore` for a page portrait ({@link withPagePortraitBonus}). Absent: nothing. */
+  pagePortraitBonus?: number
   totalScore: number
   rationale: string
   reasonCodes: string[]
@@ -427,9 +433,10 @@ const PHOTO_WANTED_RULE = `- shows_photo_wanted (per slide, only for a slide wit
  * ENG-2385 — everything a candidate's own source says of it: its page's words, its name, its file and page addresses.
  * A story's own cited article speaks of the story, so it is never "another occasion".
  */
-function portraitSourceOf(candidate: CarouselImageCandidate, slideText: string): { text: string; anotherOccasion: boolean } {
+function portraitSourceOf(candidate: CarouselImageCandidate, slideText: string, anyTime = false): { text: string; anotherOccasion: boolean } {
   const text = ownSourceText(candidate)
-  return { text, anotherOccasion: !candidate.id.startsWith(VERIFIED_SOURCE_IMAGE_ID_PREFIX) && sourceIsAnotherOccasion(text, slideText, new Date().getUTCFullYear()) }
+  // ENG-2444 — `anyTime`: a slide naming no event, where an earlier portrait of the person is no other occasion's photo.
+  return { text, anotherOccasion: !candidate.id.startsWith(VERIFIED_SOURCE_IMAGE_ID_PREFIX) && sourceIsAnotherOccasion(text, slideText, new Date().getUTCFullYear(), anyTime) }
 }
 
 /** A candidate's own words: its page's, its name, its file and page addresses. */
@@ -470,7 +477,8 @@ function otherOccasionRule(positions: number[]): string {
  * Canada"): may a plain portrait of that person stand there? Kept out of the shared prompt, so a deck with no such
  * slide is scored as before.
  */
-function namedPortraitRule(positions: number[]): string {
+function namedPortraitRule(positions: number[], plain: number[] = []): string {
+  if (plain.length > 0) return pagePortraitRule(positions, plain)
   return `- named_portrait (per slide, only for slide ${positions.join(', ')}; 0 for every other slide): that slide names a
   person and mentions an occurrence (an award, a visit, a tour, a match…). 0..1, how sure you are that the frame is a
   plain picture of WHO one person it names is: you recognise them, they are alone as its one main subject, and it is a
@@ -481,6 +489,29 @@ function namedPortraitRule(positions: number[]): string {
   person of the same or a similar name included, and when you are not sure who it is. It is a separate field: score
   every other field exactly as if it were not asked. Judge same_event first, on its own: a close-up of the
   person at the occurrence keeps the same_event it would have had, however much it looks like a portrait.`
+}
+
+/**
+ * ENG-2444 — {@link namedPortraitRule} when some of its slides (`plain`) name a person and NO occurrence: there a plain
+ * portrait of one person alone counts though the matcher cannot put a name to them, as the photo's own page must name
+ * them (the subject gate's `named_person_page_portrait`); still never someone it knows as anyone else. A deck with no
+ * such slide is asked exactly as before.
+ */
+function pagePortraitRule(positions: number[], plain: number[]): string {
+  const events = positions.filter((position) => !plain.includes(position))
+  return `- named_portrait (per slide, only for slide ${positions.join(', ')}; 0 for every other slide): ${events.length > 0 ? `slide ${events.join(', ')} names a
+  person and mentions an occurrence (an award, a visit, a tour, a match…); ` : ''}slide ${plain.join(', ')} names a person and no
+  occurrence. 0..1, how sure you are that the frame is a plain picture of WHO one person it names is: you recognise them,
+  they are alone as its one main subject, and it is a portrait, a headshot, an official or posed picture, or them simply
+  standing, sitting or talking. On slide ${plain.join(', ')} only, you need not recognise them: a plain picture of ONE person
+  alone that you cannot put a name to counts the same (its own page is checked for their name), but 0 when you recognise
+  them as anyone else. A picture taken at another time is fine, and so is one of several people the slide names. 0 when
+  the frame shows, or a reader could take it for, an occurrence: them playing, performing, racing, holding a prize or a
+  medal, on a stage or a podium, greeting or meeting anyone, at an accident, a court or a protest. 0 for anyone else, a
+  relative or another person of the same or a similar name included, and (but for slide ${plain.join(', ')}) when you are not
+  sure who it is. It is a separate field: score every other field exactly as if it were not asked. Judge same_event first,
+  on its own: a close-up of the person at the occurrence keeps the same_event it would have had, however much it looks
+  like a portrait.`
 }
 
 /**
@@ -566,10 +597,10 @@ export function assignCarouselImages(
   threshold = MIN_IMAGE_MATCH_SCORE,
   sameAs?: Map<string, string>,
 ): CarouselImageAssignment[] {
-  const portraits = scores.filter((score) => score.reasonCodes.includes(NAMED_PERSON_PORTRAIT))
+  const portraits = scores.filter((score) => isPortraitPlacement(score.reasonCodes))
   if (portraits.length === 0) return bestAssignment(slides, candidates, scores, threshold, sameAs)
   const groupOf = (id: string) => sameAs?.get(id) ?? id
-  const first = bestAssignment(slides, candidates, scores.filter((score) => !score.reasonCodes.includes(NAMED_PERSON_PORTRAIT)), threshold, sameAs)
+  const first = bestAssignment(slides, candidates, scores.filter((score) => !isPortraitPlacement(score.reasonCodes)), threshold, sameAs)
   const used = new Set(first.map((assignment) => groupOf(assignment.candidateId)))
   const filled = new Set(first.map((assignment) => assignment.slidePosition))
   const second = bestAssignment(
@@ -724,6 +755,8 @@ async function scoreCandidates(
   portraitPositions: number[] = [],
   /** ENG-2403 — the carousel slides about one event, asked whether a frame is of another occasion ({@link otherOccasionRule}). */
   occasionPositions: number[] = [],
+  /** ENG-2444 — of `portraitPositions`, the slides naming a person and no event ({@link pagePortraitRule}). */
+  plainPortraitPositions: number[] = [],
 ): Promise<ScoreOutcome> {
   if (slides.length === 0 || candidates.length === 0) return EMPTY_SCORED
 
@@ -753,6 +786,7 @@ async function scoreCandidates(
 
   const photoWanted = new Set(slides.filter((slide) => slide.photoWanted?.trim()).map((slide) => slide.position))
   const portraits = new Set(portraitPositions.filter((position) => slides.some((slide) => slide.position === position)))
+  const plainPortraits = new Set(plainPortraitPositions.filter((position) => portraits.has(position)))
   const occasions = new Set(occasionPositions.filter((position) => slides.some((slide) => slide.position === position)))
   const userText = `Slides:
 ${JSON.stringify(slides)}
@@ -770,7 +804,7 @@ Return:
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
-      [MATCHER_SYSTEM, representativeFor ? REPRESENTATIVE_RULE : '', ownMaterial ? OWN_MATERIAL_RULE : '', photoWanted.size > 0 ? PHOTO_WANTED_RULE : '', portraits.size > 0 ? namedPortraitRule([...portraits]) : '', occasions.size > 0 ? otherOccasionRule([...occasions]) : ''].filter(Boolean).join('\n'),
+      [MATCHER_SYSTEM, representativeFor ? REPRESENTATIVE_RULE : '', ownMaterial ? OWN_MATERIAL_RULE : '', photoWanted.size > 0 ? PHOTO_WANTED_RULE : '', portraits.size > 0 ? namedPortraitRule([...portraits], [...plainPortraits]) : '', occasions.size > 0 ? otherOccasionRule([...occasions]) : ''].filter(Boolean).join('\n'),
       attached.map((row) => row.image),
       userText,
       {
@@ -837,8 +871,12 @@ Return:
           && !row.depicts_identifiable_people && (row.prominent_people ?? 0) <= 0
           && representativeFor?.(score.slide_position, score.entity_match) === true
         const own = ownMaterial && !row.unsafe && score.own_material === true
+        // ENG-2444 — on a slide naming no event, only a frame the matcher could not name is a portrait (its page must name
+        // them): a photo it is sure of (`entity_match`) is judged as before, never as an unconfirmed portrait.
+        const plainSlide = plainPortraits.has(score.slide_position)
         const namedPortrait = portraits.has(score.slide_position) && !score.same_event && row.prominent_people === 1
           && (score.named_portrait ?? 0) >= MIN_PERSON_IDENTITY_ENTITY_MATCH
+          && (!plainSlide || score.entity_match < MIN_PERSON_IDENTITY_ENTITY_MATCH)
         const totalScore = calculateImageMatchScore({
           semanticRelevance: score.semantic_relevance,
           entityMatch: score.entity_match,
@@ -850,7 +888,9 @@ Return:
           textDensity: own ? 0 : row.text_density,
           isCover: score.slide_position === 1,
           representative,
-          namedPortrait,
+          // ENG-2444 review — on a slide naming no event the bonus waits for the gate: only a page portrait gets it
+          // (`withPagePortraitBonus`), never a frame the gate passes under an ordinary code.
+          namedPortrait: namedPortrait && !plainSlide,
         })
         const notPhotoWanted = photoWanted.has(score.slide_position) && score.shows_photo_wanted !== true
         const otherOccasion = occasions.has(score.slide_position) && !score.same_event && score.other_occasion === true && !isDecksOwnPhoto(candidate)
@@ -902,7 +942,12 @@ function gateAndAssign(
   carousel = false,
 ): Pick<CarouselImageMatchResult, 'scores' | 'gateResults' | 'assignments'> {
   // Copies: the gate appends its codes to the RECORDED score, never to the caller's.
-  const scores = preGateScores.map((score) => ({ ...score, reasonCodes: [...score.reasonCodes] }))
+  // ENG-2444 review — a page portrait's bonus comes from this gate alone: one a previous gate gave is taken off first.
+  const scores = preGateScores.map(({ pagePortraitBonus, ...score }) => ({
+    ...score,
+    totalScore: pagePortraitBonus ? Number((score.totalScore - pagePortraitBonus).toFixed(4)) : score.totalScore,
+    reasonCodes: [...score.reasonCodes],
+  }))
   const requirementByPosition = new Map(
     requirements.map((requirement) => [requirement.position, requirement]),
   )
@@ -979,21 +1024,37 @@ function gateAndAssign(
       },
       // ENG-1893 — a still from the deck's own video, with its video page's words.
       ...(still ? { sourceVideoStill: { pageText: still.pageText } } : {}),
-      ...(score.namedPortrait && candidate ? { portraitSource: portraitSourceOf(candidate, slideText.get(score.slidePosition) ?? '') } : {}),
+      ...(score.namedPortrait && candidate ? { portraitSource: portraitSourceOf(candidate, slideText.get(score.slidePosition) ?? '', takesPagePortrait(requirement)) } : {}),
       ...(occasionSlides.has(score.slidePosition) ? { occasionSlide: true, ...withOccasionSource(candidate ? occasionSourceOf(candidate, deckText, deckPlaces) : undefined) } : {}),
     })
     gateResults.push(gate)
     if (gate.passed) {
       // ENG-1893 — the gate's codes the slide and the desk read on: a still placed on an unconfirmed face
       // (its review code), and a still cut at the named person's own quote (ENG-1907; not re-judged).
-      // ENG-2385 — and a portrait standing in for the event's photo.
-      for (const code of [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT, NAMED_PERSON_PORTRAIT]) {
+      // ENG-2385 — and a portrait standing in for the event's photo; ENG-2444 — or one its page names, on a slide with no event.
+      for (const code of [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT, NAMED_PERSON_PORTRAIT, NAMED_PERSON_PAGE_PORTRAIT]) {
         if (gate.reasonCodes.includes(code) && !score.reasonCodes.includes(code)) score.reasonCodes.push(code)
       }
+      if (gate.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT)) withPagePortraitBonus(score, analysis?.editorialPhoto === true || score.ownMaterial === true)
       eligibleScores.push(score)
     } else score.reasonCodes.push(...gate.reasonCodes)
   }
   return { scores, gateResults, assignments: assignCarouselImages(slides, candidates, eligibleScores) }
+}
+
+/**
+ * ENG-2444 review — a page portrait's score: the portrait's {@link NAMED_PORTRAIT_BONUS}, as an event slide's portrait
+ * gets it when scored, given only once the gate has passed the pair as `named_person_page_portrait` (a frame the gate
+ * passes under any other code keeps its plain score), and recorded so a later gate (`extendCarouselImageMatch`) starts
+ * from the plain score again.
+ */
+function withPagePortraitBonus(score: CarouselSlideImageScore, editorialPhoto: boolean): void {
+  if (!editorialPhoto || score.sameEvent) return
+  const raised = Number(clamp01(score.totalScore + NAMED_PORTRAIT_BONUS).toFixed(4))
+  const capped = score.notPhotoWanted ? Math.min(raised, PHOTO_WANTED_MISS_MAX_SCORE) : raised
+  if (capped <= score.totalScore) return
+  score.pagePortraitBonus = Number((capped - score.totalScore).toFixed(4))
+  score.totalScore = capped
 }
 
 const withOccasionSource = (source: { anotherOccasion: boolean; strong: boolean } | undefined) => (source ? { occasionSource: source } : {})
@@ -1005,9 +1066,14 @@ function occasionPositionsOf(on: boolean | undefined, slides: CarouselImageMatch
   return on !== true ? [] : slides.filter((slide) => !past.has(slide.position) && isOccasionSlide(`${slide.headline} ${slide.body ?? ''}`)).map((slide) => slide.position)
 }
 
-/** ENG-2385 — the slides {@link namedPortraitRule} is asked about: carousels only (`portraits`). */
+/** ENG-2385 — the slides {@link namedPortraitRule} is asked about: carousels only (`portraits`). ENG-2444 — every named-person slide. */
 function portraitPositionsOf(on: boolean | undefined, requirements: CarouselSubjectRequirement[]): number[] {
-  return on !== true ? [] : requirements.filter(takesPortraitForEvent).map((requirement) => requirement.position)
+  return on !== true ? [] : requirements.filter(takesPortrait).map((requirement) => requirement.position)
+}
+
+/** ENG-2444 — of those, the slides naming a person and no event ({@link pagePortraitRule}). */
+function plainPortraitPositionsOf(on: boolean | undefined, requirements: CarouselSubjectRequirement[]): number[] {
+  return on !== true ? [] : requirements.filter(takesPagePortrait).map((requirement) => requirement.position)
 }
 
 function emptyMatch(): CarouselImageMatchResult {
@@ -1033,7 +1099,7 @@ export async function matchCarouselImages(
     attribution?: CostAttribution
   } = {},
 ): Promise<CarouselImageMatchResult> {
-  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution, portraitPositionsOf(options.portraits, requirements), occasionPositionsOf(options.portraits, slides, requirements))
+  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution, portraitPositionsOf(options.portraits, requirements), occasionPositionsOf(options.portraits, slides, requirements), plainPortraitPositionsOf(options.portraits, requirements))
   if (!scored.ok) {
     return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
   }
@@ -1130,7 +1196,7 @@ export async function extendCarouselImageMatch(params: {
   const size = params.batchSize && params.batchSize > 0 ? params.batchSize : newCandidates.length
   const batches = Array.from({ length: Math.ceil(newCandidates.length / size) }, (_, index) => newCandidates.slice(index * size, (index + 1) * size))
   const representativeFor = representativeSlidesFor(params.representative, params.requirements)
-  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution, portraitPositionsOf(params.portraits, params.requirements), occasionPositionsOf(params.portraits, params.slides, params.requirements))))
+  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution, portraitPositionsOf(params.portraits, params.requirements), occasionPositionsOf(params.portraits, params.slides, params.requirements), plainPortraitPositionsOf(params.portraits, params.requirements))))
   const succeeded = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: true }> => outcome.ok)
   const failed = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: false }> => !outcome.ok)
   if (succeeded.length === 0) {

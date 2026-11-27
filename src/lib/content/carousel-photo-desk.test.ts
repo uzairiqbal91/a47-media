@@ -217,6 +217,23 @@ describe('ENG-891 — right person', () => {
       .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
   })
 
+  it('ENG-2444 — a portrait its page names (nothing read off it) passes, held, only when its page names the person', () => {
+    const unnamed = { entities: [], depictsIdentifiablePeople: true }
+    expect(rightPersonCheck({ requirement: named, analysis: unnamed, entityMatch: 0, pageText: 'Sheikh Mohammed bin Rashid - The Business Year', namedPersonPagePortrait: true }))
+      .toEqual({ pass: true, code: 'named_person_page_portrait' })
+    expect(rightPersonCheck({ requirement: named, analysis: unnamed, entityMatch: 0, pageText: 'A portrait', namedPersonPagePortrait: true }))
+      .toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    // Without the gate's pass, the same frame is refused as before.
+    expect(rightPersonCheck({ requirement: named, analysis: unnamed, entityMatch: 0, pageText: 'Sheikh Mohammed bin Rashid - The Business Year' }))
+      .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
+  })
+
+  it('ENG-2444 — a page portrait is dealt as a portrait: held back from a photo a slide elsewhere takes, and covering no slide for a search', () => {
+    const page = (slidePosition: number, candidateId: string) => ({ slidePosition, candidateId, reasonCodes: ['named_person_page_portrait'] })
+    expect(withPortraitsOffPhotos([page(2, 'place'), page(2, 'face')], (id) => id, new Set(['place']))).toEqual([page(2, 'face')])
+    expect(slidesWithTheirOwnPhoto([{ slidePosition: 1, reasonCodes: ['exact_named_entity_match'] }, { slidePosition: 2, reasonCodes: ['named_person_page_portrait'] }])).toEqual([1])
+  })
+
   it('ENG-2402 — a portrait is held back only from a photo, or a copy of one, that a slide dealt elsewhere takes', () => {
     const pair = (slidePosition: number, candidateId: string, portrait = false) => ({ slidePosition, candidateId, reasonCodes: portrait ? ['named_person_portrait'] : [] })
     const eligible = [pair(1, 'face', true), pair(5, 'face'), pair(2, 'face-2', true), pair(2, 'copy-of-place', true), pair(5, 'place')]
