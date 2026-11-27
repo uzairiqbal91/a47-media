@@ -3769,6 +3769,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Portrait, not a photo of the event',
     detail: 'This slide names a person and mentions an event, and no photo of that event was found. The photo is a portrait of the person, not a photo of the event, so the piece will not post on its own until a person approves it. Check it really is them, and that it suits the slide.',
   },
+  named_person_page_portrait: {
+    label: 'Check the photo: portrait found by its page',
+    detail: 'This slide names a person, and the page this portrait came from names them, but nothing in the photo itself confirms who it is. The piece will not post on its own until a person checks it really is them, and that it suits the slide.',
+  },
   person_named_by_short_name: {
     label: 'Check the photo: found under a shorter name',
     detail: 'This slide names a person, and the page this photo came from names them only by a shorter form of their name (for example without a middle or family name). The piece will not post on its own until a person checks it really is them.',

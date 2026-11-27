@@ -14,7 +14,7 @@
  * photo-style AI picture of one reads as a real photo of it, so a slide naming one is drawn (`landmarksNamedIn`,
  * `noPhotoPictureRegister`), its real crest or logo allowed. Cities and countries keep the photo-style picture.
  */
-import { NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
+import { NAMED_PERSON_PAGE_PORTRAIT, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
 
 /** The subject, as one phrase: what the VISIBLE COPY names, as it really looks. */
 export const NO_PHOTO_STORY_SUBJECT = 'the real thing the VISIBLE COPY names: the named product, vehicle, object, building, place, interior or scene it is about, shown as it really looks (its own real logo, badge or name may appear on it). Only when the copy names nothing that can be pictured (a figure, a percentage, a rule) is it an object or close-up that fits what the copy says'
@@ -195,15 +195,17 @@ export const PERSON_SKETCH_RULE = 'THE REAL PERSON, AS A SKETCH (the editor aske
 export const AI_PERSON_LIKENESS_CODE = 'ai_person_likeness'
 /**
  * ENG-2385 — the codes that say WHO a slide's picture shows, where only a person can check it: an AI likeness, a
- * portrait on an event slide, and (ENG-2402) a photo its page names only by a short form of the person's name. Every path that could post or approve a piece with no person looking, and every path that
+ * portrait on an event slide, (ENG-2402) a photo its page names only by a short form of the person's name, and (ENG-2444) a
+ * portrait on a slide naming no event that only its own page names. Every path that could post or approve a piece with no person looking, and every path that
  * rewrites a slide's codes, reads this list, so the two never drift.
  */
-export const PERSON_CHECK_CODES: readonly string[] = [AI_PERSON_LIKENESS_CODE, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME]
+export const PERSON_CHECK_CODES: readonly string[] = [AI_PERSON_LIKENESS_CODE, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, NAMED_PERSON_PAGE_PORTRAIT]
 /** What a slide holding each {@link PERSON_CHECK_CODES} code shows, completing "This post shows …" (one wording everywhere). */
 export const PERSON_CHECK_SHOWS: Readonly<Record<string, string>> = {
   [AI_PERSON_LIKENESS_CODE]: 'an AI-made image of a real person',
   [NAMED_PERSON_PORTRAIT]: 'a portrait of a person, not a photo of the event',
   [PERSON_NAMED_BY_SHORT_NAME]: 'a photo found under a shorter form of the person\'s name',
+  [NAMED_PERSON_PAGE_PORTRAIT]: 'a portrait found by its page\'s caption, not confirmed from the photo itself',
 }
 /** ENG-2231 review — the slide's picture note names someone the classifier could not place: banned from the picture, held. */
 export const PICTURE_NOTE_PERSON_UNCONFIRMED_CODE = 'picture_note_person_unconfirmed'

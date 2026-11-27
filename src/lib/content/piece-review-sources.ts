@@ -164,6 +164,8 @@ export function photoRefusalPhrase(code: string): string | undefined {
 const PICK_TEXT: Record<string, string> = {
   // ENG-2385 — a portrait on a slide that mentions an event whose photo was not found (`NAMED_PERSON_PORTRAIT`).
   named_person_portrait: 'is a portrait of the person the slide names (not a photo of the event it mentions)',
+  // ENG-2444 — a portrait on a slide naming no event, named only by its own page (`NAMED_PERSON_PAGE_PORTRAIT`).
+  named_person_page_portrait: 'is a portrait its own page names as the person the slide names',
   // ENG-982 — the photo desk's representative reading (`REPRESENTATIVE_PHOTO`).
   representative_photo: 'shows the kind of thing the slide is about (not this exact event)',
   exact_named_entity_match: 'shows who or what the slide names',
@@ -182,6 +184,8 @@ const CAVEAT_TEXT: Record<string, string> = {
   named_person_portrait: 'Check the photo: it is a portrait, not a photo of the event this slide mentions, so it waits for a person before it posts. Check it really is them, and that it suits the slide.',
   // ENG-2402 — its page names the person only by a short form of their name.
   person_named_by_short_name: 'Check the photo: its page names the person only by a shorter form of their name, so it waits for a person before it posts. Check it really is them.',
+  // ENG-2444 — a portrait found by its page's caption: nothing in the photo itself confirms who it is.
+  named_person_page_portrait: 'Check the photo: it is a portrait found by its page\'s caption, not confirmed from the photo itself, so it waits for a person before it posts. Check it really is them, and that it suits the slide.',
   depicts_unverified_person: 'Check it: the person in it is not one the story mentions.',
   exact_event_not_confirmed: 'Check it: it could not be confirmed to show this exact event.',
 }

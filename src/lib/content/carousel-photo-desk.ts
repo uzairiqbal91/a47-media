@@ -12,6 +12,8 @@ import {
   entityNamesAlign,
   isSourceVideoStillCandidate,
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
+  isPortraitPlacement,
+  NAMED_PERSON_PAGE_PORTRAIT,
   NAMED_PERSON_PORTRAIT,
   PERSON_NAMED_BY_SHORT_NAME,
   readableAddress,
@@ -319,7 +321,7 @@ export function photoFitsWindow(photo: { width: number; height: number }, window
 export const pageTextNames = textNamesPerson
 
 export type RightPersonVerdict =
-  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT | typeof PERSON_NAMED_BY_SHORT_NAME }
+  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT | typeof PERSON_NAMED_BY_SHORT_NAME | typeof NAMED_PERSON_PAGE_PORTRAIT }
   | { pass: false; code: 'page_text_does_not_name_person' | 'matcher_does_not_confirm_person' }
 
 /**
@@ -350,6 +352,11 @@ export function rightPersonCheck(params: {
    * sure it is of them, as `entityMatch` (a share of everyone the slide names) cannot say.
    */
   namedPersonPortrait?: boolean
+  /**
+   * ENG-2444 — the gate passed this frame as a plain portrait on a slide naming no event, found by its own page
+   * (`named_person_page_portrait`): no name was read off it, so its page naming the person is all there is. Held.
+   */
+  namedPersonPagePortrait?: boolean
 }): RightPersonVerdict {
   if (params.operatorSupplied) return { pass: true, code: 'operator_supplied' }
   // ENG-889 — the classifier's identity names (a person, or a name it could not rule out): the
@@ -366,6 +373,8 @@ export function rightPersonCheck(params: {
   if (sure && named.some((entry) => entry.confirmed && !entry.shortNameOnly)) return { pass: true, code: 'page_text_and_matcher_agree' }
   // ENG-2402 — page and reading agree only by a short form of the name: placed, and held for a person's check.
   if (sure && named.some((entry) => entry.confirmed)) return { pass: true, code: PERSON_NAMED_BY_SHORT_NAME }
+  // ENG-2444 — a portrait its own page names, nothing read off it: placed, and held for a person's check.
+  if (params.namedPersonPagePortrait) return { pass: true, code: NAMED_PERSON_PAGE_PORTRAIT }
   if (params.quotedSpeakerAtThisMoment) return { pass: true, code: QUOTED_SPEAKER_AT_THIS_MOMENT }
   return params.sourceVideoFrameUnconfirmed
     ? { pass: true, code: SOURCE_VIDEO_FRAME_UNCONFIRMED }
@@ -663,7 +672,7 @@ export type PhotoDeskRecord =
        * ENG-1893 — the further photos picked for the slide's other panels (`pickExtraPanelPhotos`),
        * each passed by the desk for this slide. A repaint keeps them off its other slides.
        */
-      extra_photos?: Array<{ candidate_id: string; image_url?: string; source_url: string; outlet?: string; named_person_portrait?: true }>
+      extra_photos?: Array<{ candidate_id: string; image_url?: string; source_url: string; outlet?: string; named_person_portrait?: true; named_person_page_portrait?: true }>
       /**
        * ENG-1893 — a still from the deck's own video that another slide's shot also shows: no other photo
        * was left. `other_moment`: a different frame of that shot (another gesture or expression; Andre,
@@ -769,6 +778,7 @@ export function checkPhotoForSlide(params: {
     quotedSpeakerAtThisMoment: isSourceVideoStillCandidate(params.candidate)
       && params.score.reasonCodes?.includes(QUOTED_SPEAKER_AT_THIS_MOMENT) === true,
     namedPersonPortrait: params.score.reasonCodes?.includes(NAMED_PERSON_PORTRAIT) === true,
+    namedPersonPagePortrait: params.score.reasonCodes?.includes(NAMED_PERSON_PAGE_PORTRAIT) === true,
   })
   checks.right_person = person.code
   if (!person.pass) failed.push('right_person')
@@ -1005,7 +1015,7 @@ export function assignWithPhotoDesk(params: {
   const subjectOf = (candidateId: string) => photoSubjectKey(analysisById.get(candidateId))
   let assignments = assignCarouselImages(params.slides, params.candidates, passing, params.minScore, duplicates)
   // ENG-2385 — a portrait in place of an event's photo never marks down, or moves, another slide's photo.
-  const penalised = subjectRepeatPenalties({ assignments: assignments.filter((assignment) => !assignment.reasonCodes.includes(NAMED_PERSON_PORTRAIT)), subjectOf })
+  const penalised = subjectRepeatPenalties({ assignments: assignments.filter((assignment) => !isPortraitPlacement(assignment.reasonCodes)), subjectOf })
   if (penalised.size > 0) {
     // Soft: every pair here already passed the bar on its own merits, so the re-run takes them all
     // (threshold 0) and the penalty only reorders preference — it never drops a slide's sole
@@ -1107,7 +1117,7 @@ export function assignWithPhotoDesk(params: {
  * COULD take either) — across deals, only the photos (`groupOf`) a slide dealt elsewhere does take are held back.
  */
 export function withPortraitsOffPhotos<S extends { candidateId: string; reasonCodes: string[] }>(eligible: S[], groupOf: (candidateId: string) => string, takenElsewhere: ReadonlySet<string>): S[] {
-  return eligible.filter((score) => !score.reasonCodes.includes(NAMED_PERSON_PORTRAIT) || !takenElsewhere.has(groupOf(score.candidateId)))
+  return eligible.filter((score) => !isPortraitPlacement(score.reasonCodes) || !takenElsewhere.has(groupOf(score.candidateId)))
 }
 
 /**
@@ -1122,7 +1132,7 @@ export function dealDeskThenOthers<S extends { slidePosition: number; candidateI
   /** Absent: every picture slide is on the desk. */
   dealOthers?: (desk: D) => CarouselImageAssignment[]
 }): { desk: D; others: CarouselImageAssignment[] } {
-  const isPortrait = (score: { reasonCodes: string[] }) => score.reasonCodes.includes(NAMED_PERSON_PORTRAIT)
+  const isPortrait = (score: { reasonCodes: string[] }) => isPortraitPlacement(score.reasonCodes)
   const { dealOthers } = params
   const dry = dealOthers && params.eligible.some((score) => isPortrait(score) && params.deskPositions.has(score.slidePosition))
     ? params.deal(params.eligible.filter((score) => !isPortrait(score)))
@@ -1140,7 +1150,7 @@ export function dealDeskThenOthers<S extends { slidePosition: number; candidateI
  * nothing, so every round (the web, the wider one, Pexels) still looks for the event's own.
  */
 export function slidesWithTheirOwnPhoto(assignments: ReadonlyArray<Pick<CarouselImageAssignment, 'slidePosition' | 'reasonCodes'>>): number[] {
-  return assignments.filter((assignment) => !assignment.reasonCodes.includes(NAMED_PERSON_PORTRAIT)).map((assignment) => assignment.slidePosition)
+  return assignments.filter((assignment) => !isPortraitPlacement(assignment.reasonCodes)).map((assignment) => assignment.slidePosition)
 }
 
 // ───────────────────────────── one photo per panel (ENG-1893) ─────────────────────────────
@@ -1190,7 +1200,7 @@ export function pickExtraPanelPhotos(params: {
   const photoOf = (id: string) => params.samePhoto.get(id) ?? id
   const groupOf = (id: string) => params.deckGroups.get(id) ?? id
   // ENG-2385 — a portrait of the person and a photo of the event never share a slide's panels.
-  const portraits = new Set(params.eligible.filter((score) => score.reasonCodes?.includes(NAMED_PERSON_PORTRAIT)).map((score) => `${score.slidePosition}:${score.candidateId}`))
+  const portraits = new Set(params.eligible.filter((score) => isPortraitPlacement(score.reasonCodes)).map((score) => `${score.slidePosition}:${score.candidateId}`))
   const admitted = new Map(params.eligible.map((score) => [`${score.slidePosition}:${score.candidateId}`, score.totalScore]))
   const passed = params.verdicts.filter((verdict) => verdict.pass && admitted.has(`${verdict.slidePosition}:${verdict.candidateId}`))
   /** Each slide's photo groups (its main photo, then what it took here). */

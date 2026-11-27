@@ -616,13 +616,30 @@ describe('ENG-2385 — a portrait of the named person on a slide that mentions a
     expect(user).toContain('"named_portrait":0')
   })
 
-  it('a deck with no such slide is asked exactly what it was, and a portrait reply counts for nothing', async () => {
+  it('a deck with no named-person slide is asked exactly what it was, and a portrait reply counts for nothing', async () => {
     visionMock.mockResolvedValue(headshot())
-    const result = await matchCarouselImages(slides, candidates, [requirement({ requiresExactEvent: false, eventLabel: undefined })], { portraits: true })
+    const result = await matchCarouselImages(slides, candidates, [requirement({ kind: 'generic', requiresExactEvent: false, eventLabel: undefined })], { portraits: true })
     expect(result.scores[0]).toMatchObject({ totalScore: 0.49 })
     expect(result.scores[0]).not.toHaveProperty('namedPortrait')
     const [system, , user] = visionMock.mock.calls[0]
     expect(`${system}${user}`).not.toContain('named_portrait')
+  })
+
+  it('ENG-2444 — a slide naming a person and no event is asked too; a portrait it names is scored and placed as before, never held', async () => {
+    visionMock.mockResolvedValue(headshot())
+    const result = await matchCarouselImages(slides, candidates, [requirement({ requiresExactEvent: false, eventLabel: undefined })], { portraits: true })
+    expect(result.scores[0]).toMatchObject({ namedPortrait: true, totalScore: 0.49 })
+    expect(result.scores[0].reasonCodes).not.toContain('named_person_page_portrait')
+    const [system] = visionMock.mock.calls[0]
+    expect(system).toContain('slide 1 names a person and no\n  occurrence')
+  })
+
+  it('ENG-2444 — an event-only deck is asked word for word as before', async () => {
+    visionMock.mockResolvedValue(headshot())
+    await matchCarouselImages(slides, candidates, [requirement()], { portraits: true })
+    const [system] = visionMock.mock.calls[0]
+    expect(system).toContain('that slide names a\n  person and mentions an occurrence')
+    expect(system).not.toContain('you need not recognise them')
   })
 
   it.each([
@@ -683,6 +700,68 @@ describe('ENG-2385 — a portrait of the named person on a slide that mentions a
     const result = await matchCarouselImages(slides, candidates, [requirement()], { portraits: true })
     expect(result.scores[0]).not.toHaveProperty('namedPortrait')
     expect(result.assignments[0].reasonCodes).not.toContain('named_person_portrait')
+  })
+})
+
+describe('ENG-2444 — a portrait its own page names, on a slide naming a person and no event', () => {
+  // Staging render adf3d064 (27 Nov), the Mattar Al Tayer carousel: slide 2's requirement as stored, and a Business Year
+  // portrait Google found for it (Serper's title and addresses, read 27 Nov), refused then as `identity_evidence_unavailable`.
+  const reply = (over: Record<string, unknown> = {}, scoreOver: Record<string, unknown> = {}) => JSON.stringify({
+    candidates: [{
+      candidate_index: 0, visual_summary: 'A man in a suit, a posed portrait', subjects: ['man', 'portrait'], entities: [],
+      depicts_identifiable_people: true, prominent_people: 1, text_density: 0, editorial_photo: true, crop_suitability: 0.9, ...over,
+      slide_scores: [{ slide_position: 2, semantic_relevance: 0.7, entity_match: 0, same_event: false, named_portrait: 0.9, rationale: 'A plain portrait.', ...scoreOver }],
+    }],
+  })
+  const slides = [{ position: 2, headline: 'Mattar Al Tayer backs the Al Ittihad Road upgrade', body: 'The Ministry of Energy and Infrastructure plans eight bridges near Al Nahda.' }]
+  const businessYear = {
+    id: 'visual-search-image-google-2-2',
+    imageUrl: 'https://tbywordpress.s3.eu-west-2.amazonaws.com/wp-content/uploads/2022/08/06211822/2ac9fd85-10cd-4e6f-88c6-c8319bdb1c1f.jpg',
+    sourceUrl: 'https://thebusinessyear.com/interview/mattar-al-tayer/?srsltid=AY6E960CzVAZwA5gecaRDRmFhrP0sknBO6xleYmLNG_yFp2Cjra-0LJB',
+    sourceName: 'The Business Year',
+    pageText: 'Mattar Al Tayer - The Business Year',
+  }
+  const requirement = (over: Record<string, unknown> = {}) => ({
+    position: 2, kind: 'named_person' as const, reasonCodes: ['entity_not_corroborated_by_research', 'requires_named_person_photo', 'picture_brief_names_person'],
+    personEntities: ['Mattar Al Tayer'], identityEntities: ['Mattar Al Tayer'], protectedEntities: ['Ministry', 'Energy', 'Al Nahda', 'Mattar Al Tayer'],
+    storyEntities: ['Mattar Al Tayer'], requiresExactEvent: false, ...over,
+  })
+
+  it('is asked about, scored as a portrait and placed as one its page names', async () => {
+    visionMock.mockResolvedValue(reply())
+    const result = await matchCarouselImages(slides, [businessYear], [requirement()], { portraits: true })
+    // 0.7×0.52 + 0×0.2 + 0.9×0.12 = 0.472, + 0.16 portrait.
+    expect(result.scores[0]).toMatchObject({ namedPortrait: true, totalScore: 0.632 })
+    expect(result.assignments).toHaveLength(1)
+    expect(result.assignments[0].reasonCodes).toContain('named_person_page_portrait')
+    expect(result.assignments[0].reasonCodes).not.toContain('named_person_portrait')
+    const [system] = visionMock.mock.calls[0]
+    expect(system).toContain('you need not recognise them')
+  })
+
+  it.each([
+    ['its page names someone else', { pageText: 'Suhail Al Mazrouei - The Business Year', sourceUrl: 'https://thebusinessyear.com/interview/suhail-al-mazrouei/' }],
+    ['its page names his son', { pageText: 'Rashid bin Mattar Al Tayer - The Business Year' }],
+    ['its page is of another occasion', { pageText: 'Mattar Al Tayer speaks at the World Government Summit' }],
+    ['its page names no one', { pageText: undefined, sourceUrl: 'https://thebusinessyear.com/interview/', imageUrl: 'https://cdn/x.jpg' }],
+  ])('never places it when %s', async (_, over) => {
+    visionMock.mockResolvedValue(reply())
+    expect((await matchCarouselImages(slides, [{ ...businessYear, ...over }], [requirement()], { portraits: true })).assignments).toEqual([])
+  })
+
+  it('a reel (no `portraits`) is never asked, and never takes it', async () => {
+    visionMock.mockResolvedValue(reply())
+    const result = await matchCarouselImages(slides, [businessYear], [requirement()], {})
+    expect(result.assignments).toEqual([])
+    expect(result.scores[0].reasonCodes).toContain('identity_evidence_unavailable')
+    expect(String(visionMock.mock.calls[0][0])).not.toContain('named_portrait')
+  })
+
+  it('on a slide that names an event, the same unnamed frame is still no photo', async () => {
+    visionMock.mockResolvedValue(reply())
+    const result = await matchCarouselImages(slides, [businessYear], [requirement({ requiresExactEvent: true, eventLabel: 'visit' })], { portraits: true })
+    expect(result.assignments).toEqual([])
+    expect(result.scores[0].reasonCodes).toContain('exact_event_not_confirmed')
   })
 })
 

@@ -732,6 +732,28 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     expect((tables.content_outputs[0].carousel_copy as { slides: Array<Row> }).slides[2].photo_request).toBeUndefined()
   })
 
+  it('ENG-2444 — a kept portrait its page named stays one, never an event portrait', async () => {
+    const { client } = world({
+      copy: storedCopy({ number_check: undefined }),
+      variant: {
+        render_metadata: {
+          copy_fingerprint: carouselCopyFingerprint(storedCopy({ number_check: undefined })),
+          slides: [{
+            position: 3,
+            reason_codes: ['named_person_page_portrait'],
+            photo_desk: { outcome: 'placed', image_url: 'https://tbywordpress.example/mattar.jpg', source_url: 'https://thebusinessyear.example/interview/mattar-al-tayer/' },
+            content_asset: { asset_type: 'real_photo', source_url: 'https://thebusinessyear.example/interview/mattar-al-tayer/' },
+          }],
+        },
+      },
+    })
+    const target = await prepareCarouselSlideChange(client, rewrite())
+    await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    const painted = (mocks.render.mock.calls[0][0] as { repaint: { added: { carouselCopy: { slides: Array<Row> } } } }).repaint.added.carouselCopy.slides[2]
+    expect(painted.photo_request).toMatchObject({ kind: 'keep_photo', pagePortrait: true })
+    expect(painted.photo_request).not.toHaveProperty('portrait')
+  })
+
   it.each([
     ['its own code', { reason_codes: ['person_named_by_short_name'] }, {}],
     ['its picture\'s code', {}, { reason_codes: ['person_named_by_short_name'] }],
