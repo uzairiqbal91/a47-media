@@ -3898,6 +3898,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'AI picture of a named product or place',
     detail: 'No real photo was found for this slide, so its picture was made by AI in a photographic style, showing the real product, vehicle, building or place the slide names. It is not a real photo of it, and AI often gets logos and names slightly wrong. Check it looks right, including any logo or name on it, or use Find a photo or upload a real photo, before approving.',
   },
+  brand_product_not_shown: {
+    label: 'Product not shown',
+    detail: 'This slide is about one of your products that none of your saved product photos shows, so it was painted with no product rather than a made-up one. Add a photo of that product in Brand Setup and redo the slide, or change its words, before approving.',
+  },
   other_product_photo_dropped: {
     label: 'A found photo was left off',
     detail: 'The photo found for this slide showed another company\'s product, so it was not used. The slide has an AI picture instead. Check it looks right, or upload a photo, before approving.',

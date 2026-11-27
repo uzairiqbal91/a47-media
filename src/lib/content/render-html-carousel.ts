@@ -235,12 +235,14 @@ import { coverScopeAfterRender } from '@/lib/content/cover-scope'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import {
   BRAND_PRODUCT_CANDIDATE_ID,
+  BRAND_PRODUCT_NOT_SHOWN_CODE,
   BRAND_PRODUCT_PHOTO_CODE,
   CLOSING_WITHOUT_PRODUCT_CODE,
   OTHER_PRODUCT_PHOTO_DROPPED_CODE,
   brandProductAsset,
   brandProductDeckNote,
   brandProductDrawNote,
+  brandProductNoProductNote,
   brandProductOf,
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
@@ -3714,6 +3716,8 @@ export async function loadHtmlCarouselContext(
   const brandProductAssets = new Map<number, ReturnType<typeof brandProductAsset>>()
   const droppedFoundPhotos = new Map<number, string>()
   const guardedSlides = new Set<number>()
+  /** ENG-2330 — painted slides about one of the brand's products that no saved photo shows: held for a person. */
+  const productNotShown = new Set<number>()
   let brandProductDeck: BrandProductDeck | undefined
   /** The photo itself would be on the slide, not a picture painted from it. */
   // ENG-2421 (Andre, 27 Nov) — on a painted deck the saved photo is the painter's guide on every product slide, each its
@@ -3799,9 +3803,21 @@ export async function loadHtmlCarouselContext(
       realAssetsByPosition.delete(position)
       assignmentByPosition.delete(position)
     }
+    // ENG-2330 (Andre, 27 Nov) — on a painted deck the product is only ever painted from its saved photo. A picture slide
+    // not painted from it shows no product at all, never a blank look-alike; one naming an item of the brand that no
+    // saved photo shows is also held for a person to add that photo or change the slide. A slide keeping a found photo,
+    // the operator's or a real person's, is left as it was.
+    const paintsProductOnly = options.prewarmPainterReferences !== undefined && !deckPhotoAsk
+    const paintedWithout = (position: number) => !brandProductAssets.has(position) && !keptForOperatorOrPerson(position) && !realAssetsByPosition.has(position)
+    if (paintsProductOnly) for (const position of brandProduct.plan.notShown) if (guardedSlides.has(position) && paintedWithout(position)) productNotShown.add(position)
+    const withoutProduct = new Set(paintsProductOnly
+      ? [...brandProduct.plan.withoutProduct, ...brandProduct.plan.ownOther.keys()].filter(paintedWithout)
+      : [])
     brandProductDeck = {
       brandName,
+      products: brandProduct.plan.products,
       guarded: guardedSlides,
+      ...(withoutProduct.size > 0 ? { withoutProduct } : {}),
       ...(drawFrom.size > 0 ? { drawFrom } : {}),
       record: {
         plan: brandProduct.plan.status,
@@ -3816,6 +3832,7 @@ export async function loadHtmlCarouselContext(
         : {}),
       ...(sceneSlides.length > 0 ? { product_scenes: sceneSlides } : {}),
         ...(brandProduct.plan.ownOther.size > 0 ? { other_product_of_brand: [...brandProduct.plan.ownOther].map(([position, why]) => ({ position, why })) } : {}),
+        ...(withoutProduct.size > 0 ? { no_product_painted: [...withoutProduct].sort((a, b) => a - b) } : {}),
         found_photos: check.status,
         ...(check.error ? { found_photos_error: check.error } : {}),
         ...(droppedFoundPhotos.size > 0 ? { dropped: [...droppedFoundPhotos].map(([position, why]) => ({ position, why })) } : {}),
@@ -3823,6 +3840,7 @@ export async function loadHtmlCarouselContext(
     }
   }
   const brandProductNoteFor = (position: number): string | undefined => {
+    if (brandProductDeck?.withoutProduct?.has(position)) return brandProductNoProductNote(brandProductDeck)
     if (!brandProductDeck || !guardedSlides.has(position)) return undefined
     const drawn = brandProductDeck.drawFrom?.get(position)
     return drawn ? `${brandProductDeckNote(brandProductDeck)} ${drawn.note}` : brandProductDeckNote(brandProductDeck)
@@ -4084,14 +4102,14 @@ export async function loadHtmlCarouselContext(
       ? { ...resolved, resolvedImageUrl: undefined }
       : resolved
     const archetype = selectCarouselSlideArchetype(styleProfile, layoutSlide, slideDrafts.length, deckArchetypeIdAt(slide.position))
+    const addedCodes = [
+      ...(slide.productClose && !closesOnProduct && !keptByRepaint.has(slide.position) ? [CLOSING_WITHOUT_PRODUCT_CODE] : []),
+      ...(droppedFoundPhotos.has(slide.position) && !brandProductOf(resolved.asset) ? [OTHER_PRODUCT_PHOTO_DROPPED_CODE] : []),
+      ...(productNotShown.has(slide.position) && !brandProductOf(resolved.asset) ? [BRAND_PRODUCT_NOT_SHOWN_CODE] : []),
+    ]
     return {
       ...resolved,
-      ...(slide.productClose && !closesOnProduct && !keptByRepaint.has(slide.position)
-        ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), CLOSING_WITHOUT_PRODUCT_CODE])) } }
-        : {}),
-      ...(droppedFoundPhotos.has(slide.position) && !brandProductOf(resolved.asset)
-        ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), OTHER_PRODUCT_PHOTO_DROPPED_CODE])) } }
-        : {}),
+      ...(addedCodes.length > 0 ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), ...addedCodes])) } } : {}),
       styleArchetypeId: archetype.id,
       styleArchetypeRole: archetype.role,
       styleArchetypeReason: archetype.reason,

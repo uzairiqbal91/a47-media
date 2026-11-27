@@ -182,6 +182,11 @@ export interface CarouselSlideAssetDecision {
     use: 'reference' | 'photo'
     /** ENG-2421 — the slide's words are about something else (a step, a tool, a place): that is the scene, with the product in frame. */
     scene?: true
+    /**
+     * ENG-2421 (Andre, 27 Nov) — the part its words are about that the saved photo does not show (a chug lid, a straw
+     * lid): the WHOLE product from the photo, framed or angled toward it, never a separate made-up part.
+     */
+    focus?: string
   }
 }
 
