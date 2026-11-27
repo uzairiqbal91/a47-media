@@ -3813,7 +3813,7 @@ export async function loadHtmlCarouselContext(
     // the operator's or a real person's, is left as it was.
     const paintsProductOnly = options.prewarmPainterReferences !== undefined && !deckPhotoAsk
     const paintedWithout = (position: number) => !brandProductAssets.has(position) && !keptForOperatorOrPerson(position) && !realAssetsByPosition.has(position)
-    if (paintsProductOnly) for (const position of brandProduct.plan.notShown) if (guardedSlides.has(position) && paintedWithout(position)) productNotShown.add(position)
+    if (paintsProductOnly) for (const position of brandProduct.plan.notShown.keys()) if (guardedSlides.has(position) && paintedWithout(position)) productNotShown.add(position)
     const withoutProduct = new Set(paintsProductOnly
       ? [...brandProduct.plan.withoutProduct, ...brandProduct.plan.ownOther.keys()].filter(paintedWithout)
       : [])
@@ -3821,7 +3821,7 @@ export async function loadHtmlCarouselContext(
       brandName,
       products: brandProduct.plan.products,
       guarded: guardedSlides,
-      ...(withoutProduct.size > 0 ? { withoutProduct } : {}),
+      ...(withoutProduct.size > 0 ? { withoutProduct, notShownNames: brandProduct.plan.notShown } : {}),
       ...(drawFrom.size > 0 ? { drawFrom } : {}),
       record: {
         plan: brandProduct.plan.status,
@@ -3844,7 +3844,7 @@ export async function loadHtmlCarouselContext(
     }
   }
   const brandProductNoteFor = (position: number): string | undefined => {
-    if (brandProductDeck?.withoutProduct?.has(position)) return brandProductNoProductNote(brandProductDeck)
+    if (brandProductDeck?.withoutProduct?.has(position)) return brandProductNoProductNote(brandProductDeck, brandProductDeck.notShownNames?.get(position))
     if (!brandProductDeck || !guardedSlides.has(position)) return undefined
     const drawn = brandProductDeck.drawFrom?.get(position)
     return drawn ? `${brandProductDeckNote(brandProductDeck)} ${drawn.note}` : brandProductDeckNote(brandProductDeck)

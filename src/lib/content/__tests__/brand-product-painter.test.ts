@@ -126,7 +126,9 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
       expect(paint.prompt).toContain('THE PICTURE SHOWS THE BRAND\'S OWN PRODUCT')
       expect(paint.closing).toContain('ANCHORED ON THE CONTENT PHOTO: orange Kettle & Co cold brew can')
       // ENG-2424 — any angle or part fits; never held to the photo's own side.
-      expect(paint.prompt).toContain('ANY VIEW THAT FITS')
+      expect(paint.prompt).toContain('ANY ANGLE THAT FITS')
+      // ENG-2421 — always the whole product, logo in view: never a close-up of a part.
+      expect(paint.prompt).toContain('ALWAYS THE WHOLE PRODUCT')
       expect(paint.prompt).not.toContain('SEEN FROM CONTENT\'S OWN SIDE')
     }
     // Which picture and why, on the slide's record and the deck's.
