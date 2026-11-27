@@ -326,7 +326,7 @@ export function unshownParts(params: { said: string; names: readonly string[]; r
   const found = [...new Set([...inRange, ...unlisted].map((name) => clip(name, 40)).filter(Boolean))]
   if (found.length > 0) return found.slice(0, 3)
   // Several of a part at once, none of them listed: the part word itself. A part the photo shows ("twist your cap") is
-  // never a focus: its close-up stays (ENG-2424).
+  // never a focus: the whole product is turned to show it like any part.
   const word = params.said.match(SEVERAL_PARTS)?.[1]?.toLowerCase()
   return word && !params.range.some((item) => (item.photos ?? []).includes(params.photo) && saysPhrase(item.name, word)) ? [word] : []
 }
@@ -458,7 +458,7 @@ const partsSchema = z.object({
 
 /**
  * Review of #2773 — the parts each chosen photo plainly shows, offered to the view planner as a hint (ENG-2424: a
- * close-up may be of any part, `productViewFrom`). Asked of the photos alone, beside the second look: the slides' words named parts no photo showed.
+ * view may be turned toward any part, `productViewFrom`). Asked of the photos alone, beside the second look: the slides' words named parts no photo showed.
  * Unread, nothing is listed, and every picture shows the whole product.
  */
 async function partsInPhotos(photos: BrandProductPhoto[], params: { deadlineAt?: number; attribution?: CostAttribution }): Promise<Map<BrandProductPhoto, string[]>> {
@@ -565,18 +565,23 @@ export async function planBrandProductSlides(params: {
      * photo shows is drawn from the photo with ONLY that product in it: the other items are left out, never invented.
      * Only other products: a flavour, size or colour no photo shows still keeps the photo off.
      */
-    const pairedPhoto = (row: PlanReply['slides'][number], said: string): { number: number; without: string[] } | undefined => {
+    const pairedPhoto = (row: PlanReply['slides'][number], said: string): { number: number; without: string[]; named?: string } | undefined => {
       if (!drawn || (row.match !== 'other' && row.match !== 'unsure')) return undefined
       const names = (row.names ?? []).filter((name) => words(name).length > 0)
       const unshown = reply.range.filter((item) => item.kind === 'product' && !isProductPart(item) && (item.photos ?? []).length === 0 && namesItem(item, said, names))
       if (unshown.length === 0) return undefined
       const isUnshown = (name: string) => unshown.some((item) => saysPhrase(name, item.name) || saysPhrase(item.name, name))
       const rest = names.filter((name) => !isUnshown(name))
-      // It must also name the photo's product: a slide about the mug alone shows no product, and is held.
-      const shownItem = reply.range.find((item) => (item.photos ?? []).some((number) => products.has(number)) && rest.some((name) => saysPhrase(name, item.name) || saysPhrase(item.name, name)))
-      const number = shownItem ? (shownItem.photos ?? []).find((entry) => products.has(entry))!
-        : rest.length > 0 && products.size === 1 ? [...products.keys()][0] : undefined
-      return number === undefined ? undefined : { number, without: unshown.map((item) => clip(item.name, 40)) }
+      // It must also name the photo's product, as a product: a product the plan saw in a photo, or the photo's own words
+      // ("Trail Bottle" for a "dark green steel bottle"). A part, colour or the mug's own lid never pairs it.
+      const shownItem = reply.range.find((item) => item.kind === 'product' && (item.photos ?? []).some((number) => products.has(number))
+        && rest.some((name) => saysPhrase(name, item.name) || saysPhrase(item.name, name)))
+      const ownWords = (number: number) => new Set(words(products.get(number)!.product).filter((word) => word.length > 3))
+      const onlyPhoto = products.size === 1 ? [...products.keys()][0] : undefined
+      const named = shownItem ? undefined : onlyPhoto !== undefined ? rest.find((name) => !PART_WORD.test(name) && words(name).some((word) => ownWords(onlyPhoto).has(word))) : undefined
+      const number = shownItem ? (shownItem.photos ?? []).find((entry) => products.has(entry))! : named ? onlyPhoto : undefined
+      // The name it paired on is the photo's product: never checked again as an item no photo shows.
+      return number === undefined ? undefined : { number, without: unshown.map((item) => item.name), ...(named ? { named } : {}) }
     }
     for (const slide of params.slides) {
       const row = reply.slides.find((entry) => entry.position === slide.position)
@@ -592,16 +597,18 @@ export async function planBrandProductSlides(params: {
       const chosen = number ? products.get(number) : undefined
       // The items left out of the picture are not this slide's to check against the photo.
       const leftOut = (name: string) => (paired?.without ?? []).some((item) => saysPhrase(name, item) || saysPhrase(item, name))
+      const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       const conflict = !chosen
         ? why || 'no saved photo shows exactly this'
-        : versionConflict({ said: (paired?.without ?? []).reduce((text, item) => text.replace(new RegExp(item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu'), ''), said), names: (row.names ?? []).filter((name) => !leftOut(name)), range: reply.range.filter((item) => !leftOut(item.name)), wholeDeck: reply.whole_deck ?? [], ...(params.brief ? { brief: params.brief } : {}), photo: { number: number!, version: chosen.version, flavour: chosen.flavour, always: reply.always_this === number, printed: chosen.printed }, coloursDrawn: drawn, partsDrawn: drawn })
+        : versionConflict({ said: (paired?.without ?? []).reduce((text, item) => text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(item)}(?![\\p{L}\\p{N}])`, 'giu'), ''), said), names: (row.names ?? []).filter((name) => !leftOut(name) && name !== paired?.named), range: reply.range.filter((item) => !leftOut(item.name)), wholeDeck: reply.whole_deck ?? [], ...(params.brief ? { brief: params.brief } : {}), photo: { number: number!, version: chosen.version, flavour: chosen.flavour, always: reply.always_this === number, printed: chosen.printed }, coloursDrawn: drawn, partsDrawn: drawn })
       if (!chosen || conflict) {
         ownOther.set(slide.position, conflict ?? why)
         // Named, and in no saved photo: a person adds its photo or changes the slide.
         const names = row.names ?? []
         const unshown = reply.range.filter((item) => !(drawn && isProductPart(item)) && item.kind !== 'colour' && (item.photos ?? []).length === 0 && namesItem(item, said, names)).map((item) => clip(item.name, 40))
         const sizes = sizesIn(said).filter((size) => ![...products.values()].some((entry) => sizesIn(entry.printed).includes(size)))
-        if (unshown.length > 0 || sizes.length > 0) notShown.set(slide.position, [...unshown, ...sizes])
+        // Only items are named to the painter as things not to paint; a size alone still holds the slide.
+        if (unshown.length > 0 || sizes.length > 0) notShown.set(slide.position, unshown)
         continue
       }
       const focus = drawn ? unshownParts({ said, names: row.names ?? [], range: reply.range, photo: number! }) : []
@@ -613,7 +620,7 @@ export async function planBrandProductSlides(params: {
           why: rescued !== undefined ? `about this product${focus.length > 0 ? `'s ${focus.join(', ')}` : ''}: ${why || 'the plan was unsure'}`.slice(0, 160) : why || 'the slide is about this product',
           ...(chosen.labelWords.length > 0 ? { labelWords: chosen.labelWords } : {}),
           ...(focus.length > 0 ? { focus: focus.join(', ') } : {}),
-          ...(paired ? { without: paired.without } : {}),
+          ...(paired ? { without: paired.without.map((item) => clip(item, 60)) } : {}),
         },
       })
     }
@@ -654,7 +661,7 @@ export async function planBrandProductSlides(params: {
       const sceneEntries = new Map([...bySlide].filter(([position]) => scenes.has(position)))
       const [wrong, parts, wrongScenes] = await Promise.all([
         exact.size > 0 ? verifyBrandProductSlides({ ...params, bySlide: exact, colourDrawn: params.fillScenes === true }) : Promise.resolve(new Map<number, string>()),
-        // Only a close-up needs the parts: a scene shows the whole product.
+        // Only a part-turned view needs the parts: a scene shows the product plainly.
         exact.size > 0 ? partsInPhotos([...new Set([...exact.values()].map((entry) => entry.photo))], params) : Promise.resolve(new Map<BrandProductPhoto, string[]>()),
         sceneEntries.size > 0
           ? verifyBrandProductSlides({ ...params, bySlide: sceneEntries, colourDrawn: true }).catch((error: unknown) => {
@@ -664,6 +671,9 @@ export async function planBrandProductSlides(params: {
           : Promise.resolve(new Map<number, string>()),
       ])
       for (const [position, why] of wrong) {
+        // A slide that left an item out, refused by the second look, is held for that item as any other.
+        const without = bySlide.get(position)?.slide.without
+        if (without?.length) notShown.set(position, without)
         bySlide.delete(position)
         ownOther.set(position, why)
       }
@@ -908,7 +918,7 @@ export function brandProductIllustratedRules(slide: Pick<BrandProductSlide, 'pro
   return {
     ...drawn,
     picture: `${drawn.picture}\n${repaint.picture}\n${subject}`,
-    closingNote: [repaint.closingNote, `The thing drawn is the brand's own product from CONTENT: ${slide.product}, in its own shape and colours, never another product.`].filter(Boolean).join(' '),
+    closingNote: [repaint.closingNote, `The thing drawn is the brand's own product from CONTENT: ${slide.product}, in its own shape and colours, never another product.${slide.without?.length ? ` Not ${slide.without.join(', ')}, nor anything standing in for ${slide.without.length > 1 ? 'them' : 'it'}.` : ''}`].filter(Boolean).join(' '),
   }
 }
 

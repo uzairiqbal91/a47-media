@@ -1165,6 +1165,41 @@ describe('ENG-2330 (Andre, 27 Nov, production e07510cd) — a slide naming the b
     expect(off.bySlide.size).toBe(0)
   })
 
+  it('review — the mug\'s own lid never pairs with the bottle; a pairing the second look refuses is held for the mug', async () => {
+    const lidPlan = { ...plan, slides: [{ position: 1, names: ['Camp Mug', 'lid'], match: 'other', photo: 1, why: 'the mug lid' }, plan.slides[1]] }
+    mocks.vision.mockImplementation(async (system: string, _images: unknown, prompt: string) => {
+      const kind = kindOf(system)
+      const positions = [...prompt.matchAll(/"position":(\d+)/g)].map((match) => Number(match[1]))
+      const content = kind === 'plan' ? lidPlan : kind === 'verify' ? { slides: positions.map((position) => ({ position, missing: [] })) } : { photos: [] }
+      return { finishReason: 'stop', content: JSON.stringify(content) }
+    })
+    const lid = await planBrandProductSlides({ brandName: 'Everflask', photos: [photo()], articleTitle: 'Mug care', slides: [{ position: 1, headline: 'The Camp Mug\'s new lid' }, slides[1]], fillScenes: true })
+    expect(lid.bySlide.has(1)).toBe(false)
+    expect(lid.notShown.get(1)).toEqual(['Camp Mug'])
+
+    mocks.vision.mockImplementation(async (system: string, _images: unknown, prompt: string) => {
+      const kind = kindOf(system)
+      const positions = [...prompt.matchAll(/"position":(\d+)/g)].map((match) => Number(match[1]))
+      const content = kind === 'plan' ? plan : kind === 'verify' ? { slides: positions.map((position) => ({ position, missing: ['Camp Mug'] })) } : { photos: [] }
+      return { finishReason: 'stop', content: JSON.stringify(content) }
+    })
+    const refused = await planBrandProductSlides({ brandName: 'Everflask', photos: [photo()], articleTitle: 'Steel care', slides, fillScenes: true })
+    expect(refused.bySlide.has(1)).toBe(false)
+    expect(refused.notShown.get(1)).toEqual(['Camp Mug'])
+  })
+
+  it('review — a range without the bottle still pairs on the photo\'s own words ("Trail Bottle" for a steel bottle), never on a part word', async () => {
+    const bare = { ...plan, range: [plan.range[1]] }
+    mocks.vision.mockImplementation(async (system: string, _images: unknown, prompt: string) => {
+      const kind = kindOf(system)
+      const positions = [...prompt.matchAll(/"position":(\d+)/g)].map((match) => Number(match[1]))
+      const content = kind === 'plan' ? bare : kind === 'verify' ? { slides: positions.map((position) => ({ position, missing: [] })) } : { photos: [] }
+      return { finishReason: 'stop', content: JSON.stringify(content) }
+    })
+    const result = await planBrandProductSlides({ brandName: 'Everflask', photos: [photo()], articleTitle: 'Steel care', slides, fillScenes: true })
+    expect(result.bySlide.get(1)?.slide.without).toEqual(['Camp Mug'])
+  })
+
   it('the painter is told the mug is not in the picture, nor any stand-in; a no-product slide is told what it must not paint', () => {
     const rules = brandProductPromptRules({ product: 'dark green steel bottle', without: ['Camp Mug'] }, 'photographic')
     expect(rules.picture).toContain('ONLY THIS PRODUCT (ENG-2330): the copy also names Camp Mug')

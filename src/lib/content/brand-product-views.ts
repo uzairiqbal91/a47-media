@@ -41,7 +41,7 @@ Its photo says what the product looks like, never where the camera stands. For e
 - "surface": what it stands on, in 1 to 3 words. "behind": what is behind it, 1 to 6 words. "light": 2 to 4 words. No two of these slides share a surface or a background: another kind of place each time, plain and real, that fits the words and claims nothing they do not say. Never a person or a hand, never writing, never a second product.
 - "beside": the natural raw material or ingredient its own words name (leaves, cane, fruit, ice, wool), in 1 to 4 words; "" for anything else. Never a part, layer or accessory of the product, and never a made thing (a ring, a sheet of metal, a strap, a bottle).
 - "distance": "close", "medium" or "far". Vary it.
-- "main": the product's plainest name, or the part's.
+- "main": the product's plainest name (never the part's: the whole product fills the picture).
 Example row: {"position":3,"angle":"three-quarter","part":"","surface":"slate ledge","behind":"pine trees out of focus","light":"low morning sun","beside":"","distance":"far","main":"bottle"}`
 
 /** What the plan picks for one product slide, as its reply gives it. */
@@ -78,9 +78,9 @@ export interface ProductView {
 }
 
 /**
- * A product slide's view from what the plan picked: the whole product, or a close-up of the part its words are about,
- * from the angle that fits them (ENG-2424: any side, the photo's own or not). A part already shown up close on another
- * slide, or on the cover or closing slide, is the whole product; no surface is no view. PURE.
+ * A product slide's view from what the plan picked: always the whole product (ENG-2421), turned to show the part its
+ * words are about, from the angle that fits them (ENG-2424: any side, the photo's own or not). A part another slide is
+ * already turned toward, and the cover and closing slide, show it plainly; no surface is no view. PURE.
  */
 export function productViewFrom(choice: ProductViewChoice, slide: Pick<ProductViewSlide, 'parts' | 'closing' | 'scene' | 'position' | 'product' | 'focus'>, usedParts: ReadonlySet<string> = new Set()): ProductView | null {
   const surface = tidy(choice.surface, 40)
