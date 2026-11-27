@@ -1,4 +1,5 @@
 import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
+import { asksForRealPhoto } from '@/lib/content/carousel-slide-photo-request'
 import { chargePieceFoldingResearch, chargeStandaloneResearch, pieceModality } from '@/lib/usage/charge-piece'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -1607,6 +1608,12 @@ export function createContentEffectHandlers(
         const frameRefusal = await carouselEditFrameRefusal(variant)
         if (frameRefusal) {
           throw new AgentEffectExecutorError('EXECUTION_FAILED', 422, undefined, frameRefusal)
+        }
+        // ENG-2447 (Dhoni: 7 painted edits in 2 h 10 min) — the image editor only paints: an ask for a REAL photo is
+        // searched for, never painted. Refused before any spend, with the call to make instead.
+        if (asksForRealPhoto(stringArg(args, 'instruction'))) {
+          throw new AgentEffectExecutorError('EXECUTION_FAILED', 422, undefined,
+            `That asks for a real photo, and edit_carousel_image only paints. Call change_carousel_slides (action "redo", slides [${Number(args.slide_number)}]) with search_again true and photo_subject naming what the photo must show: it searches for a real photo and says so if none passes. Nothing was changed.`)
         }
         await context.effects.beginSubmission()
         const edited = await capabilities.editCarouselImage({

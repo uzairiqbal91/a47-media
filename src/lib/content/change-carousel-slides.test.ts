@@ -630,6 +630,27 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
     void tables
   })
 
+  it('ENG-2447 — a search asked for a REAL photo that finds none is never painted in its place, even on a deck that allows pictures', async () => {
+    const { client, tables } = world()
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], search_again: true, photo_subject: 'Sharjah Social Services HQ', operator_words: 'use a real photo of the Sharjah Social Services HQ on slide 2' }))
+    expect(target.photo?.realOnly).toBe(true)
+    mocks.render.mockResolvedValue(rendered([{ position: 2, status: 'needs_review', photo_desk: { outcome: 'no_photo_passed', considered: 0, rejected: [] } }]))
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('no_photo_found')
+    expect(outcome.note).toContain('No real photo was found for slide 2, so nothing was painted in its place and this render was not applied.')
+    expect(outcome.note).toContain('do not paint or edit a picture instead')
+    expect(mocks.select).not.toHaveBeenCalled()
+    expect(tables.content_render_variants[0].is_selected).toBe(true)
+    // A real photo found: applied as any search again.
+    mocks.select.mockClear()
+    const again = await prepareCarouselSlideChange(client, redo({ slides: [2], search_again: true, operator_words: 'find an authentic photo for slide 2' }))
+    expect(again.photo?.realOnly).toBe(true)
+    mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'placed', candidate_id: 'web-1', outlet: 'gulfnews.com' } }]))
+    expect(await applyCarouselSlideChange(client, again, { actorUserId: 'user-1' })).toMatchObject({ status: 'rendered' })
+    // A plain search again (no "real photo" ask) keeps ENG-1237's repaint.
+    expect((await prepareCarouselSlideChange(world().client, redo({ slides: [2], search_again: true }))).photo?.realOnly).toBeUndefined()
+  })
+
   it('ENG-1237 — paint_artwork (after the operator agreed) repaints those slides as artwork on a real-photos deck, with no photo search', async () => {
     const { client, tables } = world()
     expect(carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [2], paint_artwork: true }, WORKSPACE, OWNER)).toMatchObject({ paintArtwork: true })

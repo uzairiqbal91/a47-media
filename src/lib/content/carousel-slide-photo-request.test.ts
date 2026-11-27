@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  asksForRealPhoto,
   cleanPhotoSubject,
   copyWithSlidePhotoRequests,
   lastSearchForSlide,
@@ -124,5 +125,17 @@ describe('ENG-2447 review — the slides already showing a photo', () => {
     expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/z.jpg', sourceUrl: 'https://a.example/p' })).toEqual([1])
     expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/x.jpg', sourceUrl: 'https://none.example' })).toEqual([3])
     expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/new.jpg', sourceUrl: 'https://new.example/p' })).toEqual([])
+  })
+})
+
+describe('ENG-2447 — an ask for a real photo', () => {
+  it('is read in the operator\'s words, and never in an edit of the picture that is there', () => {
+    for (const ask of [
+      'use a real photo of the Sharjah Social Services HQ', 'An authentic photo of Dhoni please', 'archival photograph of the 2011 final',
+      'find an actual photo of him', 'a real Sharjah HQ photo', 'put a photo there, not AI', 'not an AI image, a photo of the building', 'Genuine pictures only',
+    ]) expect(asksForRealPhoto(ask)).toBe(true)
+    for (const ask of ['make the photo brighter', 'remove the logo from the image', 'make the original image warmer', 'Dhoni lifting the trophy', 'really nice picture', '', undefined]) {
+      expect(asksForRealPhoto(ask)).toBe(false)
+    }
   })
 })

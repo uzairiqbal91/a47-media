@@ -239,3 +239,19 @@ export function slidesShowingPhoto(renderMetadata: unknown, photo: { imageUrl: s
     return shown.includes(photo.imageUrl) || shown.includes(photo.sourceUrl) ? [slide.position] : []
   })
 }
+
+/**
+ * ENG-2447 (phase 5; Dhoni: 7 painted edits in 2 h 10 min, Sharjah: a fake HQ building) — the words ask for a REAL photo:
+ * "real", "authentic", "archival", "genuine" or "actual" with photo/picture/image/shot (up to three words between: "a real
+ * Sharjah HQ photo"), an archive photo, or
+ * a photo that is "not AI". Such an ask is searched for and never painted: if no real photo passes, nothing is applied
+ * and the person is told. PURE.
+ */
+export function asksForRealPhoto(text: string | undefined): boolean {
+  const words = (text ?? '').toLowerCase()
+  if (!words.trim()) return false
+  const photo = '(?:photo|photograph|picture|pic|image|shot|still)s?'
+  return new RegExp(`\\b(?:real|authentic|archival|archive|genuine|actual)\\s+(?:[\\w'-]+\\s+){0,3}${photo}\\b`).test(words)
+    || new RegExp(`\\b${photo}\\b[^.]{0,40}\\bnot\\s+(?:an?\\s+)?(?:ai|generated|painted|drawn|illustration)\\b`).test(words)
+    || new RegExp(`\\bnot\\s+(?:an?\\s+)?(?:ai|generated|painted|drawn)\\b[^.]{0,40}\\b${photo}\\b`).test(words)
+}

@@ -34,6 +34,7 @@ import { NAMED_PERSON_PAGE_PORTRAIT, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHOR
 import { PHOTO_DESK_MIN_SHORT_SIDE_PX } from '@/lib/content/carousel-photo-desk'
 import { appendPieceVersion, readPieceLogSnapshot, resolveCreator } from '@/lib/content/content-log'
 import {
+  asksForRealPhoto,
   cleanPhotoSubject,
   copyWithSlidePhotoRequests,
   lastSearchForSlide,
@@ -151,7 +152,13 @@ export interface CarouselSlideChangeTarget {
    * ENG-921 — redo: what the operator asked for each slide's photo (their own photo, or a search
    * again), and the copy the repaint renders with those requests on its slides (never saved).
    */
-  photo?: { kind: SlidePhotoRequest['kind']; requests: Array<{ position: number; request: SlidePhotoRequest }>; renderCopy: Copy }
+  photo?: {
+    kind: SlidePhotoRequest['kind']
+    requests: Array<{ position: number; request: SlidePhotoRequest }>
+    renderCopy: Copy
+    /** ENG-2447 — the search was asked for a REAL photo (its subject or the operator's words): never painted in its place. */
+    realOnly?: true
+  }
   added?: {
     insertAfter: number
     carouselCopy: Copy
@@ -173,6 +180,8 @@ export interface CarouselSlideChangeTarget {
     uploaded?: Array<{ position: number; ref: string }>
     /** ENG-2038 — the reviewer's picture note per slide, as sent. */
     notes?: Array<{ position: number; note: string }>
+    /** ENG-2447 — the noted slides whose note asks for a real photo: searched, never painted in its place. */
+    realOnly?: number[]
   }
 }
 
@@ -449,7 +458,12 @@ async function preparePhotoRequests(
         request: { kind: 'search_again' as const, ...(subject ? { subject } : {}), ...lastSearchForSlide(context.variant.render_metadata, position) },
       }))
   const byPosition = new Map(requests.map((entry) => [entry.position, entry.request as SlidePhotoRequest]))
-  return { kind: operatorPhoto ? 'operator_photo' : 'search_again', requests, renderCopy: copyWithSlidePhotoRequests(context.copy, byPosition) }
+  return {
+    kind: operatorPhoto ? 'operator_photo' : 'search_again',
+    requests,
+    renderCopy: copyWithSlidePhotoRequests(context.copy, byPosition),
+    ...(!operatorPhoto && (asksForRealPhoto(subject) || asksForRealPhoto(request.operatorWords)) ? { realOnly: true as const } : {}),
+  }
 }
 
 /**
@@ -653,6 +667,7 @@ async function prepareSlideFixes(
         ...(stills.length > 0 ? { chosenPhoto: stills.map((fix) => fix.position), chosenSources: stills.map((fix) => ({ position: fix.position, sourceUrl: fix.photo.sourceUrl })) } : {}),
         ...(uploads.length > 0 ? { uploaded: uploads.map((fix) => ({ position: fix.position, ref: fix.photo.ref })) } : {}),
         ...(noted.length > 0 ? { notes: noted } : {}),
+        ...(noted.some(({ note }) => asksForRealPhoto(note)) ? { realOnly: noted.filter(({ note }) => asksForRealPhoto(note)).map(({ position }) => position) } : {}),
       },
     }
   } catch (error) {
@@ -999,6 +1014,28 @@ async function paintAndApply(
     const why = `The chosen still could not be placed on ${label(missedStills)}, so this render was not applied.`
     await retireUnapplied(client, variant, why)
     return failed(`${why} Nothing was changed: the carousel is as it was. Choose a different still, or a still not already on another slide.`)
+  }
+  // ENG-2447 (phase 5; Dhoni: 7 painted edits, Sharjah: a fake HQ) — a slide asked to show a REAL photo (a Fix slides
+  // note, or chat's search subject) that got none is never painted in its place: nothing is applied, and the person is
+  // told what the search found.
+  const realOnly = Array.from(new Set([
+    ...(target.fixes?.realOnly ?? []),
+    ...(target.photo?.kind === 'search_again' && target.photo.realOnly ? target.photo.requests.map((entry) => entry.position) : []),
+  ])).filter((position) => target.positions.includes(position))
+  if (realOnly.length > 0) {
+    const results = slidePhotoResults(variant.renderMetadata, realOnly)
+    const missed = results.filter((result) => !result.placed).map((result) => result.position)
+    if (missed.length > 0) {
+      const why = `${searchAgainNote(results)} No real photo was found for ${label(missed)}, so nothing was painted in its place and this render was not applied.`
+      await retireUnapplied(client, variant, why)
+      return {
+        status: 'no_photo_found',
+        renderedCount: render.rendered,
+        expectedCount: render.total,
+        slideCount: total,
+        note: `${why} Nothing was changed: the carousel is as it was. Tell the person no real photo was found; do not paint or edit a picture instead unless they ask for one.`,
+      }
+    }
   }
   // ENG-1237 (production, 11 Oct) — a search that placed no photo used to retire the whole render, even
   // when the slide had been repainted fine in the deck's own style. Now (Andre, 11 Oct): on a deck that
