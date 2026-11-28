@@ -53,3 +53,14 @@ describe('workspace Content Feed scope (ENG-497)', () => {
     expect(source).toMatch(/import\('@\/components\/workspace\/ContentFeed'\)/)
   })
 })
+
+describe('the Feed is its own labelled side panel (ENG-507)', () => {
+  it('is an <aside> named "Content feed", beside the conversation', async () => {
+    render(<WorkspaceChatFeedPage />)
+    const feed = await screen.findByTestId('content-feed')
+    const aside = screen.getByRole('complementary', { name: 'Content feed' })
+    expect(aside).toContainElement(feed)
+    // Same box as before: only the element changed.
+    expect(aside.className).toBe('h-full flex flex-col overflow-hidden')
+  })
+})

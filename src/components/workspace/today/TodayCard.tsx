@@ -73,7 +73,7 @@ import { MAX_BACKUPS } from '@/lib/editorial/types'
  *
  * ─── Never `null` on desktop ───
  *
- * The workspace layout's `<main>` is `empty:hidden`, so a page that returns null collapses the
+ * The workspace layout's page column is `empty:hidden`, so a page that returns null collapses the
  * column and the chat panel silently takes the whole width. The unresolved-viewport frame therefore
  * renders a `hidden lg:block` spacer rather than nothing.
  */
@@ -415,7 +415,7 @@ export function TodayCard({
     [pauseReason, post, workspaceId],
   )
 
-  // The one frame before `matchMedia` has been read. A spacer, never null: `<main>` is
+  // The one frame before `matchMedia` has been read. A spacer, never null: the page column is
   // `empty:hidden`, so returning nothing collapses the column and the chat panel takes the width.
   if (!isResolved) return <div className="hidden lg:block" aria-hidden />
 

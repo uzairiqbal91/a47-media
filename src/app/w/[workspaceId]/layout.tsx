@@ -193,7 +193,7 @@ export default async function WorkspaceLayout({
       can see.
 
       The tab bar's height is deliberately NOT subtracted here. `MobileTabBar` is `position: fixed`,
-      so it takes no space in flow, and `<main>`'s `mobile-nav-clearance` padding is what keeps the
+      so it takes no space in flow, and the page column's `mobile-nav-clearance` padding is what keeps the
       last card off it. Subtracting it from the shell as well would double-count and leave a dead
       band exactly one bar tall — the opposite of the overflow this fixes. (`.mobile-shell-height`
       in globals.css DOES subtract it, for a different shape: a fixed-height studio box that cannot
@@ -204,7 +204,7 @@ export default async function WorkspaceLayout({
       {/* ENG-1486: the creator app shell with Mission Control's rows (`MissionControlFrame`). The
           header, the usage banner and the client usage bar sit in the shell's banner slot; the tabs
           and the chat + page split keep their own scroll inside a full-height column (`padding="none"`).
-          The inner `<main>` and the phone chat column clear the tab bar, so the shell does not. */}
+          The page column and the phone chat column clear the tab bar, so the shell does not. */}
       <CreditBalanceErrorBoundary>
         <CreditBalanceProvider userId={user.id} initialUsage={creditBalance}>
           <MissionControlFrame
@@ -240,8 +240,12 @@ export default async function WorkspaceLayout({
                 {/* ChatPanel hidden for external users (ENG-885: view/approve/publish only) */}
                 {!isExternalUser && <ChatPanelWrapper workspaceId={workspaceId} />}
                 {/* Scroll owner for document tabs (Brand, Automations, Config). Feed/Library pages fit
-                    with h-full and keep their own internal scroll, so they never double-scroll here. */}
-                <main className="flex-1 min-h-0 overflow-y-auto mobile-nav-clearance empty:hidden">
+                    with h-full and keep their own internal scroll, so they never double-scroll here.
+                    ENG-507 — a plain box, not a `<main>`: the shell's own `<main>` already holds the tabs,
+                    the chat and this column, and a second one inside it handed screen readers and text
+                    extraction the Feed as the page's main content instead of the conversation.
+                    `workspace-page-column` is what the Brand Book's print stylesheet releases. */}
+                <div className="workspace-page-column flex-1 min-h-0 overflow-y-auto mobile-nav-clearance empty:hidden">
                   {waitingForLive ? (
                     <div className="mx-auto max-w-lg space-y-3 p-8">
                       <h1 className="font-heading text-lg font-semibold text-foreground">
@@ -258,7 +262,7 @@ export default async function WorkspaceLayout({
                   ) : (
                     children
                   )}
-                </main>
+                </div>
               </div>
             </WorkspaceProvider>
             </div>
@@ -267,7 +271,7 @@ export default async function WorkspaceLayout({
       </CreditBalanceErrorBoundary>
 
       {/* Outside the `flex h-dvh` row, for the same reason as the dashboard and Mission Control
-          shells: a non-fixed sibling of `<main>` becomes a flex item and eats a column. */}
+          shells: a non-fixed sibling of the shell's `<main>` becomes a flex item and eats a column. */}
       <MobileTabBar isStaff={isStaffViewer} isExternal={isExternalUser} />
 
       <AnalyticsIdentity userId={user.id} isStaff={isStaffViewer} />

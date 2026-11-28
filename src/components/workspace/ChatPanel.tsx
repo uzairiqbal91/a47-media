@@ -90,6 +90,7 @@ import {
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
 import { ChatPieceLinks } from './ChatPieceLinks'
+import { useAgentReplyAnnouncement } from './chat-reply-announcement'
 import { DeskLearnedHabitsButton } from './DeskLearnedHabitsButton'
 import { readChatComposer, writeChatComposer, type UnsentChatSend } from './chat-composer-storage'
 import type { ChatPieceLink } from '@/lib/agent/chat-piece-links'
@@ -1440,6 +1441,8 @@ export function ChatPanel() {
     [chat.messages, dbMessages, notes],
   )
   const soloOperatorThread = useMemo(() => isSoloOperatorThread(messages), [messages])
+  // ENG-507 — read each finished agent reply out to a screen reader (the live region under the transcript).
+  const replyAnnouncement = useAgentReplyAnnouncement({ messages, streaming, loading: loadingMessages, resetKey: chatKey })
 
   /**
    * ENG-212 / ENG-213 — header badge tracks the newest tool_group's running step
@@ -2747,6 +2750,8 @@ export function ChatPanel() {
           <div ref={messagesEndRef} />
         </div>
       </div>
+      {/* ENG-507 — not shown: a screen reader reads each new agent reply from here once it has finished. */}
+      <div aria-live="polite" aria-atomic="true" className="sr-only">{replyAnnouncement}</div>
 
       {/* Input */}
       <div className={`border-t flex-shrink-0 transition-colors ${

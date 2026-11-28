@@ -16,14 +16,15 @@
 
   /*
    * The workspace layout clips at the viewport (`flex h-screen overflow-hidden` + an
-   * `overflow-y-auto` main). At print time that captures ONE SCREEN and silently drops the rest of
+   * `overflow-y-auto` page column, `.workspace-page-column`, inside the shell's main). At print time that captures ONE SCREEN and silently drops the rest of
    * the document — a four-chapter book printing as one page. Releasing the clipping ancestors is
    * what makes multi-page printing work at all, and the body modifier keeps it scoped to this page.
    */
   body.brand-book-print-mode,
   body.brand-book-print-mode > div,
   body.brand-book-print-mode > div > div,
-  body.brand-book-print-mode main {
+  body.brand-book-print-mode main,
+  body.brand-book-print-mode .workspace-page-column {
     height: auto !important;
     min-height: 0 !important;
     max-height: none !important;

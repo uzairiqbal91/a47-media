@@ -66,7 +66,7 @@ export interface AppShellProps {
   padding?: 'default' | 'none'
   /**
    * ENG-1486 — false: main does not reserve the phone tab bar, because the page's own scroll regions
-   * already do (the workspace layout's `<main>` and its phone chat column). Reserving it twice leaves
+   * already do (the workspace layout's page column and its phone chat column). Reserving it twice leaves
    * a dead band one bar tall at the bottom of the screen.
    */
   mobileNavClearance?: boolean
