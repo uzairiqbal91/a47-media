@@ -181,7 +181,7 @@ const ihCap = (line: string, credit: string) =>
 function placePanel(): string {
   const [prod, scene] = STUDIO.i2.items
   const [prodLabel, sceneLabel] = STUDIO.i2.labels ?? ['Your product', 'The new scene']
-  return `<div class="st-panel ih" data-ih="place"><div class="st-frame ih-frame"><div class="st-pane ih-place">
+  return `<div class="st-panel ih" data-ih="place"><div class="st-frame ih-frame"><div class="st-pane ih-place" tabindex="0" role="group" aria-label="${esc(prodLabel)} and ${esc(sceneLabel.toLowerCase())}">
     <div class="ih-scene">${ihImg(scene, `${sceneLabel}: ${scene?.title ?? ''}`, IMAGE_CARDS.i2.sceneFocus)}<span class="tag ih-scene-tag">${esc(sceneLabel)} <b>· ${esc(scene?.model ?? '')}</b></span></div>
     <div class="ih-prod">${ihImg(prod, `${prodLabel}: ${prod?.title ?? ''}`, prod?.focus)}<span class="tag">${esc(prodLabel)}</span></div>
     <span class="tag ih-ref-tag" aria-hidden="true">${esc(prodLabel)}</span>
@@ -1043,7 +1043,8 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
       c.classList.toggle('is-active', onNow)
       const k = kind(c)
       if (onNow) {
-        if (k === 'make') pickTile(c, 0)
+        // The picture under the mouse, if any: entering the card on the third picture rings the third, not the first.
+        if (k === 'make') pickTile(c, Math.max(0, [...c.querySelectorAll('.ih-pick')].findIndex((b) => b.matches(':hover'))))
         if (k === 'retouch') { armedAt.set(c, performance.now() + 300); setX(c, finePointer.matches ? 55 : 100, true) }
       } else {
         if (k === 'make') {
@@ -1105,9 +1106,11 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     let phoneTimer: ReturnType<typeof setTimeout> | undefined
     const phoneCheck = () => {
       if (finePointer.matches || !armed) return
+      // The most visible card at 60% or more; on a tie (a tablet shows two or three whole) the first, which is
+      // the one the row snapped to.
       let best: HTMLElement | undefined
-      let r = 0.6
-      for (const c of icards) { const v = ratios.get(c) ?? 0; if (v >= r) { r = v; best = c } }
+      let r = 0
+      for (const c of icards) { const v = ratios.get(c) ?? 0; if (v >= 0.6 && v > r) { r = v; best = c } }
       const pick = best
       cancel(phoneTimer)
       phoneTimer = later(() => { if (pick) only(pick); else icards.forEach((c) => setActive(c, false)) }, 180)

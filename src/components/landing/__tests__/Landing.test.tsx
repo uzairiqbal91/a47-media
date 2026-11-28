@@ -133,6 +133,14 @@ describe('Landing — signed-out homepage', () => {
     // Place: the product and the new scene, with the prompt's own words.
     expect(place.querySelector('.ih-prod img')).toHaveAttribute('alt', 'Your product: Necklace macro')
     expect(place.querySelector('.ih-line')?.textContent).toMatch(/^“Keep the necklace exactly as in the reference/)
+    // Keyboard users can reach Place too: the new scene is hidden at rest, so Tab has to show it.
+    const placePane = place.querySelector<HTMLElement>('.ih-place')!
+    expect(placePane).toHaveAttribute('tabindex', '0')
+    expect(placePane).toHaveAccessibleName('Your product and the new scene')
+    fireEvent.focusIn(placePane)
+    expect(place).toHaveClass('is-active')
+    fireEvent.keyDown(placePane, { key: 'Escape' })
+    expect(place).not.toHaveClass('is-active')
     // Retouch: a slider; the arrow keys move the line.
     const slider = retouch.querySelector<HTMLElement>('[role="slider"]')!
     expect(slider).toHaveAttribute('aria-valuenow', '0')
