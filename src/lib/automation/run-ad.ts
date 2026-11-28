@@ -381,7 +381,8 @@ export async function executeAdAutomation(
   const reel = input.fields.mode === 'reel'
   const instruction = input.fields.instruction?.trim()
   // ENG-2470 (Andre, 28 Nov): on an A47-paid workspace A47 only pays. The video starts with `a47Pays`
-  // (the route re-reads staff, keeps the claim and stores credit_cost 0), so nothing comes off the owner.
+  // (the route re-reads who pays for the workspace, keeps the claim and stores credit_cost 0), so
+  // nothing comes off the owner.
   const a47Pays = input.billing?.paidBy === 'a47'
   let started: Awaited<ReturnType<typeof makeAd>>
   try {
@@ -402,7 +403,7 @@ export async function executeAdAutomation(
       // automation's owner, the person who saved it as a Reel (create and update check the same person).
       ...(reel ? { lookupActor: () => mcpToolActorForPublisher(input.ownerUserId, service) } : {}),
       ...deps.makeAdDeps,
-    }, ...(a47Pays ? [{ a47Pays: true }] as const : [] as const))
+    }, ...(a47Pays ? [{ a47Pays: true, a47PaysWorkspaceId: input.workspaceId }] as const : [] as const))
   } catch (error) {
     const message = 'This ad did not run. The ad could not be started. Nothing was posted.'
     console.error('[automation] ad run failed', error instanceof Error ? error.message : 'unknown')

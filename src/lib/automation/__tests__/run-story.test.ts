@@ -324,7 +324,7 @@ describe('executeStoryAutomation — who pays (ENG-2470)', () => {
   it('on an A47-paid workspace starts the video with a47Pays (nothing off the owner) and keeps only A47\'s record', async () => {
     const { result, startVideo, chargeUsage } = await run('a47')
     expect(result).toEqual({ ok: true, generationId: GEN })
-    expect((startVideo.mock.calls[0] as unknown as unknown[])[2]).toEqual({ a47Pays: true })
+    expect((startVideo.mock.calls[0] as unknown as unknown[])[2]).toEqual({ a47Pays: true, a47PaysWorkspaceId: WS })
     expect(chargeUsage).toHaveBeenCalledTimes(1)
     expect(chargeUsage).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       billing: expect.objectContaining({ paidBy: 'a47', chargeTo: null }),

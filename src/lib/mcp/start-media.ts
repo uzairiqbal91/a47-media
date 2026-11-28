@@ -579,7 +579,7 @@ export async function startVideo(
     requestFor(quote.body, forceAdVideoHeaders(extra?.forceAdCopyrightWorkspaceId)),
     publisherId,
     extra?.a47Pays === true
-      ? { a47Pays: true }
+      ? { a47Pays: true, ...(extra.a47PaysWorkspaceId ? { a47PaysWorkspaceId: extra.a47PaysWorkspaceId } : {}) }
       : extra?.guestOwnAccount === true ? { guestOwnAccount: true } : undefined,
   )
   const { status, body } = await readResponse(started)

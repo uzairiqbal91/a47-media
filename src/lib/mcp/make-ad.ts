@@ -575,9 +575,10 @@ export async function makeAd(
   deps: MakeAdDeps = {},
   /**
    * ENG-2470: set by our own code only (an ad automation on an A47-paid workspace), never from tool
-   * input. `a47Pays` starts each video without charging the person; the video route re-reads staff.
+   * input. `a47Pays` starts each video without charging the person; the video route re-reads who pays
+   * for `a47PaysWorkspaceId`.
    */
-  server: Pick<VideoStartServerOptions, 'a47Pays'> = {},
+  server: Pick<VideoStartServerOptions, 'a47Pays' | 'a47PaysWorkspaceId'> = {},
 ): Promise<MediaLinkResult> {
   const forceRequested = productLinkRequestsAdVideoFail(input.productUrl)
   const productUrl = stripAdVideoForceFailQuery(input.productUrl)
@@ -812,7 +813,7 @@ export async function makeAd(
     ? {
         ...(forceWorkspaceId ? { forceAdCopyrightWorkspaceId: forceWorkspaceId } : {}),
         ...(ownAccount ? { guestOwnAccount: true } : {}),
-        ...(a47Pays ? { a47Pays: true } : {}),
+        ...(a47Pays ? { a47Pays: true, ...(server.a47PaysWorkspaceId ? { a47PaysWorkspaceId: server.a47PaysWorkspaceId } : {}) } : {}),
       }
     : undefined
   for (const [index, video] of charge.inputs.entries()) {

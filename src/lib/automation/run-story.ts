@@ -432,8 +432,8 @@ export async function executeStoryAutomation(
 
   const videoOptions = storyVideoStartOptions(input.fields.durationSec)
   // ENG-2470 (Andre, 28 Nov): on an A47-paid workspace A47 only pays. The start takes nothing from the
-  // owner's usage (`a47Pays`: the route re-reads staff, keeps the claim and stores credit_cost 0, so no
-  // refund or settle gives anything back); A47's cost is the record written below.
+  // owner's usage (`a47Pays`: the route re-reads who pays for the workspace, keeps the claim and stores
+  // credit_cost 0, so no refund or settle gives anything back); A47's cost is the record written below.
   const a47Pays = input.billing?.paidBy === 'a47'
   let started: Awaited<ReturnType<typeof startVideo>>
   try {
@@ -443,7 +443,7 @@ export async function executeStoryAutomation(
       confirmedUsageCents: input.fields.confirmedRunCents,
       idempotencyKey: key,
       references: photos.ids.map((id) => ({ id, role: 'reference_image' as const })),
-    }, ...(a47Pays ? [{ a47Pays: true }] as const : [] as const))
+    }, ...(a47Pays ? [{ a47Pays: true, a47PaysWorkspaceId: input.workspaceId }] as const : [] as const))
   } catch (error) {
     console.error('[automation] story run failed', error instanceof Error ? error.message : 'unknown')
     await noteAdRun(service, input.automationId, STORY_START_FAILED_MESSAGE, input.claimedAt)

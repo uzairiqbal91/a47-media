@@ -174,8 +174,8 @@ describe('make_ad quote and confirmation', () => {
     const cents = centsFrom(quoted.text ?? '')
     await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, a47Pays: true } as never, deps(startOne))
     expect(startOne.mock.calls[0]?.[2]).toBeUndefined()
-    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, idempotencyKey: 'a47-key' }, deps(startOne), { a47Pays: true })
-    expect(startOne.mock.calls[1]?.[2]).toEqual({ a47Pays: true })
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, idempotencyKey: 'a47-key' }, deps(startOne), { a47Pays: true, a47PaysWorkspaceId: 'ws-1' })
+    expect(startOne.mock.calls[1]?.[2]).toEqual({ a47Pays: true, a47PaysWorkspaceId: 'ws-1' })
   })
 
   it('does not start until the quoted cents come back, then starts the set into the library', async () => {

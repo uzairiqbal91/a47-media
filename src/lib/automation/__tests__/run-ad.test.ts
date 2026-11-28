@@ -337,7 +337,7 @@ describe('ad automation run', () => {
       }, { makeAd, chargeUsage })
       expect(started).toEqual({ ok: true, generationId: GEN })
       // ENG-2470: the start itself takes nothing from the owner.
-      expect((makeAd.mock.calls[0] as unknown as unknown[])[3]).toEqual({ a47Pays: true })
+      expect((makeAd.mock.calls[0] as unknown as unknown[])[3]).toEqual({ a47Pays: true, a47PaysWorkspaceId: WS })
       expect(chargeUsage).toHaveBeenCalledWith(client, expect.objectContaining({
         billing: expect.objectContaining({ paidBy: 'a47', chargeTo: null }),
         kind: 'media',
