@@ -199,7 +199,7 @@ export async function huntTalk(p: {
     if (seconds > YOUTUBE_CAROUSEL_MAX_SECONDS) return hooks.fail(`The video runs about ${hoursOf(seconds)}; ${what} can be cut from a YouTube video of up to 3 hours.`, request)
     const picked = await (p.deps?.pick ?? pickTalkMoments)({
       service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, lines: transcript.lines, slides: m.slides,
-      title: `${info.title} (${account})`, ...(m.focus ? { focus: m.focus } : {}), avoid: ctx.brief.offLimits, costRefs, timeLeft,
+      title: `${info.title} (${account})`, ...(m.focus ? { focus: m.focus } : {}), ...(m.askedIn ? { askedIn: m.askedIn } : {}), avoid: ctx.brief.offLimits, costRefs, timeLeft,
       ...(m.highlight ? { highlight: { maxSeconds: m.highlight.maxSeconds, ...(m.highlight.trailer ? { trailer: true } : {}) } } : {}),
     })
     if ('failed' in picked) return hooks.fail(`The video could not be cut into ${m.highlight ? 'highlights' : 'slides'}: ${picked.failed}.`, request)

@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  DEAD_MODEL_PIN_NOTE,
   callOpenRouterVision,
   callOpenRouterVisionDetailed,
+  callOpenRouterWithFinishReason,
+  deadModelPinSuffix,
 } from '@/lib/ai/openrouter'
+import { isDeadModelPinError } from '@/lib/agent/watch-video'
 
 const okResponse = () => new Response(JSON.stringify({
   model: 'google/gemini-3.1-flash-lite',
@@ -139,5 +143,63 @@ describe('OpenRouter vision compatibility and metadata', () => {
       outcome: 'provider_error',
       status: null,
     })
+  })
+})
+
+describe('ENG-2467 — a dead model pin is named in fixed words (the provider text is never kept)', () => {
+  // The bodies OpenRouter sent on 28 Nov (probed): no provider, banned on our organisation, not a model.
+  const bodies = [
+    [404, 'No allowed providers are available for the selected model. Providers serving google/gemini-4-hydrogen-20261112: google-vertex, google-ai-studio, but your request\'s provider.only preference permits only: openai.'],
+    [403, 'Model google/gemini-4-neon-20261118 is banned'],
+    [400, 'google/gemini-4-nosuchmodel is not a valid model ID'],
+  ] as const
+
+  beforeEach(() => { process.env.OPENROUTER_API_KEY = 'test-key' })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    delete process.env.OPENROUTER_API_KEY
+  })
+
+  it.each(bodies)('HTTP %s with a dead-pin body: the error says so, and the fallbacks can read it', async (status, message) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message, code: status } }), { status })))
+    const thrown = await callOpenRouterWithFinishReason('s', 'u', { model: 'google/gemini-4-hydrogen', maxRetries: 1 }).catch((e: Error) => e)
+    expect((thrown as Error).message).toBe(`Failed API after 1 attempts. OpenRouter API error: ${status} (${DEAD_MODEL_PIN_NOTE})`)
+    expect(isDeadModelPinError((thrown as Error).message)).toBe(true)
+    // Never the provider's own words.
+    expect((thrown as Error).message).not.toContain('google-vertex')
+  })
+
+  it('any other 4xx stays a plain status: a moderation refusal or a bad video is never another model\'s job', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    for (const [status, message] of [[403, 'Your chosen model requires moderation and your input was flagged'], [404, 'video not found'], [400, 'Cannot fetch content from the provided URL.'], [404, 'No endpoints found that support image input'], [404, 'No endpoints found matching your data policy']] as const) {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message, code: status } }), { status })))
+      const thrown = await callOpenRouterWithFinishReason('s', 'u', { maxRetries: 1 }).catch((e: Error) => e)
+      expect((thrown as Error).message).toBe(`Failed API after 1 attempts. OpenRouter API error: ${status}`)
+      expect(isDeadModelPinError((thrown as Error).message)).toBe(false)
+    }
+  })
+
+  it('a 200 that carries the dead-pin error in its body is named the same way', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { code: 404, message: 'No endpoints found for google/gemini-4-hydrogen.' } }), { status: 200 })))
+    const thrown = await callOpenRouterWithFinishReason('s', 'u', { maxRetries: 1 }).catch((e: Error) => e)
+    expect(isDeadModelPinError((thrown as Error).message)).toBe(true)
+  })
+
+  it('a 5xx body is never read (it is retried at once)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const text = vi.fn(async () => 'No allowed providers are available for the selected model.')
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503, text }) as unknown as Response))
+    const thrown = await callOpenRouterWithFinishReason('s', 'u', { maxRetries: 1 }).catch((e: Error) => e)
+    expect((thrown as Error).message).toBe('Failed API after 1 attempts. OpenRouter API error: 503')
+    expect(text).not.toHaveBeenCalled()
+  })
+
+  it('deadModelPinSuffix — PURE', () => {
+    expect(deadModelPinSuffix('Model google/gemini-4-neon-20261118 is banned')).toBe(` (${DEAD_MODEL_PIN_NOTE})`)
+    expect(deadModelPinSuffix('rate limited')).toBe('')
+    expect(deadModelPinSuffix(undefined)).toBe('')
   })
 })
