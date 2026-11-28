@@ -225,6 +225,7 @@ import {
   PHOTO_DESK_NO_PHOTO_ARTWORK,
   photoUrlKey,
   pickExtraPanelPhotos,
+  pickRunnerUps,
   type ExtraPanelTrace,
   placedPhotoOutlet,
   placedPhotoRecord,
@@ -233,12 +234,13 @@ import {
   photoFitsWindow,
 } from '@/lib/content/carousel-photo-desk'
 import { FIX_MAX_PHOTOS, googlePhotoFates, runPhotoDeskSearch, type GooglePhotoTrace, type PhotoDeskSearchAgain, type PhotoDeskSearchResult } from '@/lib/content/carousel-photo-desk-search'
-import { PHOTO_FIX_REASON_CODES, pickFixablePhotos, withPhotosCleaned } from '@/lib/content/carousel-photo-fix'
+import { createPhotoExtender, PHOTO_FIX_REASON_CODES, pickFixablePhotos, withPhotosCleaned } from '@/lib/content/carousel-photo-fix'
+import { findLikenessReferences, referencesFromPool, type LikenessPhoto } from '@/lib/content/carousel-likeness-reference'
 import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-request'
 import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { spotScrimsPx, type ReferenceScrim } from '@/lib/content/carousel-photo-full-bleed'
-import type { NormalizedBox, PersonKeepBox } from '@/lib/content/carousel-photo-window'
+import { allowPhotoExtension, withPhotoExtender, type NormalizedBox, type PersonKeepBox } from '@/lib/content/carousel-photo-window'
 import { primarySourcePhotoRow, resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
@@ -1371,6 +1373,17 @@ export function operatorPhotoAssignments(params: {
 
 /** Below this a candidate is not a match by any reading, operator ask or not. */
 export const PHOTO_POLICY_MIN_SCORE = 0.5
+/** ENG-2446 — the likeness reference round is not started with less than this of the render left. */
+export const LIKENESS_REFERENCE_MIN_LEFT_MS = 300_000
+/** ENG-2446 review — the likeness reference round's own limit: past it, the slides keep today's likeness. */
+export const LIKENESS_REFERENCE_MAX_MS = 75_000
+
+/** `work`, or `fallback` once `ms` have passed (or `work` fails). */
+function withinMs<T>(ms: number, fallback: T, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([work.catch(() => fallback), new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), ms) })])
+    .finally(() => clearTimeout(timer))
+}
 const EVENT_RELAXABLE: ReadonlySet<string> = new Set(['exact_event_not_confirmed'])
 const WITH_PEOPLE_RELAXABLE: ReadonlySet<string> = new Set(['exact_event_not_confirmed', 'depicts_unverified_person'])
 const NONE_RELAXABLE: ReadonlySet<string> = new Set()
@@ -2232,6 +2245,9 @@ async function resolveRealAsset(
   const png = await sharp(raw).rotate().png().toBuffer()
   // ENG-757 C — a web-found photo is named as such on the record, credited by host, and flagged.
   const web = isWebPhotoCandidate(assignment.candidate)
+  // ENG-2445 — a found or cited source photo may have its surroundings painted on where it is shown whole; never a
+  // still of the deck's own video or the brand's product photo (the operator's own never reach here).
+  if (!isSourceVideoStillCandidate(assignment.candidate) && assignment.candidate.id !== BRAND_PRODUCT_CANDIDATE_ID) allowPhotoExtension(png)
   return {
     resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
     asset: {
@@ -3935,6 +3951,50 @@ export async function loadHtmlCarouselContext(
     }))
   }
 
+  // ENG-2447 (phase 5) — each desk slide with a placed photo keeps up to three other photos the desk passed for it, for
+  // the reviewer to swap in with one tap (no new search). Never a photo already on a slide, a copy, or the operator's own.
+  if (photoDesk && deskAssignment) {
+    const onSlides = new Set([...realAssetsByPosition.values()].flatMap(({ asset }) => [
+      ...(asset.candidateId ? [asset.candidateId] : []),
+      ...(asset.extraPhotos ?? []).map((extra) => extra.candidateId).filter((id): id is string => Boolean(id)),
+    ]))
+    const scoreByPair = new Map(imageMatch.scores.map((score) => [`${score.slidePosition}:${score.candidateId}`, score]))
+    for (const [position, placed] of realAssetsByPosition) {
+      const desk = placed.asset.photoDesk
+      if (desk?.outcome !== 'placed' || !deskPositions.has(position)) continue
+      const runnerUps = pickRunnerUps({
+        position,
+        placedId: desk.candidate_id,
+        verdicts: deskAssignment.verdicts,
+        scoreOf: (candidateId) => {
+          const score = scoreByPair.get(`${position}:${candidateId}`)
+          return score ? { total: score.totalScore, codes: score.reasonCodes } : undefined
+        },
+        groupOf: (candidateId) => photoAndSceneGroups.get(candidateId) ?? candidateId,
+        taken: new Set([...onSlides, ...takenPhotos]),
+        // Review of #2887 — never a still of the deck's video (its signed address expires within the hour) nor a copy the
+        // fix round mended (swapped in as is, it would lose its "cleaned" note).
+        excluded: (candidateId) => isOperatorPhotoCandidate({ id: candidateId }) || candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX)
+          || Boolean(realImageCandidates.find((entry) => entry.id === candidateId)?.photoFix),
+      }).flatMap((candidateId) => {
+        const candidate = realImageCandidates.find((entry) => entry.id === candidateId)
+        const score = scoreByPair.get(`${position}:${candidateId}`)
+        if (!candidate || !score) return []
+        const credit = placedPhotoCreditLine(candidate)
+        const outlet = placedPhotoOutlet(candidate, false)
+        return [{
+          candidate_id: candidateId,
+          image_url: candidate.imageUrl,
+          source_url: candidate.sourceUrl,
+          ...(outlet ? { outlet } : {}),
+          ...(credit ? { credit } : {}),
+          score: Math.round(score.totalScore * 100) / 100,
+        }]
+      })
+      if (runnerUps.length > 0) realAssetsByPosition.set(position, { ...placed, asset: { ...placed.asset, photoDesk: { ...desk, runner_ups: runnerUps } } })
+    }
+  }
+
   // ENG-2326 — a slide about exactly the product in a saved photo takes that photo, over any the search found. The
   // operator's own photo and a slide showing a real person always win. The photo ITSELF (a photo window, a real-photo
   // deck, the layered page) is placed on one slide of the deck at most, and only where it is big enough; a painted
@@ -4180,9 +4240,64 @@ export async function loadHtmlCarouselContext(
     deadlineAt: options.deadlineAt,
   })
   const stageStartedAt = Date.now()
+  /**
+   * ENG-2446 (Andre, 27 Nov: drawn sets "paint from a real photo") — each slide that will show a likeness keeps a real
+   * photo of the person, never placed: the painter draws them from it where it reads the set as drawn. On a desk deck,
+   * picked from the photos the desk already found and read (one too small to place is still a good likeness); on a deck
+   * with no photo spot, from one Google Images round of its own, beside the story pictures. Not with too little time left.
+   */
+  const likenessPositions = options.photoDesk === true && deskWindows
+    && (options.deadlineAt === undefined || options.deadlineAt - Date.now() >= LIKENESS_REFERENCE_MIN_LEFT_MS)
+    // Staging c5f4f01f (28 Nov): the likeness was the desk's own artwork slide (a photo spot no photo passed), not a
+    // story-picture slide — both kinds keep a photo.
+    // Story-picture slides first (one photo is one slide's reference), as before.
+    ? [...unresolvedSlides, ...uncoveredDeskSlides].filter((slide) => likenessNamesFor(slide.position).length > 0).map((slide) => slide.position)
+    : []
+  const likenessWindow = deskWindows
+    ? [...deskWindows.values()].reduce<{ width: number; height: number }>((largest, size) => (size.width * size.height > largest.width * largest.height ? { width: size.width, height: size.height } : largest), { width: CAROUSEL_RENDER_WIDTH, height: Math.round(CAROUSEL_RENDER_HEIGHT * 0.5) })
+    : { width: CAROUSEL_RENDER_WIDTH, height: Math.round(CAROUSEL_RENDER_HEIGHT * 0.5) }
+  const storeLikenessPhoto = async (bytes: Buffer, position: number) => {
+    const path = `Graphic/${runId}/likeness-photo-${position}.jpg`
+    const jpeg = await sharp(bytes).rotate().jpeg({ quality: 90 }).toBuffer()
+    const { error } = await serviceClient.storage.from('A47').upload(path, jpeg, { contentType: 'image/jpeg', upsert: true })
+    return error ? null : { url: serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl, path }
+  }
+  const likenessCommon = {
+    ...(allowPhotoViolence ? { allowViolence: true } : {}),
+    briefKindFor: (position: number) => deskBriefs.get(position)?.kind,
+    positions: likenessPositions,
+    requirements: subjectRequirements,
+    window: likenessWindow,
+    isOperatorCandidate: isOperatorPhotoCandidate,
+    minScore: PHOTO_POLICY_MIN_SCORE,
+    credit: (candidate: CarouselImageCandidate) => placedPhotoCreditLine(candidate) ?? webPhotoCreditLine(candidate),
+    store: storeLikenessPhoto,
+  }
+  const likenessPhotos: Promise<Map<number, LikenessPhoto>> = likenessPositions.length === 0
+    ? Promise.resolve(new Map())
+    : withinMs(LIKENESS_REFERENCE_MAX_MS, new Map<number, LikenessPhoto>(), photoDesk
+      ? referencesFromPool({ ...likenessCommon, pool: { match: imageMatch, candidates: realImageCandidates, measured: photoDesk.measured } })
+        .then((photos) => {
+          console.info('[html-carousel] likeness references', { runId, from: 'photo_desk', slides: likenessPositions, found: Object.fromEntries([...photos].map(([position, photo]) => [String(position), photo.candidateId])) })
+          return photos
+        })
+        .catch(() => new Map<number, LikenessPhoto>())
+      : findLikenessReferences({
+          ...likenessCommon,
+          articleTitle,
+          slides: matchSlides,
+          verifiedCandidates: verifiedCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
+          briefs: deskBriefs,
+          sourceOutlets: Array.from(new Set(verifiedSources.map((source) => source.source_name).filter((name): name is string => Boolean(name)))).slice(0, 6),
+          webIdPrefix: WEB_PHOTO_ID_PREFIX,
+          attribution: matcherAttribution,
+        }).then(({ photos, record }) => {
+          console.info('[html-carousel] likeness references', { runId, from: 'own_round', ...record })
+          return photos
+        }))
   const pictureMs = new Array<number>(unresolvedSlides.length).fill(0)
   const pictureReferencesMs = new Array<number | null>(unresolvedSlides.length).fill(null)
-  const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide, pictureIndex) => {
+  const madeAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide, pictureIndex) => {
     const pictureStartedAt = Date.now()
     const requirement = requirementByPosition.get(slide.position)
     const fallbackReason = fallbackReasonFor(slide)
@@ -4262,6 +4377,20 @@ export async function loadHtmlCarouselContext(
     )).finally(() => {
       pictureMs[pictureIndex] = Date.now() - pictureStartedAt
     })
+  })
+  // ENG-2446 — the real photo found for each person a likeness shows, for a drawn set to draw them from: attached once
+  // every picture is made (never holding a picture's turn), and only as long as its round's own time allows.
+  const foundLikenessPhotos = await likenessPhotos
+  // The desk's artwork slides that show a likeness keep their photo too.
+  for (const [position, entry] of artworkByDesk) {
+    const likeness = entry.asset.personLikeness
+    const photo = likeness ? foundLikenessPhotos.get(position) : undefined
+    if (likeness && photo) artworkByDesk.set(position, { ...entry, asset: { ...entry.asset, personLikeness: { ...likeness, photo } } })
+  }
+  const aiAssets = foundLikenessPhotos.size === 0 ? madeAssets : madeAssets.map((resolved, index) => {
+    const likeness = resolved.asset.personLikeness
+    const photo = likeness ? foundLikenessPhotos.get(unresolvedSlides[index].position) : undefined
+    return likeness && photo ? { ...resolved, asset: { ...resolved.asset, personLikeness: { ...likeness, photo } } } : resolved
   })
   const contentStage: CarouselContentStageRecord | undefined = unresolvedSlides.length
     ? {
@@ -6951,7 +7080,10 @@ const RENDER_REWRITE_MIN_REMAINING_MS = 45_000
 // ENG-1609 — every vendor call rendering this carousel is recorded against its run (its workspace
 // and agent task are added once the row is read).
 export async function renderHtmlCarouselForRun(...args: Parameters<typeof renderHtmlCarouselForRunInScope>): ReturnType<typeof renderHtmlCarouselForRunInScope> {
-  return withCostAttribution({ runId: args[0], workspaceId: args[2] ?? null }, () => renderHtmlCarouselForRunInScope(...args))
+  // ENG-2445 — a photo shown whole in a window it does not fill has its surroundings painted on, not a blur of itself.
+  const extender = createPhotoExtender({ deadlineAt: args[3]?.deadlineAt })
+  return withCostAttribution({ runId: args[0], workspaceId: args[2] ?? null }, () => withPhotoExtender(extender, () => renderHtmlCarouselForRunInScope(...args)))
+    .finally(() => { if (extender.attempts.length > 0) console.info('[html-carousel] photo extensions', { runId: args[0], attempts: extender.attempts }) })
 }
 
 async function renderHtmlCarouselForRunInScope(

@@ -194,6 +194,13 @@ export const PERSON_SKETCH_RULE = 'THE REAL PERSON, AS A SKETCH (the editor aske
  */
 export const AI_PERSON_LIKENESS_CODE = 'ai_person_likeness'
 /**
+ * ENG-2446 (Andre, 27 Nov: "No approval step, because it's clearly a drawing") — a likeness DRAWN in a drawn set from a
+ * real photo of the person, that shipped as a drawing: labelled and captioned as AI-made, credited to the photo's
+ * outlet, never held. Not in {@link PERSON_CHECK_CODES}. A photo-real likeness, or one drawn without the photo, keeps
+ * {@link AI_PERSON_LIKENESS_CODE} and its hold.
+ */
+export const PERSON_DRAWN_FROM_PHOTO_CODE = 'person_drawn_from_photo'
+/**
  * ENG-2385 — the codes that say WHO a slide's picture shows, where only a person can check it: an AI likeness, a
  * portrait on an event slide, (ENG-2402) a photo its page names only by a short form of the person's name, and (ENG-2444) a
  * portrait on a slide naming no event that only its own page names. Every path that could post or approve a piece with no person looking, and every path that

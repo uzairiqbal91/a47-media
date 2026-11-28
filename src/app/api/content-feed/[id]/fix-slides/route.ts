@@ -15,6 +15,7 @@ import { MAX_CHANGED_SLIDES, positionAfterRemoval } from '@/lib/content/carousel
 import { SLIDE_FIX_RESULT_KEY, slideFixMessageForPerson as forPerson, type SlideFixResult } from '@/lib/content/slide-fix-state'
 import { updateCarouselRenderVariantMetadataIf } from '@/lib/content/carousel-render-variants'
 import { DECK_STILL_NAME, deckStillChoices, slidesShowingStill } from '@/lib/content/source-video-stills'
+import { slideRunnerUp, slidesShowingPhoto } from '@/lib/content/carousel-slide-photo-request'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
@@ -50,6 +51,11 @@ const fixSchema = z.object({
   upload: z.string().min(3).max(500).optional(),
   /** ENG-2040 — remove this slide (free, no repaint; the cover stays, at least two slides are left). */
   remove: z.boolean().optional(),
+  /**
+   * ENG-2447 — one of the photos the selected render kept as this slide's runners-up (`photo_desk.runner_ups`, by its
+   * candidate id): placed as is, with no new search. Never a URL from the request.
+   */
+  swapTo: z.string().min(1).max(200).optional(),
 })
 const bodySchema = z.object({ fixes: z.array(fixSchema).min(1).max(20) })
 
@@ -116,7 +122,8 @@ export async function POST(request: NextRequest, { params }: Params) {
     return reply({ error: 'The same still was chosen for two slides. A still goes on one slide only: choose a different one.', code: 'refused' }, { status: 422 })
   }
   // A still a slide that is NOT being fixed already shows would be refused as a duplicate by the paint.
-  const selected = stillAsks.length > 0
+  const swapAsks = asks.filter((fix) => fix.swapTo && !fix.still && !fix.upload)
+  const selected = stillAsks.length > 0 || swapAsks.length > 0
     ? (await service.from('content_render_variants').select('render_metadata').eq('content_output_id', id).eq('is_selected', true).maybeSingle()).data as { render_metadata?: unknown } | null
     : null
   const fixedSlides = new Set(asks.map((fix) => fix.slide))
@@ -129,6 +136,19 @@ export async function POST(request: NextRequest, { params }: Params) {
       return reply({ error: `That still is already on slide ${elsewhere[0]}. A still goes on one slide only: choose a different one.`, code: 'refused' }, { status: 422 })
     }
     chosenStills.set(name, { kind: 'keep_photo', imageUrl: found.imageUrl, sourceUrl: found.sourceUrl, credit: found.credit })
+  }
+  // ENG-2447 — a swap is read from the selected render's own record of the slide's runners-up only.
+  const swaps = new Map<number, Extract<NonNullable<SlideFix['photo']>, { kind: 'keep_photo' }>>()
+  for (const fix of swapAsks) {
+    const runnerUp = slideRunnerUp(selected?.render_metadata, fix.slide, fix.swapTo!)
+    if (!runnerUp) return reply({ error: `Slide ${fix.slide}: that photo is no longer offered for this slide. Close the panel, open it again and choose another.`, code: 'refused' }, { status: 422 })
+    // Review of #2887 — a photo goes on one slide only: never one another slide shows, nor one swap twice in a round.
+    const elsewhere = slidesShowingPhoto(selected?.render_metadata, runnerUp).filter((position) => !fixedSlides.has(position))
+    if (elsewhere.length > 0) return reply({ error: `That photo is already on slide ${elsewhere[0]}. A photo goes on one slide only: choose another.`, code: 'refused' }, { status: 422 })
+    if ([...swaps.values()].some((other) => other.imageUrl === runnerUp.imageUrl || other.sourceUrl === runnerUp.sourceUrl)) {
+      return reply({ error: 'The same photo was chosen for two slides. A photo goes on one slide only: choose a different one.', code: 'refused' }, { status: 422 })
+    }
+    swaps.set(fix.slide, runnerUp)
   }
   // A field left empty is not sent (as chat's `new_copy`): an empty headline painted the old one into
   // its place (staging, 21 Oct). A slide's words can be changed, not removed.
@@ -153,6 +173,8 @@ export async function POST(request: NextRequest, { params }: Params) {
       ...(headline || body ? { words: { ...(headline ? { headline } : {}), ...(body ? { body } : {}) } } : {}),
       ...(fix.still
         ? { photo: chosenStills.get(fix.still)! }
+        : swaps.get(fix.slide)
+          ? { photo: swaps.get(fix.slide)! }
         : uploaded
           ? { photo: { kind: 'operator_photo' as const, ref: uploaded } }
           : fix.newPicture || note ? { newPicture: true, ...(note ? { pictureNote: note } : {}) } : {}),

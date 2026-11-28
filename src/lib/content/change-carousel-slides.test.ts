@@ -41,6 +41,7 @@ import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { NO_REAL_PHOTO_TEXT_ONLY_CODE } from '@/lib/content/carousel-qa-snapshot'
 import { buildNumberPool } from '@/lib/content/source-numbers'
 import {
+  realPhotoPositions,
   applyCarouselSlideChange,
   carouselSlideChangeRequest,
   carouselSlideChangeResultData,
@@ -628,6 +629,54 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
     expect(outcome.note).toContain('So slide 2 was repainted in the deck\'s own style instead, with no real photo.')
     expect(outcome.note).toContain('selected and waiting for review')
     void tables
+  })
+
+  it('ENG-2447 — a search asked for a REAL photo that finds none is never painted in its place, even on a deck that allows pictures', async () => {
+    const { client, tables } = world()
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], search_again: true, photo_subject: 'Sharjah Social Services HQ', operator_words: 'use a real photo of the Sharjah Social Services HQ on slide 2' }))
+    expect(target.photo?.realOnly).toEqual([2])
+    mocks.render.mockResolvedValue(rendered([{ position: 2, status: 'needs_review', photo_desk: { outcome: 'no_photo_passed', considered: 0, rejected: [] } }]))
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('no_photo_found')
+    expect(outcome.note).toContain('No real photo was found for slide 2, so nothing was painted in its place and this render was not applied.')
+    expect(outcome.note).toContain('do not paint or edit a picture instead')
+    expect(mocks.select).not.toHaveBeenCalled()
+    expect(tables.content_render_variants[0].is_selected).toBe(true)
+    // A real photo found: applied as any search again.
+    mocks.select.mockClear()
+    const again = await prepareCarouselSlideChange(client, redo({ slides: [2], search_again: true, operator_words: 'find an authentic photo for slide 2' }))
+    expect(again.photo?.realOnly).toEqual([2])
+    mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'placed', candidate_id: 'web-1', outlet: 'gulfnews.com' } }]))
+    expect(await applyCarouselSlideChange(client, again, { actorUserId: 'user-1' })).toMatchObject({ status: 'rendered' })
+    // A plain search again (no "real photo" ask) keeps ENG-1237's repaint.
+    expect((await prepareCarouselSlideChange(world().client, redo({ slides: [2], search_again: true }))).photo?.realOnly).toBeUndefined()
+  })
+
+  it('review of #2888 — the agent\'s real_photo_only flag makes a reworded search real-only (the Dhoni redirect)', async () => {
+    expect(carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [2], real_photo_only: true, photo_subject: 'MS Dhoni lifting the trophy' }, WORKSPACE, OWNER))
+      .toMatchObject({ realPhotoOnly: true, searchAgain: true, photoSubject: 'MS Dhoni lifting the trophy' })
+    const target = await prepareCarouselSlideChange(world().client, redo({ slides: [2], real_photo_only: true, photo_subject: 'MS Dhoni lifting the trophy' }))
+    expect(target.photo?.realOnly).toEqual([2])
+  })
+
+  it('review of #2888 — the operator\'s words make only the slides their real-photo sentence names real-only', () => {
+    expect(realPhotoPositions([2, 4], { operatorWords: 'find a real photo of the HQ for slide 2, and slide 4 can be anything new' })).toEqual([2])
+    expect(realPhotoPositions([2, 3], { operatorWords: 'find real photos for slides 2 and 3' })).toEqual([2, 3])
+    expect(realPhotoPositions([2, 3], { operatorWords: 'use real photos please' })).toEqual([2, 3])
+    expect(realPhotoPositions([2, 3], { operatorWords: 'search again for slide 2' })).toEqual([])
+    expect(realPhotoPositions([2, 3], { flag: true })).toEqual([2, 3])
+  })
+
+  it('review of #2888 — a missed real-only slide says how to keep the photo found for another', async () => {
+    const { client } = world()
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2, 3], search_again: true, real_photo_only: true }))
+    mocks.render.mockResolvedValue(rendered([
+      { position: 2, photo_desk: { outcome: 'placed', candidate_id: 'web-1', outlet: 'gulfnews.com' } },
+      { position: 3, status: 'needs_review', photo_desk: { outcome: 'no_photo_passed', considered: 0, rejected: [] } },
+    ]))
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('no_photo_found')
+    expect(outcome.note).toContain('A real photo was found for slide 2: ask for that slide alone to keep it.')
   })
 
   it('ENG-1237 — paint_artwork (after the operator agreed) repaints those slides as artwork on a real-photos deck, with no photo search', async () => {

@@ -154,6 +154,7 @@ describe('why each photo — a painted deck (staging f3adcd00)', () => {
     expect(reasons[1]).toEqual({
       position: 2,
       outcome: 'photo',
+      tag: 'real',
       from: { outlet: 'heavy.com', url: 'https://heavy.com/sports/soccer/ronaldo-exit/' },
       why: 'Found by the web photo search, not in a cited article. The caption credits the site. '
         + 'Picked because it shows who or what the slide names and fits the story’s topic. '
@@ -239,9 +240,29 @@ describe('why each photo — a painted deck (staging f3adcd00)', () => {
     expect(slidePhotoReasons(painted([slide]))).toEqual([{
       position: 4,
       outcome: 'no_photo',
+      tag: 'ai',
       why: 'No photo passed: the photos found were too small for the slide, were too blurry at slide size, or carried a watermark or logo. '
         + 'The style set’s kind of artwork was drawn instead.',
     }])
+  })
+
+  it('ENG-2456 — says why the person photos were refused, where the desk recorded it', () => {
+    const slide = {
+      position: 1,
+      photo_desk: {
+        outcome: 'no_photo_passed',
+        considered: 3,
+        rejected: [
+          { candidate_id: 'vogue', failed: ['right_person'], person_check: 'page_text_does_not_name_person' },
+          { candidate_id: 'old', failed: ['right_person'] },
+          { candidate_id: 'blur', failed: ['sharpness', 'right_person'], person_check: 'matcher_does_not_confirm_person' },
+        ],
+      },
+      content_asset: { asset_type: 'ai_fallback', reason_code: 'no_semantic_image_match', reason_codes: ['photo_desk_no_photo_artwork'] },
+    }
+    expect(slidePhotoReasons(painted([slide]))[0].why).toContain(
+      'the photos found were on pages that do not name the person, did not show the right person, or were too blurry at slide size.',
+    )
   })
 
   it('every ENG-986 refusal reads as its own sentence, and a stranger in frame is not "unidentified"', () => {
@@ -261,6 +282,7 @@ describe('why each photo — a painted deck (staging f3adcd00)', () => {
     expect(slidePhotoReasons(painted([slide]))[0]).toEqual({
       position: 2,
       outcome: 'no_photo',
+      tag: 'ai',
       why: 'No photo passed: none of the photos found matched what this slide says. It was painted from the style set without a real photo.',
     })
     const refused = { position: 3, content_asset: { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match', reason_codes: ['generated_figure_refused'] } }
@@ -281,6 +303,7 @@ describe('why each photo — the other slide kinds', () => {
     expect(slidePhotoReasons(painted([slide]))[0]).toEqual({
       position: 1,
       outcome: 'no_photo',
+      tag: 'ai',
       why: 'No photo looked for: the request asked for illustrations only, so a picture was drawn.',
     })
   })
@@ -304,6 +327,7 @@ describe('why each photo — the other slide kinds', () => {
     expect(slidePhotoReasons(painted([slide]))[0]).toEqual({
       position: 2,
       outcome: 'photo_redrawn',
+      tag: 'painted_from_photo',
       from: { outlet: 'reuters.com', url: 'https://www.reuters.com/world/x' },
       why: 'Drawn in the brand’s style from a real photo. The caption credits the photo.',
     })
@@ -407,6 +431,7 @@ describe('why each photo — the other slide kinds', () => {
     expect(slidePhotoReasons(painted([slide]))[0]).toEqual({
       position: 1,
       outcome: 'photo',
+      tag: 'real',
       why: 'A photo supplied for this piece. Supplied for this piece, so the photo checks did not rule on it.',
     })
   })
@@ -461,6 +486,7 @@ describe('ENG-1358 — a slide whose picture is a photo-style AI picture is labe
     expect(slidePhotoReasons(painted([slide]))).toEqual([{
       position: 4,
       outcome: 'ai_photo_style',
+      tag: 'ai',
       why: 'No photo passed: the photos found were too small for the slide. '
         + 'AI-generated picture (photo style): made by AI with no people, writing or real places, and the caption says some images are AI-generated.',
     }])
@@ -537,5 +563,45 @@ describe('slidePhotoReasons — a picture note that could not be followed (ENG-2
     const [reason] = slidePhotoReasons(painted([slide]))
     expect(reason.why).toContain('can\'t be used on this slide')
     expect(reason.why).not.toContain('Try a different note')
+  })
+})
+
+describe('ENG-2447 — each slide\'s picture tag, and the photos offered as swaps', () => {
+  const webPhoto = (extra: Record<string, unknown> = {}, desk: Record<string, unknown> = {}) => ({
+    position: 2,
+    reason_codes: [],
+    content_asset: { asset_type: 'real_photo', reason_code: 'web_search_relevant_image', source_url: 'https://gulfnews.com/a', credit: 'Photo: gulfnews.com', reason_codes: ['web_photo_placed'] },
+    photo_desk: { outcome: 'placed', candidate_id: 'visual-search-image-1', source_url: 'https://gulfnews.com/a', ...desk },
+    ...extra,
+  })
+
+  it('a real photo as found, one cleaned or enlarged, one edited on request', () => {
+    expect(slidePhotoReasons(painted([webPhoto()]))[0].tag).toBe('real')
+    expect(slidePhotoReasons(painted([webPhoto({ reason_codes: ['photo_cleaned_by_ai'] })]))[0].tag).toBe('cleaned')
+    expect(slidePhotoReasons(painted([webPhoto({ reason_codes: ['photo_upscaled_by_ai'] })]))[0].tag).toBe('cleaned')
+    expect(slidePhotoReasons(painted([webPhoto({ edit_people_check: { status: 'checked' } })]))[0].tag).toBe('edited')
+  })
+
+  it('a likeness drawn from a real photo is "painted from photo", never "AI picture (photo style)" though its caption says AI', () => {
+    const drawn = {
+      position: 3,
+      reason_codes: ['ai_generated_whole_slide', 'person_drawn_from_photo'],
+      content_asset: { asset_type: 'typographic_fallback', reason_code: 'photo_redrawn_in_style', redraw_source: { web_photo: true, credit: 'Photo: gulfnews.com', source_url: 'https://gulfnews.com/m' } },
+    }
+    expect(slidePhotoReasons(painted([drawn]))[0]).toMatchObject({ outcome: 'photo_redrawn', tag: 'painted_from_photo', from: { outlet: 'gulfnews.com', url: 'https://gulfnews.com/m' } })
+  })
+
+  it('an AI picture is "AI"; a text-only slide has no tag', () => {
+    const artwork = { position: 4, reason_codes: ['photo_desk_no_photo_artwork'], content_asset: { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match' } }
+    expect(slidePhotoReasons(painted([artwork]))[0].tag).toBe('ai')
+    const textOnly = { ...artwork, reason_codes: ['no_real_photo_text_only'] }
+    expect(slidePhotoReasons(painted([textOnly]))[0].tag).toBeUndefined()
+  })
+
+  it('the runner-ups the desk kept, at most three, each with its site', () => {
+    const runnerUps = [1, 2, 3, 4].map((n) => ({ candidate_id: `visual-search-image-${n + 1}`, image_url: `https://img.example/${n}.jpg`, source_url: `https://news${n}.example/p`, credit: `Photo: news${n}.example`, score: 0.8 }))
+    const reason = slidePhotoReasons(painted([webPhoto({}, { runner_ups: [...runnerUps, { candidate_id: 'bad', image_url: 'not a url', source_url: 'x' }] })]))[0]
+    expect(reason.runnerUps).toEqual(runnerUps.slice(0, 3).map((entry, index) => ({ candidateId: entry.candidate_id, imageUrl: entry.image_url, outlet: `news${index + 1}.example`, url: entry.source_url })))
+    expect(slidePhotoReasons(painted([webPhoto()]))[0].runnerUps).toBeUndefined()
   })
 })

@@ -14,6 +14,7 @@ import {
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
   isPortraitPlacement,
   NAMED_PERSON_PAGE_PORTRAIT,
+  PAGE_NAMES_PERSON_IN_PART,
   NAMED_PERSON_PORTRAIT,
   PERSON_NAMED_BY_SHORT_NAME,
   readableAddress,
@@ -359,6 +360,11 @@ export function rightPersonCheck(params: {
    * (`named_person_page_portrait`): no name was read off it, so its page naming the person is all there is. Held.
    */
   namedPersonPagePortrait?: boolean
+  /**
+   * ENG-2456 — and its own source names the person only in part (`page_names_person_in_part`): its page cannot name them,
+   * so it rests on a second site's photo of the same face, compared before it is placed (`settlePagePortraits`). Held.
+   */
+  pagePortraitInPart?: boolean
 }): RightPersonVerdict {
   if (params.operatorSupplied) return { pass: true, code: 'operator_supplied' }
   // ENG-889 — the classifier's identity names (a person, or a name it could not rule out): the
@@ -370,7 +376,11 @@ export function rightPersonCheck(params: {
   if (!showsPeople) return { pass: true, code: 'faceless_related_image' }
   const requirement = params.requirement
   const named = people.map((person) => pageAndReadingName(requirement, person, params.pageText, detected, params.addresses)).filter((entry) => entry.named)
-  if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
+  if (named.length === 0) {
+    return params.namedPersonPagePortrait && params.pagePortraitInPart
+      ? { pass: true, code: NAMED_PERSON_PAGE_PORTRAIT }
+      : { pass: false, code: 'page_text_does_not_name_person' }
+  }
   const sure = params.namedPersonPortrait === true || params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH
   if (sure && named.some((entry) => entry.confirmed && !entry.shortNameOnly)) return { pass: true, code: 'page_text_and_matcher_agree' }
   // ENG-2402 — page and reading agree only by a short form of the name: placed, and held for a person's check.
@@ -699,11 +709,17 @@ export type PhotoDeskRecord =
        * 5 Nov: "other moments, same shot"); `true`: the very frame another slide shows, none being left.
        */
       reused_still?: true | 'other_moment'
+      /**
+       * ENG-2447 (phase 5) — up to {@link MAX_RUNNER_UPS} other photos the desk passed for this slide, best first: the
+       * reviewer swaps one in with one tap (no new search; `keep_photo`). Never one whose person a person must check.
+       */
+      runner_ups?: PhotoRunnerUp[]
     }
   | {
       outcome: 'no_photo_passed'
       considered: number
-      rejected: Array<{ candidate_id: string; source_url?: string; failed: PhotoDeskCheck[]; person_refused_on?: PersonRefusal; reading?: PersonPhotoReading }>
+      /** ENG-2456 — `person_check`: why the right-person check refused it (`RightPersonVerdict`'s code), for the review. */
+      rejected: Array<{ candidate_id: string; source_url?: string; failed: PhotoDeskCheck[]; person_check?: string; person_refused_on?: PersonRefusal; reading?: PersonPhotoReading }>
       /**
        * ENG-2245 — the photos found for this slide that never reached the desk's checks, and why (a gate refusal's
        * codes, or the match score under the bar): "0 considered" is never silent. Count, and up to 4 examples.
@@ -713,6 +729,59 @@ export type PhotoDeskRecord =
       /** ENG-1841 — this slide's photo showed what another slide's shows, and no other photo passed. */
       scene_repeat?: PhotoSceneRepeatNote
     }
+
+/** ENG-2447 — a photo the reviewer may swap onto a slide: everything a `keep_photo` needs, and its score. */
+export interface PhotoRunnerUp {
+  candidate_id: string
+  image_url: string
+  source_url: string
+  outlet?: string
+  credit?: string
+  score: number
+}
+
+/** ENG-2447 — the most runner-up photos kept per slide. */
+export const MAX_RUNNER_UPS = 3
+
+/** ENG-2447 — the person codes a swap would lose: a runner-up carrying one is never offered (a swap places it as is). */
+const SWAP_PERSON_DOUBT: ReadonlySet<string> = new Set([NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, NAMED_PERSON_PAGE_PORTRAIT, SOURCE_VIDEO_FRAME_UNCONFIRMED])
+
+/**
+ * ENG-2447 — the photos to offer as swaps for a slide: those the desk PASSED for it, best scored first, never the placed
+ * photo or a copy of it, never one placed on any slide (`taken`, the extra panels included), never two copies of one
+ * photo, never the operator's own (`excluded`), never one whose person a person would have to check. PURE.
+ */
+export function pickRunnerUps(params: {
+  position: number
+  placedId: string
+  verdicts: ReadonlyArray<Pick<PhotoDeskPairVerdict, 'slidePosition' | 'candidateId' | 'pass' | 'checks'>>
+  scoreOf: (candidateId: string) => { total: number; codes: readonly string[] } | undefined
+  groupOf: (candidateId: string) => string
+  taken: ReadonlySet<string>
+  excluded: (candidateId: string) => boolean
+  max?: number
+}): string[] {
+  // Review of #2887 — never a copy (or the same scene) of the placed photo or of any photo on another slide.
+  const groups = new Set([params.groupOf(params.placedId), ...[...params.taken].map((id) => params.groupOf(id))])
+  const picks: string[] = []
+  const options = params.verdicts
+    .filter((verdict) => verdict.slidePosition === params.position && verdict.pass && verdict.candidateId !== params.placedId)
+    .filter((verdict) => !params.taken.has(verdict.candidateId) && !params.excluded(verdict.candidateId))
+    .filter((verdict) => !SWAP_PERSON_DOUBT.has(String(verdict.checks.right_person)))
+    .flatMap((verdict) => {
+      const score = params.scoreOf(verdict.candidateId)
+      return score && !score.codes.some((code) => SWAP_PERSON_DOUBT.has(code)) ? [{ id: verdict.candidateId, total: score.total }] : []
+    })
+    .sort((a, b) => b.total - a.total)
+  for (const option of options) {
+    if (picks.length >= (params.max ?? MAX_RUNNER_UPS)) break
+    const group = params.groupOf(option.id)
+    if (groups.has(group)) continue
+    groups.add(group)
+    picks.push(option.id)
+  }
+  return picks
+}
 
 /**
  * ENG-2444 — what the matcher read off a photo of people refused on a named-person slide, kept on the slide's photo desk
@@ -835,6 +904,7 @@ export function checkPhotoForSlide(params: {
       && params.score.reasonCodes?.includes(QUOTED_SPEAKER_AT_THIS_MOMENT) === true,
     namedPersonPortrait: params.score.reasonCodes?.includes(NAMED_PERSON_PORTRAIT) === true,
     namedPersonPagePortrait: params.score.reasonCodes?.includes(NAMED_PERSON_PAGE_PORTRAIT) === true,
+    pagePortraitInPart: params.score.reasonCodes?.includes(PAGE_NAMES_PERSON_IN_PART) === true,
   })
   checks.right_person = person.code
   if (!person.pass) failed.push('right_person')
@@ -1178,6 +1248,7 @@ export function assignWithPhotoDesk(params: {
           candidate_id: verdict.candidateId,
           source_url: candidateById.get(verdict.candidateId)?.sourceUrl,
           failed: verdict.failed,
+          ...(verdict.failed.includes('right_person') && typeof verdict.checks.right_person === 'string' ? { person_check: verdict.checks.right_person } : {}),
           ...(refusedOn ? { person_refused_on: refusedOn } : {}),
         }, slide.position, verdict.candidateId)
       })

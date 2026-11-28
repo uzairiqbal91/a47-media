@@ -16,6 +16,7 @@ import {
   PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL,
   photoDHash,
   photoFitsWindow,
+  pickRunnerUps,
   photoUrlKey,
   rightPersonCheck,
   separateRepeatedScenes,
@@ -39,7 +40,7 @@ import {
   type PhotoDeskRecord,
 } from '@/lib/content/carousel-photo-desk'
 import { assignCarouselImages, type CarouselImageAnalysis, type CarouselImageAssignment, type CarouselImageCandidate, type CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
-import { carouselEntityKey, PERSON_NAMED_BY_SHORT_NAME, readableAddress, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
+import { carouselEntityKey, pagePortraitPersonInPart, PERSON_NAMED_BY_SHORT_NAME, readableAddress, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 
 /** A deterministic photo-like frame: fine texture over broad shapes, so it has real detail. */
 async function texturedPhoto(width: number, height: number, seed = 3): Promise<Buffer> {
@@ -1663,5 +1664,168 @@ describe('ENG-2444 phase 2c — violence is refused unless the brand allows game
       operatorPhoto: () => false,
     })
     expect(still).toEqual([])
+  })
+})
+
+describe('ENG-2447 — the photos a slide offers as one-tap swaps', () => {
+  const verdict = (candidateId: string, pass = true, rightPerson = 'no_person_named') => ({ slidePosition: 2, candidateId, pass, checks: { right_person: rightPerson } })
+  const scores: Record<string, { total: number; codes: string[] }> = {
+    placed: { total: 0.9, codes: [] }, a: { total: 0.6, codes: [] }, b: { total: 0.8, codes: [] }, copyOfB: { total: 0.79, codes: [] },
+    c: { total: 0.7, codes: [] }, d: { total: 0.65, codes: [] }, portrait: { total: 0.95, codes: ['named_person_portrait'] },
+    shortName: { total: 0.95, codes: [] }, elsewhere: { total: 0.99, codes: [] }, operator: { total: 0.99, codes: [] }, refused: { total: 0.99, codes: [] },
+  }
+  it('the passed photos best first, at most three: never the placed photo or a copy, one on a slide, the operator\'s, a refused one or a person to check', () => {
+    const picks = pickRunnerUps({
+      position: 2,
+      placedId: 'placed',
+      verdicts: [
+        verdict('placed'), verdict('a'), verdict('b'), verdict('copyOfB'), verdict('c'), verdict('d'), verdict('portrait'),
+        verdict('shortName', true, 'person_named_by_short_name'), verdict('elsewhere'), verdict('operator'), verdict('refused', false),
+        { ...verdict('b'), slidePosition: 3 },
+      ],
+      scoreOf: (id) => scores[id],
+      groupOf: (id) => (id === 'copyOfB' ? 'b' : id),
+      taken: new Set(['elsewhere']),
+      excluded: (id) => id === 'operator',
+    })
+    expect(picks).toEqual(['b', 'c', 'd'])
+    // Review of #2887 — a copy of a photo another slide shows is never offered either.
+    const second = pickRunnerUps({
+      position: 2, placedId: 'placed', verdicts: [verdict('placed'), verdict('copyOfB'), verdict('c')],
+      scoreOf: (id) => scores[id], groupOf: (id) => (id === 'copyOfB' ? 'b' : id), taken: new Set(['b']), excluded: () => false,
+    })
+    expect(second).toEqual(['c'])
+  })
+})
+
+describe('ENG-2456 — real photos of a less-famous person (staging 067b6c43, Rupa Biswas Sen)', () => {
+  const rupa = 'Rupa Biswas Sen'
+  const slide1: CarouselSubjectRequirement = {
+    position: 1, kind: 'named_person', reasonCodes: [], requiresExactEvent: false,
+    identityEntities: [rupa], protectedEntities: [rupa, 'Aaj Shanibar', 'Worldwide FM', 'Disco Jazz'], storyEntities: [rupa, 'Aaj Shanibar', 'Worldwide FM', 'Disco Jazz', 'Mita Sen'],
+    entityKinds: { [carouselEntityKey(rupa)]: 'person', [carouselEntityKey('Aaj Shanibar')]: 'other', [carouselEntityKey('Worldwide FM')]: 'organization', [carouselEntityKey('Disco Jazz')]: 'other', [carouselEntityKey('Mita Sen')]: 'person' },
+  }
+  const analysis = (candidateId: string, over: Partial<CarouselImageAnalysis> = {}): CarouselImageAnalysis => ({
+    candidateId, visualSummary: '', subjects: ['woman'], entities: [], depictsIdentifiablePeople: true,
+    textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false, ...over,
+  })
+  const candidate = (id: string): CarouselImageCandidate => ({ id, imageUrl: `https://cdn.example/${id}.jpg`, sourceUrl: `https://news.example/${id}` })
+  const guardianTitle = 'From Bengal to boogie: Rupa Biswas, India\'s rediscovered disco diva | Disco | The Guardian'
+  const guardianPage = 'https://www.theguardian.com/music/2019/jun/21/from-bengal-to-boogie-rupa-biswas-indias-rediscovered-disco-diva'
+  const check = (pageText: string, sourceUrl: string, over: Partial<Parameters<typeof rightPersonCheck>[0]> = {}) => rightPersonCheck({
+    requirement: slide1, analysis: { entities: [rupa], depictsIdentifiablePeople: true }, entityMatch: 1, pageText, addresses: readableAddress(sourceUrl), ...over,
+  })
+
+  it('a page whose own words end the name ("Rupa Biswas, India\'s") is not refused by its address slugging the title on', () => {
+    expect(check(guardianTitle, guardianPage)).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    expect(check(guardianTitle, 'https://example.com/rupa-biswas-india-s-rediscovered-disco-diva')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+  })
+
+  it.each([
+    ['the address runs on into a word the page never shows after the name', 'Rupa Biswas, singer', 'https://example.com/people/rupa-biswas-roy'],
+    ['the page itself runs the name on', 'Rupa Biswas Roy, India\'s singer', 'https://example.com/rupa-biswas-roy-indias-singer'],
+    ['the page gives the rest of a name in brackets', 'Rupa Biswas (Roy) performs in Kolkata', 'https://example.com/rupa-biswas-roy-performs'],
+  ])('still refuses a short form when %s', (_, page, url) => {
+    expect(check(page, url).pass).toBe(false)
+  })
+
+  it('a name run on into a story thing\'s bracketed name is no more of the name (staging df982db7, The Week\'s file name)', () => {
+    const slide3: CarouselSubjectRequirement = {
+      ...slide1, position: 3, protectedEntities: ['Disco Jazz', rupa],
+      storyEntities: [rupa, 'Aaj Shanibar', 'Disco Jazz', 'Grand Theft Auto VI (GTA)'],
+      entityKinds: { ...slide1.entityKinds, [carouselEntityKey('Grand Theft Auto VI (GTA)')]: 'other' },
+    }
+    const theWeek = (image: string) => rightPersonCheck({
+      requirement: slide3, analysis: { entities: [rupa, 'Disco Jazz'], depictsIdentifiablePeople: true }, entityMatch: 1,
+      pageText: 'A song\'s 44-year wait: How Rupa Biswas went from a Salt Lake loft to GTA 6',
+      addresses: [readableAddress('https://www.theweek.in/leisure/society/2026/11/23/a-songs-44-year-wait-how-rupa-biswas-went-from-a-salt-lake-loft-to-gta-6.html'), readableAddress(image)].join(' . '),
+    })
+    expect(theWeek('https://img.theweek.in/content/dam/week/images/2026/11/23/Rupa-Biswas-gta-6-salil.jpg')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    expect(theWeek('https://img.theweek.in/content/dam/week/images/2026/11/23/Rupa-Biswas-grand-theft-auto-vi.jpg')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    // One word of the thing is not the thing: "Grand" alone may be a family name.
+    expect(theWeek('https://img.theweek.in/content/dam/week/images/2026/11/23/Rupa-Biswas-grand.jpg').pass).toBe(false)
+    expect(theWeek('https://img.theweek.in/content/dam/week/images/2026/11/23/Rupa-Biswas-roy.jpg').pass).toBe(false)
+  })
+
+  it('review — a bracketed name counts only as an abbreviation or a longer name, never a label or a family name', () => {
+    const withThing = (thing: string): CarouselSubjectRequirement => ({
+      ...slide1, storyEntities: [rupa, thing], entityKinds: { ...slide1.entityKinds, [carouselEntityKey(thing)]: 'organization' },
+    })
+    const at = (requirement: CarouselSubjectRequirement, image: string) => rightPersonCheck({
+      requirement, analysis: { entities: [rupa], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Rupa Biswas speaks', addresses: readableAddress(image),
+    }).pass
+    expect(at(withThing('Roy Records (Roy)'), 'https://cdn.example/rupa-biswas-roy.jpg')).toBe(false)
+    expect(at(withThing('Disco Records (album)'), 'https://cdn.example/rupa-biswas-album.jpg')).toBe(false)
+    expect(at(withThing('Saregama India (SIL)'), 'https://cdn.example/rupa-biswas-sil.jpg')).toBe(true)
+    expect(at(withThing('Saregama (Gramophone Company)'), 'https://cdn.example/rupa-biswas-gramophone-company.jpg')).toBe(true)
+  })
+
+  it('review — in a page\'s own words a one-word thing ends a name only written as an abbreviation', () => {
+    const mansour: CarouselSubjectRequirement = {
+      ...slide1, identityEntities: ['Ahmed Khalid Mansour'], protectedEntities: ['Ahmed Khalid Mansour'], storyEntities: ['Ahmed Khalid Mansour', 'Dubai', 'Grand Theft Auto VI (GTA)'],
+      entityKinds: { [carouselEntityKey('Ahmed Khalid Mansour')]: 'person', [carouselEntityKey('Dubai')]: 'place', [carouselEntityKey('Grand Theft Auto VI (GTA)')]: 'other' },
+    }
+    const page = (pageText: string) => rightPersonCheck({ requirement: mansour, analysis: { entities: ['Ahmed Khalid'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText }).pass
+    // "Ahmed Khalid Dubai" may be another man's whole name, the city a story names or not.
+    expect(page('Ahmed Khalid Dubai speaks')).toBe(false)
+    expect(pagePortraitPersonInPart(mansour, 'Khalid Dubai speaks')).toBeUndefined()
+    expect(page('Ahmed Khalid GTA fan night')).toBe(true)
+    expect(page('Ahmed Khalid Grand Theft Auto VI fan night')).toBe(true)
+  })
+
+  it('a page portrait its page names only in part passes the desk, as a page portrait (held), only with that note', () => {
+    const vogue = 'Rupa\'s \'Aaj Shanibar\' bombed 44 years ago. Now, it\'s playing on GTA 6\'s radio stations | Vogue India'
+    const url = 'https://www.vogue.in/content/her-debut-album-bombed-42-years-ago-now-at-69-rupa-is-finally-getting-the-praise-she-deserves'
+    expect(check(vogue, url)).toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    expect(check(vogue, url, { namedPersonPagePortrait: true })).toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    expect(check(vogue, url, { namedPersonPagePortrait: true, pagePortraitInPart: true })).toEqual({ pass: true, code: 'named_person_page_portrait' })
+  })
+
+  it('names her in part: a word of her name in the page\'s own words, and no other of the story\'s people', () => {
+    expect(pagePortraitPersonInPart(slide1, 'Rupa - Jazzapedia', '/artists/rupa')).toBe(rupa)
+    expect(pagePortraitPersonInPart(slide1, 'Rupa\'s \'Aaj Shanibar\' bombed 44 years ago | Vogue India', '/content/now-at-69-rupa-is-finally-getting-the-praise')).toBe(rupa)
+    // Its address alone, or the word written without a capital, names no one.
+    expect(pagePortraitPersonInPart(slide1, 'Artists | Jazzapedia', '/artists/biswas')).toBeUndefined()
+    expect(pagePortraitPersonInPart(slide1, 'rupa jazz', '')).toBeUndefined()
+    // "Sen" is Mita Sen's too: it names neither.
+    expect(pagePortraitPersonInPart(slide1, 'The Sen family archive')).toBeUndefined()
+    expect(pagePortraitPersonInPart(slide1, 'Rupa and Mita Sen on stage')).toBeUndefined()
+    expect(pagePortraitPersonInPart(slide1, 'Disco Jazz, the 1982 album')).toBeUndefined()
+    expect(pagePortraitPersonInPart({ ...slide1, identityEntities: [rupa, 'Mita Sen'] }, 'Rupa - Jazzapedia')).toBeUndefined()
+  })
+
+  it.each([
+    ['another family name after hers', 'Rupa Biswas Roy, singer', ''],
+    ['another family name after a given name', 'Rupa Ganguly portrait', ''],
+    ['a joining word', 'Rupa de Souza poses', ''],
+    ['a "Jr"', 'Rupa Jr. on stage', ''],
+    ['an address running it on', 'Rupa - photos', '/people/rupa-ganguly'],
+    ['an address running her short name on', 'Rupa | photos', '/people/rupa-biswas-roy.jpg'],
+  ])('never counts a namesake\'s page: %s', (_, page, address) => {
+    expect(pagePortraitPersonInPart(slide1, page, address)).toBeUndefined()
+  })
+
+  it('never by an everyday word of a name ("May", "Will")', () => {
+    const may: CarouselSubjectRequirement = { ...slide1, identityEntities: ['Theresa May'], protectedEntities: ['Theresa May'], storyEntities: ['Theresa May'], entityKinds: { [carouselEntityKey('Theresa May')]: 'person' } }
+    expect(pagePortraitPersonInPart(may, 'May 2024: the archive')).toBeUndefined()
+    expect(pagePortraitPersonInPart(may, 'Theresa, then prime minister')).toBe('Theresa May')
+  })
+
+  it('records why the right-person check refused a photo, for the review', () => {
+    const score: CarouselSlideImageScore = { slidePosition: 1, candidateId: 'vogue', semanticRelevance: 0.8, entityMatch: 1, sameEvent: false, totalScore: 0.7, rationale: '', reasonCodes: [] }
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 1, headline: 'Rupa Biswas Sen recorded Disco Jazz in 1982' }],
+      candidates: [{ ...candidate('vogue'), pageText: 'Rupa\'s \'Aaj Shanibar\' bombed 44 years ago | Vogue India' }],
+      eligible: [score],
+      analyses: [analysis('vogue', { entities: [rupa], depictsIdentifiablePeople: true, prominentPeople: 1 })],
+      measurements: new Map(),
+      windowFor: () => WINDOW,
+      requirements: [slide1],
+      minScore: 0.5,
+      scores: [score],
+    })
+    const record = result.records.get(1) as Extract<PhotoDeskRecord, { outcome: 'no_photo_passed' }>
+    expect(record.rejected[0]).toMatchObject({ candidate_id: 'vogue', person_check: 'page_text_does_not_name_person' })
+    expect(record.rejected[0].failed).toContain('right_person')
   })
 })
