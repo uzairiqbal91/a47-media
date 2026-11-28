@@ -599,6 +599,8 @@ describe('every gate refuses with its own code', () => {
     ['slide_words_hard_to_read', 'slide_words_hard_to_read', 'Some words on one slide are hard to read'],
     // ENG-2376 — the stamped logo on words of the copy, no corner free.
     ['logo_over_words', 'logo_over_words', 'The logo covers some words on one slide'],
+    // ENG-2440 — the stamped logo on the brand's product, no place free.
+    ['logo_over_product', 'logo_over_product', 'The logo sits on your product on one slide'],
     // ENG-2337 — its own reason and words, never "hard to read against the picture".
     ['undrawable_script', 'slide_script_not_drawn', 'in a script we can\'t draw properly'],
     // ENG-2413 (Andre, 26 Nov) — a template slide's second line ends on "…": a person shortens it first.

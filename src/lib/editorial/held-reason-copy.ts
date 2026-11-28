@@ -141,6 +141,11 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'the logo covers some words on one slide, and we did not find a clear place to move it to — have a look before it goes out',
     phrase: 'the logo covered words on one slide and no clear place was found for it',
   },
+  [HELD_REASONS.logoOverProduct]: {
+    card: 'Made, but held for you: the logo sits on your product on one slide, and we did not find a clear place to move it to. Have a look before it goes out.',
+    note: 'the logo sits on your product on one slide, and we did not find a clear place to move it to — have a look before it goes out',
+    phrase: 'the logo sat on the product on one slide and no clear place was found for it',
+  },
   [HELD_REASONS.brandProductNotShown]: {
     card: 'Made, but held for you: one slide is about a product of yours that none of your saved product photos shows, so it shows no product. Add a photo of it in Brand Setup, or change the slide, before it goes out.',
     note: 'one slide is about a product none of your saved product photos shows, so it shows no product — add a photo of it in Brand Setup or change the slide before it goes out',
