@@ -49,7 +49,8 @@ export const GEMINI_VIDEO_MODEL = 'google/gemini-4-argon'
 // edges, the same speed, ~45% cheaper once Argon's price doubles on 1 Dec. It wrote English headlines
 // on a Malay video, so the storyboard now names the video's language (`videoLanguageRule`).
 // Watching (`watch_video`), ad checks, style learning and long YouTube cuts stay on Argon above.
-// Gemini 4 Neon is banned on our OpenRouter organisation (403), so it is not an option.
+// Gemini 4 Neon is banned on our OpenRouter organisation (403), so it is not an option. Should
+// Hydrogen lose its provider the same way, both cuts ask Argon instead (`isDeadModelPinError`).
 export const GEMINI_VIDEO_CUT_MODEL = 'google/gemini-4-hydrogen'
 // Used ONLY when OpenRouter reports the pinned model has no provider ("No allowed providers" /
 // "No endpoints found") — the dead-pin failure class that took `gemini-2.0-flash-001` down

@@ -14,12 +14,13 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
   GEMINI_VIDEO_CUT_MODEL,
+  GEMINI_VIDEO_MODEL,
   OPENROUTER_PROVIDER_GOOGLE_VERTEX,
   callOpenRouterVideoDetailed,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { decideVideoTransport } from '@/lib/agent/watch-video'
+import { decideVideoTransport, isDeadModelPinError } from '@/lib/agent/watch-video'
 import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
 import { clipBreaks, cleanWindow, type ClipBreaks } from './clip-edges'
@@ -154,20 +155,25 @@ export function clampWords(text: string, max: number, opts: { sentences?: boolea
  */
 export const VIDEO_LANGUAGE_RULE = 'Write every headline, body and "shows" line in the video\'s own language: the language spoken in it (no speech: the language of its on-screen words). Never translate into English or any other language: a Malay video gets Malay words, an Arabic video Arabic, an English video English.'
 
+/** Words the watch uses for "no language": never a language to write in. */
+const NOT_A_LANGUAGE = /\b(none|no|not|unknown|music|musical|silent|silence|instrumental|speech|spoken|words?|detected|applicable|only|write|ignore|rules?)\b/i
+
 /**
- * The language the watch heard (`ReelWatchReply.language`), when it names one: never "none" or
- * "unknown". It is the model's own words, so only a short name passes ("Malay", "Arabic (Gulf)"). PURE.
+ * The MAIN language the watch heard (`ReelWatchReply.language`): "Malay and English" is Malay. It is
+ * the model's own words, so only a short name passes ("Malay", "Brazilian Portuguese"), never "none",
+ * "None (music only)" or a sentence. PURE.
  */
 export function namedLanguage(language: string | null | undefined): string | null {
-  const name = (language ?? '').replace(/[^\p{L}\p{M} ()-]/gu, ' ').replace(/\s+/g, ' ').trim()
-  if (!name || name.length > 40 || name.split(' ').length > 4) return null
-  return /^(none|unknown|n a|na|no speech|music|instrumental)$/i.test(name) ? null : name
+  const main = (language ?? '').split(/\s+and\s+|[/,&+;(-]|\bwith\b|\bmixed\b/i)[0] ?? ''
+  const name = main.replace(/[^\p{L}\p{M} ]/gu, ' ').replace(/\s+/g, ' ').trim()
+  if (name.length < 3 || name.length > 30 || name.split(' ').length > 2 || NOT_A_LANGUAGE.test(name)) return null
+  return name
 }
 
 /** The storyboard's line naming the video's language, when the watch heard one. PURE. */
 export function videoLanguageRule(language: string | null | undefined): string {
   const name = namedLanguage(language)
-  return name ? `The video is in ${name}: write every headline and body in ${name}, as it is spoken (never translated).` : ''
+  return name ? `The video is in ${name}: write every headline, body and "shows" line in ${name}, as it is spoken (never translated).` : ''
 }
 
 export function storyboardSystem(slides: number, limits: MomentWordLimits = momentWordLimits()): string {
@@ -423,11 +429,14 @@ export async function pickStoryMoments(params: {
   let best: StoryMoment[] = []
   let bestWords: { headline: string; body: string } | undefined
   let lastError = 'no answer'
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  // ENG-2464 — Hydrogen with no provider: the storyboard is asked of Argon once, on top of the re-ask.
+  let model = GEMINI_VIDEO_CUT_MODEL
+  let attempts = 2
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (attempt > 0 && params.timeLeft() < 70_000) break
     try {
       const completion = await call(highlight ? highlightStoryboardSystem(highlight.maxSeconds, said) : storyboardSystem(params.slides, said), { base64: video.toString('base64'), mimeType: 'video/mp4' }, correction ? `${userText}\n${correction}` : userText, {
-        model: GEMINI_VIDEO_CUT_MODEL,
+        model,
         provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
         maxTokens: 6_000,
         reasoning: { effort: 'low' },
@@ -477,6 +486,11 @@ export async function pickStoryMoments(params: {
       // A call that failed may still have been billed: its cost is unknown, never zero.
       params.costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })
       lastError = (error as Error).message
+      if (model !== GEMINI_VIDEO_MODEL && isDeadModelPinError(lastError)) {
+        console.warn(`[styled-moments] ${model} has no provider; asking ${GEMINI_VIDEO_MODEL} instead`)
+        model = GEMINI_VIDEO_MODEL
+        attempts += 1
+      }
     }
   }
   // No time to ask again: one short is still a carousel of the story, never a refund over one slide.

@@ -234,6 +234,17 @@ describe('watchReel — one call, charged to the client, retried once', () => {
     expect(out.window.trimChecked).toBe(true)
   })
 
+  it('ENG-2464 — Hydrogen with no provider: asked once of Argon, and the one retry is still there', async () => {
+    const dead = new Error('OpenRouter Video API error (404): No allowed providers are available for the selected model.')
+    const call = vi.fn()
+      .mockRejectedValueOnce(dead)
+      .mockRejectedValueOnce(new Error('OpenRouter Video API transport failure'))
+      .mockResolvedValueOnce(reply(WATCHED))
+    const out = await watchReel(params(call))
+    expect(call.mock.calls.map((c) => ((c as unknown[])[3] as { model: string }).model)).toEqual(['google/gemini-4-hydrogen', 'google/gemini-4-argon', 'google/gemini-4-argon'])
+    expect(out.window.trimChecked).toBe(true)
+  })
+
   it('two failures fall back to the first 60 s, flagged, with the error kept', async () => {
     const call = vi.fn().mockRejectedValue(new Error('transport failure'))
     const out = await watchReel(params(call))
