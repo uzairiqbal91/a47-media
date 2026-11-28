@@ -57,6 +57,7 @@ const HOUSEKEEPING: Record<string, string> = {
   'api/power-studio/resign-previews/route.ts': 'read-only: re-signs URLs of objects the caller owns',
   'api/connected-apps/[clientId]/route.ts': 'ENG-1986 — disconnect an MCP app from the caller\'s own account; only removes access, so everyone may (Andre, 14 Nov)',
   'api/attribution/claim/route.ts': 'ENG-2212 — records the caller\'s own ad-click sign-up once and clears the click cookie; touches no workspace',
+  'api/share-links/[id]/route.ts': 'ENG-2465 — turn the caller\'s own share link off; only takes access away, so everyone may',
   'api/[[...path]]/route.ts': 'ENG-2304 — the JSON 404 for an /api path no route answers; reads nothing and changes nothing',
 }
 

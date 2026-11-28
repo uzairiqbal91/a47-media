@@ -182,6 +182,8 @@ const STAYS_BLOCKED: Record<string, Blocked> = {
   'app/api/social/post/route.ts': 'PUBLISHING',
   'app/api/social/postiz/complete/route.ts': 'PUBLISHING',
   'app/api/social/wordpress/publish/route.ts': 'PUBLISHING',
+  // ENG-2465: a public share link makes a creation visible to anyone, so it is publishing
+  'app/api/share-links/route.ts': 'PUBLISHING',
   // Bearer v1: the person is named in the request, not signed in
   'lib/api/v1/compliance-decision.ts': 'MACHINE',
   'lib/api/v1/publish-social.ts': 'MACHINE',
