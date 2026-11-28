@@ -251,10 +251,17 @@ describe('ENG-2440 — the logo keeps off the brand\'s product the slide shows',
 
   it('left on the product because nowhere else could be read: still held for the product', async () => {
     const failed = await place({ read: () => 'fails', product: CAN })
-    expect(failed).toMatchObject({ at: 'top-left', overWords: false, overProduct: true, record: { status: 'not_checked' } })
+    expect(failed).toMatchObject({ at: 'top-left', overWords: false, overProduct: true, record: { status: 'held' } })
     const late = await place({ read: () => 'nothing', product: CAN, budgetMs: 0 })
     expect(late).toMatchObject({ at: 'top-left', overProduct: true })
     expect(places(late)).toEqual(['top-left on_product', 'top-center no_time'])
+  })
+
+  it('on the product and on words the first read had, nowhere clear: held for both', async () => {
+    const under = word('Laces', 40, 60, 160, 120)
+    const result = await place({ read: () => 'made', product: CAN, words: [...READ, under] })
+    expect(result).toMatchObject({ at: 'top-left', overWords: true, overProduct: true, record: { status: 'held' } })
+    expect(result.record.places[0]).toMatchObject({ result: 'on_product', words: ['Laces'] })
   })
 
   it('with no copy to read, it still moves off the product, reading nothing', async () => {

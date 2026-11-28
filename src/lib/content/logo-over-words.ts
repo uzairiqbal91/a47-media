@@ -59,7 +59,8 @@ interface LogoPlaceRead {
 /** The record kept on the slide (`logo_stamp.words_check`). */
 export interface LogoWordsCheck {
   /**
-   * `no_words_read`: the logo stays where it was. `held`: words under it, and every other place read without finding a clear one.
+   * `no_words_read`: the logo stays where it was. `held`: words under it, and every other place read without finding a clear one;
+   * or (ENG-2440) it stays on the product, for whatever reason.
    * `not_checked`: its own place, or one it might have moved to, could not be read; it stays where it was too.
    */
   status: 'no_words_read' | 'moved' | 'held' | 'not_checked'
@@ -164,13 +165,19 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     : null
   const onProduct = (mark: PxRect) => product !== null && sharedWith(product, mark) >= PRODUCT_MIN_SHARED
   const firstOnProduct = onProduct(chosen.mark)
-  const settled = (status: LogoWordsCheck['status'], overlay: T = chosen) => ({
-    overlay,
-    // Its own place not read for words (it was on the product): words there are not known, the product is.
-    overWords: status === 'held' && !firstOnProduct,
-    overProduct: overlay === chosen && firstOnProduct,
-    record: { status, unread: unread.size, places: tried, ...(params.product ? { product: { ...params.product, ...(fillsSlide ? { fills_slide: true as const } : {}) } } : {}), ms: Date.now() - startedAt },
-  })
+  // Words of the copy the whole-slide read had under its own place: on the product too, they are not read again.
+  const known = words.filter((word) => copyTokensOf(word.text).some((token) => copyTokens.has(token)) && sharedWith(word, chosen.mark) >= MIN_SHARED)
+  const settled = (status: LogoWordsCheck['status'], overlay: T = chosen) => {
+    // Left on the product, for whatever reason, it is held (review: a record saying `not_checked` of a held slide misleads).
+    const overProduct = overlay === chosen && firstOnProduct
+    return {
+      overlay,
+      // On the product its own place is not read: words there are the ones already read, or not known.
+      overWords: status === 'held' && (!firstOnProduct || known.length > 0),
+      overProduct,
+      record: { status: overProduct ? 'held' as const : status, unread: unread.size, places: tried, ...(params.product ? { product: { ...params.product, ...(fillsSlide ? { fills_slide: true as const } : {}) } } : {}), ms: Date.now() - startedAt },
+    }
+  }
   const readAt = (mark: PxRect, minShared: number) => readUnderLogo({ png, canvas, mark, minShared, unread, ocr, stopAt })
 
   // The copy's words found so far, and those not: a piece or a misread of one ("RECA" of "recap") is that one.
@@ -187,9 +194,8 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     && mark.top < Math.max(...located.map((word) => word.y1)) + BLOCK_MARGIN_PX
     && mark.top + mark.height > Math.min(...located.map((word) => word.y0)) - BLOCK_MARGIN_PX
 
-  const known = words.filter((word) => copyTokensOf(word.text).some((token) => copyTokens.has(token)) && sharedWith(word, chosen.mark) >= MIN_SHARED)
   // ENG-2440 — on the product it moves whatever words are there: its own place is not read.
-  const firstRead = firstOnProduct ? { result: 'on_product' as const, words: [] }
+  const firstRead = firstOnProduct ? { result: 'on_product' as const, words: known }
     : known.length > 0 ? { result: 'words' as const, words: known } : await readAt(chosen.mark, MIN_SHARED)
   // ENG-2376 (prod 1a264bde, Vale & Loom slide 3) — a place the stamp was already moved to (ENG-847) was picked by the same
   // whole-slide read that missed words, so it is held to what a moved-to place is: in the copy's own block while some of the

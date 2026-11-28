@@ -388,8 +388,10 @@ describe('ENG-2440 — the stamped logo keeps off the product painted on the sli
 
   it('the probe reads the can under the logo\'s place: the logo moves to a place clear of it, and nothing is held', async () => {
     // The can stands in the bottom-left of every painted slide (production Kettle & Co: the foot of the can under the badge).
-    mocks.probe.mockResolvedValue({ ...CLEAR, subjectBox: { x: 0.02, y: 0.55, width: 0.3, height: 0.43 } })
+    mocks.probe.mockResolvedValue({ ...CLEAR, productBox: { x: 0.02, y: 0.55, width: 0.3, height: 0.43 } })
     const { metadata } = await render(true)
+    // Asked about the product by name, in the picture check's own call.
+    expect(mocks.probe.mock.calls.some((call) => call[1]?.product === PRODUCT.product)).toBe(true)
     const cover = metadata.slides[0]
     const stamp = logo(cover.logo_stamp)
     expect(stamp.words_check).toMatchObject({ status: 'moved', places: [{ left: 43, top: 1188, result: 'on_product' }, { left: 486, top: 1188, result: 'no_words_read' }], product: { left: 22, top: 743, width: 324, height: 581 } })
@@ -403,7 +405,7 @@ describe('ENG-2440 — the stamped logo keeps off the product painted on the sli
     mocks.probe.mockResolvedValue(CLEAR)
     const { metadata } = await render(true)
     expect(logo(metadata.slides[0].logo_stamp).box.x).toBeLessThan(0.1)
-    mocks.probe.mockResolvedValue({ ...CLEAR, subjectBox: { x: 0, y: 0.05, width: 1, height: 0.9 } })
+    mocks.probe.mockResolvedValue({ ...CLEAR, productBox: { x: 0, y: 0.05, width: 1, height: 0.9 } })
     const closeUp = await render(true)
     expect(logo(closeUp.metadata.slides[0].logo_stamp)).toMatchObject({ words_check: { product: { fills_slide: true } } })
     expect(logo(closeUp.metadata.slides[0].logo_stamp).box.x).toBeLessThan(0.1)

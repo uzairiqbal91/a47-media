@@ -861,8 +861,8 @@ function probeReadNoPicture(record: Record<string, unknown> | null): boolean {
  */
 export function paintedProductRect(record: Record<string, unknown> | null | undefined, canvas: { width: number; height: number }): { left: number; top: number; width: number; height: number } | undefined {
   const output = record?.output as CarouselSlideMediaProbe | undefined
-  if (output?.status !== 'found' || !slideMediaIsPicture(output) || !output.subjectBox) return undefined
-  const { x, y, width, height } = output.subjectBox
+  if (output?.status !== 'found' || !slideMediaIsPicture(output) || !output.productBox) return undefined
+  const { x, y, width, height } = output.productBox
   return { left: Math.round(x * canvas.width), top: Math.round(y * canvas.height), width: Math.round(width * canvas.width), height: Math.round(height * canvas.height) }
 }
 
@@ -3770,7 +3770,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         if (probeMs < STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
           return { reasonCodes: [], record: { ...base, output: { status: 'unavailable', reason: 'no time left in the slide\'s budget' }, ...madeRecord(null, 'no_time_left') }, unread: true }
         }
-        let output = await probeCarouselSlideMedia(check.png, { timeoutMs: probeMs, attribution: paintAttribution })
+        let output = await probeCarouselSlideMedia(check.png, { timeoutMs: probeMs, attribution: paintAttribution, ...(product ? { product: product.product } : {}) })
         // ENG-2208 — unread, the slide buys a repaint or goes to the template: one more read first,
         // when the failure was transient.
         if (output.status === 'unavailable' && check.retryKeepMs !== undefined) {
@@ -3781,7 +3781,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           } else if (retryMs < STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
             base.probe_retry = { skipped: 'no_time_left', first: firstReason, left_ms: check.leftMs() }
           } else {
-            output = await probeCarouselSlideMedia(check.png, { timeoutMs: retryMs, attribution: paintAttribution })
+            output = await probeCarouselSlideMedia(check.png, { timeoutMs: retryMs, attribution: paintAttribution, ...(product ? { product: product.product } : {}) })
             base.probe_retry = { first: firstReason, read: output.status !== 'unavailable' }
           }
         }
@@ -5763,9 +5763,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
         // uploads into the legacy selected output. A comparison render must remain isolated.
         const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
-        // ENG-2440 — a painted product, where the picture check read it on the paint that ships (a window's photo is pasted, not painted).
-        const productBox = slideProduct && !windowFinish ? paintedProductRect(shippedPicture?.record, { width: WIDTH, height: HEIGHT }) : undefined
-        const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, logoCopy(normalized, expectedLines, slideLeftMs()), productBox ? { box: productBox, leftMs: slideLeftMs() } : undefined)
+        // ENG-2440 — a painted product, where the picture check read it on the paint that ships (a window's photo is pasted, not
+        // painted). Its read is the shipped one, already in hand; else the one just started, awaited a little sooner.
+        const productBox = slideProduct && !windowFinish ? paintedProductRect((await styleMediaCheck).record, { width: WIDTH, height: HEIGHT }) : undefined
+        // The copy the logo is checked against: with no whole-slide read, every place round it is read for the copy (review).
+        const stampCopy = logoCopy(normalized, expectedLines, slideLeftMs()) ?? (productBox && expectedLines.length > 0 ? { lines: expectedLines, words: [], leftMs: slideLeftMs() } : undefined)
+        const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, stampCopy, productBox ? { box: productBox, leftMs: slideLeftMs() } : undefined)
         // ENG-2431 review — the paint check is read first, so the label goes only on a slide that shows a picture.
         const pictureProbe = await styleMediaCheck
         // ENG-2231 — every likeness gets its "AI-generated image" label, last.
