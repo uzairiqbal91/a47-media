@@ -1389,7 +1389,8 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     native: reply ? nativeCheck(reply.native) : { pass: true, status: 'skipped', reason: unjudged.reason },
     // ENG-2379 — facts from the model, the verdict from code. No proof shot: skipped, as before.
     proof: reply || proofShots.length === 0 ? proofCheck(reply?.proof, proofShots) : unjudged,
-    // ENG-2226 — warn-only today, so with no answer it is left out, never failed.
+    // ENG-2226 — a conflict fails the ad (held for a person). With no answer it is not checked, like
+    // the other checks that fail; it is left out only if the check is switched back to warn.
     claims: reply ? claimsCheck(reply.claims, hasAudio) : CLAIMS_FAILS ? unjudged : { pass: true, status: 'skipped', reason: unjudged.reason },
   }
   for (const id of judgement.heardOnSilent) {
