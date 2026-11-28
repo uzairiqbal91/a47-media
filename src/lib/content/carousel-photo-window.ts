@@ -1327,7 +1327,10 @@ export type PhotoExtender = (params: {
   rect: { left: number; top: number; width: number; height: number }
 }) => Promise<Buffer | null>
 
-const photoExtenderScope = new AsyncLocalStorage<{ extend: PhotoExtender; allowed: Set<string> }>()
+/** ENG-2459 — one window's extension: the picture and where the photo lies in it (window px), or null (refused, failed). */
+type PlacedExtension = { picture: Buffer; left: number; top: number } | null
+
+const photoExtenderScope = new AsyncLocalStorage<{ extend: PhotoExtender; allowed: Set<string>; placed: Map<string, Promise<PlacedExtension>> }>()
 
 const photoKey = (photo: Buffer) => createHash('sha1').update(photo).digest('hex')
 
@@ -1336,7 +1339,7 @@ const photoKey = (photo: Buffer) => createHash('sha1').update(photo).digest('hex
  * the photos `allowPhotoExtension` names in it only.
  */
 export function withPhotoExtender<T>(extender: PhotoExtender, work: () => Promise<T>): Promise<T> {
-  return photoExtenderScope.run({ extend: extender, allowed: new Set() }, work)
+  return photoExtenderScope.run({ extend: extender, allowed: new Set(), placed: new Map() }, work)
 }
 
 /**
@@ -1388,14 +1391,29 @@ async function textSafeFit(
   // ENG-2445 — with an extender set for this render, the photo's surroundings are painted on past its edges; the
   // photo's own pixels are laid back on top. Any failure keeps the blurred backdrop.
   const scope = photoExtenderScope.getStore()
-  if (scope && p.extend !== false && scope.allowed.has(photoKey(photo))) {
-    const canvas = await sharp({ create: { width: p.width, height: p.height, channels: 3, background: { r: 128, g: 128, b: 128 } } })
-      .composite([{ input: front, left, top }]).jpeg({ quality: 95 }).toBuffer()
-    const extended = await scope.extend({ canvas, photo: front, width: p.width, height: p.height, rect: { left, top, ...inner } }).catch(() => null)
-    if (extended) {
+  const key = photoKey(photo)
+  if (scope && p.extend !== false && scope.allowed.has(key)) {
+    // ENG-2459 (production 98f1c8c1: a template slide's photo was extended for its first layout, then asked again for
+    // the next layout's words at another height, refused, and shipped on the blur) — one photo in one window size is
+    // extended once a render. A later fit there (another layout of the same slide) takes that same picture, the photo
+    // where the extension put it; a refusal keeps the blur, never a second paid try.
+    const slot = `${key}:${p.width}x${p.height}:${inner.width}x${inner.height}`
+    let pending = scope.placed.get(slot)
+    if (!pending) {
+      pending = (async (): Promise<PlacedExtension> => {
+        const canvas = await sharp({ create: { width: p.width, height: p.height, channels: 3, background: { r: 128, g: 128, b: 128 } } })
+          .composite([{ input: front, left, top }]).jpeg({ quality: 95 }).toBuffer()
+        const extended = await scope.extend({ canvas, photo: front, width: p.width, height: p.height, rect: { left, top, ...inner } }).catch(() => null)
+        return extended ? { picture: extended, left, top } : null
+      })().catch(() => null)
+      scope.placed.set(slot, pending)
+    }
+    const extension = await pending
+    if (extension) {
       // The extender lays the photo back itself (its edge blended into the extension, never a hard line).
-      const raw = await sharp(extended).resize(p.width, p.height, { fit: 'fill' }).removeAlpha().raw().toBuffer()
-      return { ...placed, raw, edits: ['text_safe_contain_extended'] }
+      const raw = await sharp(extension.picture).resize(p.width, p.height, { fit: 'fill' }).removeAlpha().raw().toBuffer()
+      const at = { left: extension.left, top: extension.top, ...inner }
+      return { ...placed, letterbox: at, photoRect: at, raw, edits: ['text_safe_contain_extended'] }
     }
   }
   const backdrop = await sharp(photo).rotate().resize(p.width, p.height, { fit: 'cover' }).blur(28).modulate({ brightness: 0.7 }).removeAlpha().png().toBuffer()

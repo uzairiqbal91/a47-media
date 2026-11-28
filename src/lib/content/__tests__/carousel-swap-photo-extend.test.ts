@@ -1,6 +1,6 @@
 import sharp from 'sharp'
 import { describe, expect, it, vi } from 'vitest'
-import { fitPhotoToWindow, withPhotoExtender, type PhotoExtender } from '@/lib/content/carousel-photo-window'
+import { allowPhotoExtension, fitPhotoToWindow, withPhotoExtender, type PhotoExtender } from '@/lib/content/carousel-photo-window'
 import { readSlidePhotoRequest, slideRunnerUp } from '@/lib/content/carousel-slide-photo-request'
 import type { CarouselImageAssignment } from '@/lib/content/carousel-image-matcher'
 import { resolveRealAsset } from '@/lib/content/render-html-carousel'
@@ -72,5 +72,50 @@ describe('ENG-2459 — a runner-up swapped in is extended like a first-choice ph
       expect(swap).toMatchObject({ kind: 'keep_photo' })
       expect(swap).not.toHaveProperty('swapped')
     }
+  })
+})
+
+describe('ENG-2459 — a template slide composed again for new words reuses the photo\'s one extension', () => {
+  // Words over the top of the window, then (another layout) over its foot: the photo would stand at two heights.
+  const layouts = [[{ y0: 0, y1: 220, title: true }], [{ y0: 280, y1: 500, title: true }]]
+
+  async function fitTwice(answer: 'extend' | 'refuse') {
+    const extender = vi.fn<PhotoExtender>(async ({ width, height, photo, rect }) => (answer === 'refuse' ? null
+      : sharp({ create: { width, height, channels: 3, background: { r: 0, g: 200, b: 0 } } }).composite([{ input: photo, left: rect.left, top: rect.top }]).png().toBuffer()))
+    const photo = await bannerPhoto()
+    const fits = await withPhotoExtender(extender, async () => {
+      allowPhotoExtension(photo)
+      const out = []
+      for (const wordRows of layouts) out.push(await fitPhotoToWindow(photo, 300, 500, { protect: wide, wordRows }))
+      return out
+    })
+    return { fits, extender }
+  }
+
+  it('the second layout takes the first extension (the photo where it was put), never a second paid try', async () => {
+    const { fits, extender } = await fitTwice('extend')
+    expect(extender).toHaveBeenCalledTimes(1)
+    expect(fits.map((fit) => fit.edits)).toEqual([['text_safe_contain_extended'], ['text_safe_contain_extended']])
+    expect(fits[1].letterbox).toEqual(fits[0].letterbox)
+    expect(fits[1].photoRect).toEqual(fits[0].letterbox)
+    expect(Buffer.compare(fits[0].raw, fits[1].raw)).toBe(0)
+  })
+
+  it('a refused extension is not asked again for the next layout: both keep the blur, each photo clear of its own words', async () => {
+    const { fits, extender } = await fitTwice('refuse')
+    expect(extender).toHaveBeenCalledTimes(1)
+    expect(fits.map((fit) => fit.edits)).toEqual([['text_safe_contain_on_blur'], ['text_safe_contain_on_blur']])
+    expect(fits[0].letterbox!.top).not.toBe(fits[1].letterbox!.top)
+  })
+
+  it('another window size is its own extension', async () => {
+    const extender = vi.fn<PhotoExtender>(async ({ width, height }) => sharp({ create: { width, height, channels: 3, background: { r: 0, g: 200, b: 0 } } }).png().toBuffer())
+    const photo = await bannerPhoto()
+    await withPhotoExtender(extender, async () => {
+      allowPhotoExtension(photo)
+      await fitPhotoToWindow(photo, 300, 500, { protect: wide })
+      await fitPhotoToWindow(photo, 320, 540, { protect: wide })
+    })
+    expect(extender).toHaveBeenCalledTimes(2)
   })
 })
