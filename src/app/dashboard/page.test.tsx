@@ -3,10 +3,13 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { getUser, maybeSingle } = vi.hoisted(() => ({ getUser: vi.fn(), maybeSingle: vi.fn() }))
-vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
-  auth: { getUser },
-  from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }) }),
-}) }))
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: async () => ({
+    auth: { getUser: vi.fn(async () => { throw new Error('Home must reuse the layout user, not call Auth again') }) },
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }) }),
+  }),
+  getRequestUser: () => getUser(),
+}))
 vi.mock('@/lib/ai/audio-scene-feature', () => ({ getAudioSceneFeature: () => ({ soundScene: false, timing: false }) }))
 vi.mock('@/lib/dashboard/showcase-intake-store', () => ({ loadPublishedShowcasePage: async () => ({ cards: [], hasMore: false }) }))
 vi.mock('@/components/dashboard/CreatorNewDirectionHome', () => ({ CreatorNewDirectionHome: () => <h1>Creator Home</h1> }))

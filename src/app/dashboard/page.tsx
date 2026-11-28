@@ -1,6 +1,6 @@
 import { CreatorNewDirectionHome } from '@/components/dashboard/CreatorNewDirectionHome'
 import { redirect } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, getRequestUser } from '@/lib/supabase/server'
 import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { loadPublishedShowcasePage, type PublishedShowcasePage } from '@/lib/dashboard/showcase-intake-store'
 import { HowItWorksDialog } from '@/components/dashboard/HowItWorksDialog'
@@ -8,9 +8,10 @@ import { HowItWorksDialog } from '@/components/dashboard/HowItWorksDialog'
 export const metadata = { title: 'Home | A47 Media Workbench' }
 
 export default async function DashboardPage() {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  // ENG-1316: the same per-request user the dashboard layout already read, not a second Auth call.
+  const { data: { user } } = await getRequestUser()
   if (!user) redirect('/auth/login')
+  const supabase = await createClient()
   const guide = await supabase
     .from('publishers')
     .select('dashboard_how_it_works_dismissed_at')
