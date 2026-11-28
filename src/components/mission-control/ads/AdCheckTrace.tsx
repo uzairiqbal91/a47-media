@@ -163,6 +163,8 @@ function Given({ input }: { input: unknown }) {
       </dd>
       <dt className="text-muted-foreground">Lessons in force</dt>
       <dd className="text-foreground break-words">{given.lessons.length ? given.lessons.join(' · ') : 'None given to the checker'}</dd>
+      <dt className="text-muted-foreground">Brand bans</dt>
+      <dd className="text-foreground break-words">{plan?.bans?.length ? plan.bans.join(' · ') : 'None given to the checker'}</dd>
       <dt className="text-muted-foreground">Never list</dt>
       <dd className="text-foreground break-words">
         {given.neverList?.length ? given.neverList.join(' · ') : 'None given to the checker'}
