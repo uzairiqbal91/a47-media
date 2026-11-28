@@ -886,6 +886,11 @@ export async function resolveSocialPostMedia(
   url: string,
   /** ENG-777 — the workspace cost ledger, as the clip fetch takes. Absent for the reference path. */
   sink?: CostSink,
+  /**
+   * ENG-2444 phase 2c — the carousel photo desk's time box: the Apify run fits inside `deadlineAt` (none is started
+   * with too little left), and `backup: false` skips the Monid backup reads. Absent: today's limits and backups.
+   */
+  options: StageDeadline & { backup?: false } = {},
 ): Promise<SocialPostMedia | null> {
   if (!isResolvableSocialPost(url)) return null
 
@@ -912,8 +917,8 @@ export async function resolveSocialPostMedia(
   if (isFacebookHost(url)) {
     // ENG-1118 — Apify first (posts scraper, including video `/posts/` rows). Monid only if Apify
     // returned nothing usable. Never fetch facebook.com itself as an image.
-    let post = await fetchFacebookPost(url, sink)
-    if (!post || (!post.text && post.images.length === 0)) {
+    let post = await fetchFacebookPost(url, sink, { deadlineAt: options.deadlineAt })
+    if (options.backup !== false && (!post || (!post.text && post.images.length === 0))) {
       const viaMonid = await fetchFacebookPostViaMonid(url)
       if (viaMonid) post = viaMonid
     }
@@ -945,7 +950,11 @@ export async function resolveSocialPostMedia(
   }
 
   let media: SocialPostMedia | null = null
-  if (isApifyConfigured()) {
+  // ENG-2444 phase 2c — under a deadline, the run's wait and timeout fit inside it (null: too little left to start).
+  const budget = options.deadlineAt === undefined
+    ? { timeoutSecs: RESOLVE_WAIT_SECS, waitMs: RESOLVE_WAIT_SECS * 1000 }
+    : paidRunBudget(RESOLVE_WAIT_SECS * 1000, RESOLVE_WAIT_SECS, options.deadlineAt, APIFY_SETTLE_RESERVE_MS)
+  if (isApifyConfigured() && budget) {
     try {
       // BOUNDED — see the module note. `runActorBounded` carries the actor's own timeout, OUR poll
       // deadline, the cost cap, AND an `abort()` when the deadline passes, which the `.call()` this
@@ -953,7 +962,7 @@ export async function resolveSocialPostMedia(
       const run = await runActorBounded(
         POST_ACTOR,
         { directUrls: [url], resultsType: 'posts', resultsLimit: 1, addParentData: false },
-        { timeoutSecs: RESOLVE_WAIT_SECS, waitMs: RESOLVE_WAIT_SECS * 1000, maxChargeUsd: SINGLE_POST_MAX_CHARGE_USD },
+        { timeoutSecs: budget.timeoutSecs, waitMs: budget.waitMs, maxChargeUsd: SINGLE_POST_MAX_CHARGE_USD },
       )
 
       // Record the spend BEFORE judging the rows: a run that produced nothing usable still billed.
@@ -970,7 +979,7 @@ export async function resolveSocialPostMedia(
     }
   }
 
-  if (!media || (!media.imageUrl && !media.caption)) {
+  if (options.backup !== false && (!media || (!media.imageUrl && !media.caption))) {
     const viaMonid = await fetchInstagramPostViaMonid(url)
     if (viaMonid) media = viaMonid
   }

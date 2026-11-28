@@ -514,6 +514,8 @@ export const HELD_REASONS = {
   portraitNotEventPhoto: 'portrait_not_event_photo',
   /** ENG-2402 — a slide's photo is of the person only by a short form of their name on its page: a person checks it is them. */
   shortNameNeedsCheck: 'short_name_needs_check',
+  /** ENG-2444 — a slide naming no event shows a portrait only its own page names, nothing in it confirming who: a person checks it. */
+  pagePortraitNeedsCheck: 'page_portrait_needs_check',
   /**
    * ENG-893. The client's own copy (their storytelling / opinion draft) makes a claim no source
    * supports. It is kept, and flagged on the slide; the routine never approves or publishes it on its
@@ -618,6 +620,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.sourceVideoFrameNeedsCheck,
   HELD_REASONS.portraitNotEventPhoto,
   HELD_REASONS.shortNameNeedsCheck,
+  HELD_REASONS.pagePortraitNeedsCheck,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
 ] as const

@@ -84,6 +84,8 @@ export type ReadyPost = {
   personPortrait?: true
   /** ENG-2402 — a slide's photo was found under a shorter form of the person's name (`person_named_by_short_name`). */
   personShortName?: true
+  /** ENG-2444 — a slide's portrait was found by its page's caption, not confirmed from the photo (`named_person_page_portrait`). */
+  personPagePortrait?: true
 }
 
 /** ENG-2231 — said on the preview of a post whose slide shows an AI likeness of a real person. */
@@ -92,6 +94,8 @@ export const POST_IT_PERSON_LIKENESS_LINE = 'One slide shows an AI-made image of
 /** ENG-2385 — said on the preview of a post whose slide shows a portrait where its words mention an event. */
 export const POST_IT_PERSON_PORTRAIT_LINE = 'The photo on one slide is a portrait, not a photo of the event. Check it really is them, and that it suits the slide, before you say yes.'
 export const POST_IT_PERSON_SHORT_NAME_LINE = 'The photo on one slide was found under a shorter form of the person\'s name. Check it really is them before you say yes.'
+/** ENG-2444 — said on the preview of a post whose slide shows a portrait only its own page names. */
+export const POST_IT_PERSON_PAGE_PORTRAIT_LINE = 'The photo on one slide is a portrait found by its page\'s caption, not confirmed from the photo itself. Check it really is them before you say yes.'
 
 export type ChannelAccount = {
   platform: string
@@ -484,6 +488,7 @@ async function preview(
     ...(post.personLikeness ? ['', POST_IT_PERSON_LIKENESS_LINE] : []),
     ...(post.personPortrait ? ['', POST_IT_PERSON_PORTRAIT_LINE] : []),
     ...(post.personShortName ? ['', POST_IT_PERSON_SHORT_NAME_LINE] : []),
+    ...(post.personPagePortrait ? ['', POST_IT_PERSON_PAGE_PORTRAIT_LINE] : []),
     ...(captioned.saved ? ['', POST_IT_CAPTION_SAVED] : []),
     ...(warnings.length > 0 ? ['', 'Brand rules (a warning, not a block):', ...warnings.map((line) => `- ${line}`)] : []),
     '',

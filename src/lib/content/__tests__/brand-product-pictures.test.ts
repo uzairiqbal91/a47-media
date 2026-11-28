@@ -542,6 +542,10 @@ describe('ENG-2326 review 4 — what the operator chose always wins', () => {
     const kept = (over: Record<string, unknown>) => withRequest({ kind: 'keep_photo', imageUrl: 'https://img.example/still.jpg', sourceUrl: 'https://page.example/a', ...over } as never)
     expect((await kept({ portrait: true }))!.input.slides[0].asset.reasonCodes).toEqual(expect.arrayContaining(['kept_for_new_words', 'named_person_portrait']))
     expect((await kept({}))!.input.slides[0].asset.reasonCodes).not.toContain('named_person_portrait')
+    // ENG-2444 — and a kept portrait its page named, with its own hold.
+    const page = (await kept({ pagePortrait: true }))!.input.slides[0].asset.reasonCodes
+    expect(page).toEqual(expect.arrayContaining(['kept_for_new_words', 'named_person_page_portrait']))
+    expect(page).not.toContain('named_person_portrait')
   })
 
   it('ENG-2402 — a kept photo found under a short form of the name is placed with its hold', async () => {

@@ -1,4 +1,5 @@
 import { NO_MADE_UP_ARTWORK, NO_MADE_UP_ARTWORK_SHORT, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT } from '@/lib/content/no-photo-picture-subject'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { MAX_REFERENCE_BYTES } from '@/lib/ai/graphic-ladder-limits'
@@ -1179,6 +1180,8 @@ export async function fitPhotoToWindow(
      * (`text_safe_contain_on_blur`) stands where it lies under the fewest of them, not always in the middle.
      */
     wordRows?: ReadonlyArray<ContainedPhotoWordRow>
+    /** ENG-2445 review — false: a trial fit whose place may still move; never a paid extension (the blur stands). */
+    extend?: false
   } = {},
 ): Promise<FittedPhoto> {
   const meta = await sharp(photo).rotate().metadata()
@@ -1188,7 +1191,7 @@ export async function fitPhotoToWindow(
   const maxUpscale = options.maxUpscale ?? PHOTO_PASTE_MAX_UPSCALE.window
   const edits: string[] = []
   if (needed <= maxUpscale && options.protect?.length) {
-    const safe = await textSafeFit(photo, { pw, ph, width, height, needed, protect: options.protect, wordRows: options.wordRows ?? [] })
+    const safe = await textSafeFit(photo, { pw, ph, width, height, needed, protect: options.protect, wordRows: options.wordRows ?? [], extend: options.extend !== false })
     if (safe) return safe
   }
   if (needed <= maxUpscale) {
@@ -1312,13 +1315,52 @@ export function containedPhotoTop(photoHeight: number, windowHeight: number, wor
 }
 
 /**
+ * ENG-2445 (carousel pictures, phase 3: "extend") — paints past a photo's own edges to fill a window it is shown whole
+ * in: `canvas` is the window, the photo at `rect` over flat grey. Returns the window-sized picture with the photo's own
+ * pixels laid back at `rect` (only a thin band at its edge blended), or null (the blurred backdrop stands). Set for one render with {@link withPhotoExtender}.
+ */
+export type PhotoExtender = (params: {
+  canvas: Buffer
+  photo: Buffer
+  width: number
+  height: number
+  rect: { left: number; top: number; width: number; height: number }
+}) => Promise<Buffer | null>
+
+const photoExtenderScope = new AsyncLocalStorage<{ extend: PhotoExtender; allowed: Set<string> }>()
+
+const photoKey = (photo: Buffer) => createHash('sha1').update(photo).digest('hex')
+
+/**
+ * ENG-2445 — `work` with `extender` filling the windows a photo is shown whole in (instead of a blur of itself), for
+ * the photos `allowPhotoExtension` names in it only.
+ */
+export function withPhotoExtender<T>(extender: PhotoExtender, work: () => Promise<T>): Promise<T> {
+  return photoExtenderScope.run({ extend: extender, allowed: new Set() }, work)
+}
+
+/**
+ * ENG-2445 review — names a placed photo (its exact bytes, as the slide carries them) as one this render may extend:
+ * a found or cited source photo. Never the operator's own, the brand's product photo or a still of the deck's video,
+ * and nothing else is extended (a photo re-read from its address on a replay keeps the blur). No render scope: no-op.
+ */
+export function allowPhotoExtension(photo: Buffer): void {
+  photoExtenderScope.getStore()?.allowed.add(photoKey(photo))
+}
+
+/** ENG-2445 — the fit showed the photo whole in its window: over a blur of itself, or extended past its edges. PURE. */
+export function isContainedPhotoFit(edits: readonly string[]): boolean {
+  return edits.includes('text_safe_contain_on_blur') || edits.includes('text_safe_contain_extended')
+}
+
+/**
  * ENG-1822 — the cover crop that keeps the photo's prominent text whole, or (text wider than the
  * window) the whole photo contained over a blurred, darkened cover of itself. Null when the text sits
  * on no cropped axis (nothing is cut either way): the salient crop then stands.
  */
 async function textSafeFit(
   photo: Buffer,
-  p: { pw: number; ph: number; width: number; height: number; needed: number; protect: NormalizedBox[]; wordRows: ReadonlyArray<ContainedPhotoWordRow> },
+  p: { pw: number; ph: number; width: number; height: number; needed: number; protect: NormalizedBox[]; wordRows: ReadonlyArray<ContainedPhotoWordRow>; extend?: boolean },
 ): Promise<FittedPhoto | null> {
   const sw = Math.max(p.width, Math.round(p.pw * p.needed))
   const sh = Math.max(p.height, Math.round(p.ph * p.needed))
@@ -1341,10 +1383,24 @@ async function textSafeFit(
   const inner = { width: Math.min(p.width, Math.round(p.pw * scale)), height: Math.min(p.height, Math.round(p.ph * scale)) }
   const left = Math.floor((p.width - inner.width) / 2)
   const top = containedPhotoTop(inner.height, p.height, p.wordRows)
-  const backdrop = await sharp(photo).rotate().resize(p.width, p.height, { fit: 'cover' }).blur(28).modulate({ brightness: 0.7 }).removeAlpha().png().toBuffer()
   const front = await sharp(photo).rotate().resize(inner.width, inner.height, { fit: 'fill', kernel: 'lanczos3' }).removeAlpha().png().toBuffer()
+  const placed = { raw: undefined as Buffer | undefined, width: p.width, height: p.height, scale, neededScale: p.needed, letterbox: { left, top, ...inner }, photoRect: { left, top, ...inner } }
+  // ENG-2445 — with an extender set for this render, the photo's surroundings are painted on past its edges; the
+  // photo's own pixels are laid back on top. Any failure keeps the blurred backdrop.
+  const scope = photoExtenderScope.getStore()
+  if (scope && p.extend !== false && scope.allowed.has(photoKey(photo))) {
+    const canvas = await sharp({ create: { width: p.width, height: p.height, channels: 3, background: { r: 128, g: 128, b: 128 } } })
+      .composite([{ input: front, left, top }]).jpeg({ quality: 95 }).toBuffer()
+    const extended = await scope.extend({ canvas, photo: front, width: p.width, height: p.height, rect: { left, top, ...inner } }).catch(() => null)
+    if (extended) {
+      // The extender lays the photo back itself (its edge blended into the extension, never a hard line).
+      const raw = await sharp(extended).resize(p.width, p.height, { fit: 'fill' }).removeAlpha().raw().toBuffer()
+      return { ...placed, raw, edits: ['text_safe_contain_extended'] }
+    }
+  }
+  const backdrop = await sharp(photo).rotate().resize(p.width, p.height, { fit: 'cover' }).blur(28).modulate({ brightness: 0.7 }).removeAlpha().png().toBuffer()
   const raw = await sharp(backdrop).composite([{ input: front, left, top }]).removeAlpha().raw().toBuffer()
-  return { raw, width: p.width, height: p.height, scale, neededScale: p.needed, letterbox: { left, top, ...inner }, photoRect: { left, top, ...inner }, edits: ['text_safe_contain_on_blur'] }
+  return { ...placed, raw, edits: ['text_safe_contain_on_blur'] }
 }
 
 /**

@@ -610,6 +610,8 @@ describe('every gate refuses with its own code', () => {
     ['named_person_portrait', 'portrait_not_event_photo', 'The photo is a portrait, not a photo of the event — check it really is them, and that it suits the slide'],
     // ENG-2402 — a photo whose page names the person only by a short form of their name.
     ['person_named_by_short_name', 'short_name_needs_check', 'was found under a shorter form of the person\'s name — check it really is them'],
+    // ENG-2444 — a portrait on a slide naming no event, which only its own page names.
+    ['named_person_page_portrait', 'page_portrait_needs_check', 'is a portrait found by its page\'s caption, not confirmed from the photo itself — check it really is them'],
     // ENG-2231 — an AI likeness of a real person no real photo was found for.
     ['ai_person_likeness', 'painted_person_needs_review', 'an AI-made image of a real person'],
     // ENG-2231 (closing-slide gap) — a picture note named someone nobody could confirm: the picture has no person.
@@ -712,6 +714,7 @@ describe('every gate refuses with its own code', () => {
     ['ai_person_likeness', 'painted_person_needs_review', 'an AI-made image of a real person'],
     ['named_person_portrait', 'portrait_not_event_photo', 'a portrait of a person, not a photo of the event'],
     ['person_named_by_short_name', 'short_name_needs_check', 'a photo found under a shorter form of the person\'s name'],
+    ['named_person_page_portrait', 'page_portrait_needs_check', 'a portrait found by its page\'s caption, not confirmed from the photo itself'],
   ])('ENG-2231 / ENG-2385 — an API key (no person in front of the piece) never posts %s, approved or not', async (code, held, shows) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
@@ -748,6 +751,8 @@ describe('every gate refuses with its own code', () => {
     ['named_person_portrait', 'portrait_not_event_photo'],
     // ENG-2402 — a photo found under a short form of the name.
     ['person_named_by_short_name', 'short_name_needs_check'],
+    // ENG-2444 — a portrait only its own page names.
+    ['named_person_page_portrait', 'page_portrait_needs_check'],
   ])('ENG-1712 — a carousel a PERSON approved (they looked at the slides) is not held for %s again', async (code, held) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
