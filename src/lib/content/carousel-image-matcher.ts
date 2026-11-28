@@ -1222,7 +1222,8 @@ export function assignmentsShown<A extends { slidePosition: number; candidateId:
 }
 
 /**
- * ENG-2456 (staging 067b6c43, 28 Nov) — a photo the gate passed as the slide's person (the matcher read their name) on a
+ * ENG-2456 (staging 067b6c43, 28 Nov) — a photo the gate passed as the slide's person (the matcher read their name), or
+ * refused only as `identity_evidence_unavailable` (a face read as no one; staging df982db7), on a
  * slide naming a person and no event, whose own page the desk would not take as naming them (`rightPersonCheck`: Vogue
  * India's "Rupa's 'Aaj Shanibar' bombed…" for Rupa Biswas Sen), but whose own source names them in part
  * ({@link pagePortraitPersonInPart}): a plain portrait of one person, found on the web or cited by the story. Since the
@@ -1239,7 +1240,12 @@ export function isPortraitInPart(params: {
 }): boolean {
   const { requirement, candidate } = params
   if (!takesPagePortrait(requirement) || isSuppliedPhoto(candidate)) return false
-  if (params.gate?.passed !== true || !params.gate.reasonCodes.includes('named_entity_confirmed') || params.score.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT)) return false
+  if (!params.gate || params.score.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT)) return false
+  // The gate passed it as them (the matcher read their name), or refused it only because no name was read off it
+  // (staging df982db7: Vogue's portrait, read as no one): never for any other refusal.
+  const read = params.gate.passed && params.gate.reasonCodes.includes('named_entity_confirmed')
+  const unread = !params.gate.passed && params.gate.reasonCodes.length === 1 && params.gate.reasonCodes[0] === 'identity_evidence_unavailable'
+  if (!read && !unread) return false
   // The matcher sure it is a plain portrait of one person alone (`namedPortrait` itself is left unset where it "read" them).
   if (params.score.sameEvent || (params.score.namedPortraitReading ?? 0) < MIN_PERSON_IDENTITY_ENTITY_MATCH || params.analysis?.prominentPeople !== 1) return false
   const person = inPartPersonOf(requirement, candidate)
@@ -1326,7 +1332,16 @@ export async function settlePagePortraits(params: {
     for (const score of inPartPairs) {
       if (covered.has(score.slidePosition)) continue
       score.reasonCodes.push(NAMED_PERSON_PAGE_PORTRAIT, PAGE_NAMES_PERSON_IN_PART)
-      gateByPair.get(key(score.slidePosition, score.candidateId))!.reasonCodes.push(NAMED_PERSON_PAGE_PORTRAIT, PAGE_NAMES_PERSON_IN_PART)
+      const gate = gateByPair.get(key(score.slidePosition, score.candidateId))!
+      // A face read as no one passes here only as this page portrait, settled below like every other, with the score
+      // the gate gives one (`withPagePortraitBonus`), taken back if it is refused.
+      if (!gate.passed) {
+        gate.passed = true
+        gate.reasonCodes = []
+        const analysis = analysisById.get(score.candidateId)
+        withPagePortraitBonus(score, analysis?.editorialPhoto === true || score.ownMaterial === true)
+      }
+      gate.reasonCodes.push(NAMED_PERSON_PAGE_PORTRAIT, PAGE_NAMES_PERSON_IN_PART)
     }
   }
   if (params.match.status !== 'matched' || !scores.some((score) => isOpen(score.slidePosition, score.candidateId))) return { match: params.match, checks }

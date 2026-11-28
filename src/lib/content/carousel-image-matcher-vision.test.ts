@@ -1315,6 +1315,25 @@ describe('ENG-2456 — a photo its page names only in part is placed only when a
     expect(result.match.scores.find((score) => score.candidateId === guardian.id)?.reasonCodes).not.toContain('page_portrait_second_site')
   })
 
+  it('a portrait read as no one (refused as `identity_evidence_unavailable`) gets the same check (staging df982db7)', async () => {
+    const rows = JSON.parse(readAsHer(2)).candidates
+    rows[0] = { ...rows[0], entities: [], slide_scores: [{ ...rows[0].slide_scores[0], entity_match: 0, named_portrait: 0.9 }] }
+    visionMock.mockResolvedValueOnce(JSON.stringify({ candidates: rows })).mockResolvedValueOnce(compare('yes'))
+    const result = await settle([vogue, guardian], [guardian.id])
+    expect(result.found.gateResults.find((gate) => gate.candidateId === vogue.id)).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+    expect(result.placed[0]).toMatchObject({ candidateId: vogue.id, corroboratedBy: { candidateId: guardian.id } })
+    expect(result.match.gateResults.find((gate) => gate.candidateId === vogue.id)).toMatchObject({ passed: true, reasonCodes: ['named_person_page_portrait', 'page_names_person_in_part'] })
+  })
+
+  it('a face refused for anything else is never taken up', async () => {
+    const rows = JSON.parse(readAsHer(2)).candidates
+    rows[0] = { ...rows[0], entities: ['Mita Sen'], slide_scores: [{ ...rows[0].slide_scores[0], entity_match: 0 }] }
+    visionMock.mockResolvedValueOnce(JSON.stringify({ candidates: rows }))
+    const result = await settle([vogue, guardian], [guardian.id])
+    expect(result.placed).toEqual([])
+    expect(visionMock).toHaveBeenCalledTimes(1)
+  })
+
   it.each([['different people', 'no'], ['unsure', 'unsure']] as const)('refused when the faces are judged %s', async (_, answer) => {
     visionMock.mockResolvedValueOnce(readAsHer(2)).mockResolvedValueOnce(compare(answer))
     const result = await settle([vogue, guardian], [guardian.id])
