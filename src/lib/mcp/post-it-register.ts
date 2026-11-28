@@ -42,6 +42,7 @@ async function productionDeps(): Promise<PostItDeps> {
           workspaceId: input.workspaceId,
           actorUserId: input.actorUserId,
           accountId: input.accountId,
+          machineActor: input.machineActor,
         })
       },
     },
@@ -57,7 +58,12 @@ export function registerPostItTools(
 ): void {
   const run = (name: PostItToolName) => async (args: Record<string, unknown>, ctx: { http?: { authInfo?: AuthInfo } }) => {
     const extra = deps.store ? deps : await productionDeps()
-    return runPostItTool(name, args, auth.actorFromAuth(ctx.http?.authInfo), { ...extra, ...deps })
+    const authInfo = ctx.http?.authInfo
+    const signedIn = auth.actorFromAuth(authInfo)
+    // ENG-2414 — read from the server's own sign-in record. Only OAuth (a person in Claude) is a person:
+    // an API key, or any other way in, gets the "an API key never posts it" refusals.
+    const actor = signedIn && { ...signedIn, viaApiKey: authInfo?.extra?.authMethod !== 'oauth' }
+    return runPostItTool(name, args, actor, { ...extra, ...deps })
   }
 
   server.registerTool(
