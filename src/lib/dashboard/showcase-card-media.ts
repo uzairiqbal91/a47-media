@@ -35,6 +35,18 @@ export function readShowcaseCardMedia(settings: unknown): ShowcaseCardMedia | nu
   return { video, poster, width: w, height: h }
 }
 
+/**
+ * The post's settings with this publish's card files. When none were made, any older ones are
+ * dropped too: after Run Again or an unpublish the post has a new video, and Home must not play
+ * the old one's card. Without files the full video plays and the backfill tries again.
+ */
+export function withShowcaseCardMedia(settings: Record<string, unknown>, card: ShowcaseCardMedia | null): Record<string, unknown> {
+  const next = { ...settings }
+  delete next.card
+  delete next.cardError
+  return card ? { ...next, card } : next
+}
+
 function objectUrl(path: string): string {
   return `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/${SHOWCASE_VIDEO_BUCKET}/${path}`
 }

@@ -2,14 +2,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // ENG-1316 Part B: Home's card list, the light card files and the backfill.
 
-const { createServiceClient, makeShowcaseCardFiles, revalidatePath, revalidateTag } = vi.hoisted(() => ({
+const { createServiceClient, makeShowcaseCardFiles, revalidatePath, revalidateTag, cacheAge } = vi.hoisted(() => ({
   createServiceClient: vi.fn(),
   makeShowcaseCardFiles: vi.fn(),
   revalidatePath: vi.fn(),
   revalidateTag: vi.fn(),
+  // How old the "cached" entry is, to stand in for a stale entry unstable_cache hands back.
+  cacheAge: { ms: 0 },
 }))
 vi.mock('next/cache', () => ({
-  unstable_cache: <T>(fn: T) => fn,
+  unstable_cache: <A extends unknown[], R extends { signedAt: number }>(fn: (...args: A) => Promise<R>) =>
+    async (...args: A) => {
+      const entry = await fn(...args)
+      return { ...entry, signedAt: entry.signedAt - cacheAge.ms }
+    },
   revalidatePath,
   revalidateTag,
 }))
@@ -23,7 +29,7 @@ vi.mock('@/lib/dashboard/showcase-logo-exec', async (importOriginal) => ({
 }))
 
 import { SHOWCASE_CARDS_PAGE_SIZE, loadPublishedShowcasePage } from '../showcase-intake-store'
-import { backfillOneShowcaseCard, readShowcaseCardMedia, storeShowcaseCardMedia } from '../showcase-card-media'
+import { backfillOneShowcaseCard, readShowcaseCardMedia, storeShowcaseCardMedia, withShowcaseCardMedia } from '../showcase-card-media'
 import { SHOWCASE_CARDS_TAG } from '../showcase-card-cache'
 import { showcaseCardPosterArgs, showcaseCardVideoArgs } from '../showcase-logo-exec'
 
@@ -78,6 +84,7 @@ function fakeService(rows: Row[]) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  cacheAge.ms = 0
   process.env.NEXT_PUBLIC_SUPABASE_URL = ORIGIN
 })
 
@@ -120,6 +127,22 @@ describe('loadPublishedShowcasePage', () => {
     })
   })
 
+  it('signs the links again when the cache hands back an entry older than 30 minutes', async () => {
+    const { service, signCalls } = fakeService([publishedRow(1)])
+    createServiceClient.mockResolvedValue(service)
+
+    cacheAge.ms = 29 * 60 * 1000
+    await loadPublishedShowcasePage(0)
+    expect(signCalls).toHaveLength(1)
+
+    signCalls.length = 0
+    // Stale entries come back while the cache refreshes in the background, with links near or past expiry.
+    cacheAge.ms = 3 * 60 * 60 * 1000
+    const page = await loadPublishedShowcasePage(0)
+    expect(signCalls).toHaveLength(2)
+    expect(page.cards.map((card) => card.id)).toEqual(['showcase-post-1'])
+  })
+
   it('reads 16 cards a page and says when another page exists', async () => {
     const rows = Array.from({ length: SHOWCASE_CARDS_PAGE_SIZE + 3 }, (_, index) => publishedRow(index))
     const { service, ranges } = fakeService(rows)
@@ -145,6 +168,20 @@ describe('readShowcaseCardMedia', () => {
     expect(readShowcaseCardMedia({ card: { ...card, width: 0 } })).toBeNull()
     expect(readShowcaseCardMedia({})).toBeNull()
     expect(readShowcaseCardMedia(null)).toBeNull()
+  })
+})
+
+describe('withShowcaseCardMedia', () => {
+  const old = { video: `${OBJECT}/ai_videos/showcase/a-card.mp4`, poster: `${OBJECT}/ai_videos/showcase/a-card.webp`, width: 1920, height: 1080 }
+
+  it('drops an older video\'s card files when this publish made none', () => {
+    // Run Again or an unpublish keeps settings; the republished video must not play the old card.
+    expect(withShowcaseCardMedia({ aspectRatio: '16:9', card: old, cardError: 'x' }, null)).toEqual({ aspectRatio: '16:9' })
+  })
+
+  it('replaces the card files with this publish\'s', () => {
+    const card = { ...old, width: 1080, height: 1920 }
+    expect(withShowcaseCardMedia({ aspectRatio: '9:16', card: old }, card)).toEqual({ aspectRatio: '9:16', card })
   })
 })
 

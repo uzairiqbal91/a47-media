@@ -12,7 +12,7 @@ import {
 } from '@/lib/dashboard/showcase-logo-exec'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 import { revalidateShowcaseHome } from '@/lib/dashboard/showcase-card-cache'
-import { storeShowcaseCardMedia } from '@/lib/dashboard/showcase-card-media'
+import { storeShowcaseCardMedia, withShowcaseCardMedia } from '@/lib/dashboard/showcase-card-media'
 
 /**
  * Same hosts as `isAllowedVideoUrl`. Copied here so the logo route does not import the provider client.
@@ -280,7 +280,7 @@ export async function publishStoredShowcaseLogo(
         status: 'published',
         owned_video_url: stored.videoUrl,
         ...(posterUrl ? { owned_poster_path: posterUrl } : {}),
-        ...(card ? { settings: { ...settingsRecord(claimedSettings), card } } : {}),
+        settings: withShowcaseCardMedia(settingsRecord(claimedSettings), card),
         generation_error: null,
         generation_claimed_at: null,
       })
@@ -396,7 +396,7 @@ async function publishHeldShowcaseOnce(
     .update({
       status: 'published',
       title: title?.trim() || data.title,
-      ...(card ? { settings: { ...withoutLogoBurnFailures(settings), card } } : {}),
+      settings: withShowcaseCardMedia(withoutLogoBurnFailures(settings), card),
       owned_video_url: ownedVideoUrl,
       owned_poster_path: ownedPosterPath,
       logo_corner: logoPlan.logo_corner,

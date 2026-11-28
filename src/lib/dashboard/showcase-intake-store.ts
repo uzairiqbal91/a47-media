@@ -247,18 +247,30 @@ async function readPublishedShowcasePage(page: number): Promise<PublishedShowcas
   return { cards, hasMore: fetched.length > SHOWCASE_CARDS_PAGE_SIZE }
 }
 
-let cachedPublishedShowcasePage: ((page: number) => Promise<PublishedShowcasePage>) | null = null
+type SignedShowcasePage = { page: PublishedShowcasePage; signedAt: number }
+
+async function readSignedShowcasePage(page: number): Promise<SignedShowcasePage> {
+  return { page: await readPublishedShowcasePage(page), signedAt: Date.now() }
+}
+
+let cachedPublishedShowcasePage: ((page: number) => Promise<SignedShowcasePage>) | null = null
 
 /** One page of Home's published cards (16), cached and cleared on publish and unpublish. */
 export async function loadPublishedShowcasePage(page = 0): Promise<PublishedShowcasePage> {
   const safePage = Number.isInteger(page) && page >= 0 && page < 100 ? page : 0
   // Made on first use, so modules that only import this file don't touch the cache.
   cachedPublishedShowcasePage ??= unstable_cache(
-    readPublishedShowcasePage,
-    ['showcase-cards-v1'],
+    readSignedShowcasePage,
+    ['showcase-cards-v2'],
     { revalidate: SHOWCASE_CARDS_CACHE_SECONDS, tags: [SHOWCASE_CARDS_TAG] },
   )
-  return cachedPublishedShowcasePage(safePage)
+  const cached = await cachedPublishedShowcasePage(safePage)
+  // unstable_cache hands back a stale entry while it refreshes in the background, however old it is.
+  // Its signed links may have expired by then, so an entry past its 30 minutes is read fresh instead.
+  if (cached && typeof cached.signedAt === 'number' && Date.now() - cached.signedAt <= SHOWCASE_CARDS_CACHE_SECONDS * 1000) {
+    return cached.page
+  }
+  return readPublishedShowcasePage(safePage)
 }
 
 
