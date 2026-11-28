@@ -44,7 +44,7 @@ import { PHOTO_BOTH_FRAMES, PHOTO_BOTH_SOURCES, chatPhotoForRequest, saveChatPho
 import { REFERENCE_ONE_PICTURE, referenceImageAt } from '@/lib/mcp/reference-images'
 import type { McpOpenAiFile } from '@/lib/mcp/chat-photo-file'
 import { firstFrameOption, resolveMcpVideoReferences } from '@/lib/mcp/video-references'
-import { estimateQuoteText, freshQuoteText, prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
+import { estimateQuoteText, freshQuoteText, prepareMcpVideoQuote, withQuoteNote } from '@/lib/mcp/video-quote'
 import { pictureRequestKey } from '@/lib/mcp/picture-request-key'
 import { isInsufficientUsage, notEnoughUsageText, readUsageSnapshot } from '@/lib/mcp/usage-left'
 import { isMcpV1VideoModel, listVideoModelsText, validateReferenceRoles, type McpVideoStartInput } from '@/lib/mcp/video-catalog'
@@ -607,7 +607,7 @@ export async function startVideo(
   }
   const jobStatus = replyStatus === 'completed' ? 'completed' : 'processing'
   const text = await videoReplyText(
-    `Video started. This used ${usagePhrase(quote.usageCents)}. The card shows it when it is ready.\n${LINK_NOT_READY}`,
+    `${withQuoteNote(`Video started. This used ${usagePhrase(quote.usageCents)}. The card shows it when it is ready.`, quote)}\n${LINK_NOT_READY}`,
     id,
   )
   return {

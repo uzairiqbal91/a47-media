@@ -24,6 +24,8 @@ export type McpVideoQuote = {
   usageDollars: string
   historicalDefault: boolean
   body: Record<string, unknown>
+  /** Told to the caller beside the price. Never part of the price, the body or the retry key. */
+  note?: string
 }
 
 export type McpVideoQuoteFailure = { ok: false; message: string }
@@ -100,6 +102,10 @@ export function prepareMcpVideoQuote(
   if (ratio !== undefined && !ratios.includes(ratio)) {
     return { ok: false, message: 'That shape is not available for this model.' }
   }
+  // ENG-2462: the asked shape is dropped above, so say so instead of letting it pass unseen.
+  const note = ratioDefault === undefined && config.requiresImage === true && input.ratio !== undefined
+    ? `${config.label} makes the video in your photo's shape, so the ${input.ratio} you asked for is ignored.`
+    : undefined
 
   const audioDefault = getModelAudioDefault(model as ModelId)
   if (input.generateAudio !== undefined && audioDefault === undefined) {
@@ -150,13 +156,21 @@ export function prepareMcpVideoQuote(
     usageDollars: formatUsageDollars(normalized.value.totalCost),
     historicalDefault,
     body,
+    ...(note ? { note } : {}),
   }
 }
 
-export function freshQuoteText(quote: { usageCents: number; usageDollars: string }): string {
-  return `This would use ${quote.usageDollars}. Say yes to start it. confirmedUsageCents: ${quote.usageCents}.`
+type QuoteText = { usageCents: number; usageDollars: string; note?: string }
+
+/** Adds the quote's note, if any, on its own line after the text. */
+export function withQuoteNote(text: string, quote: { note?: string }): string {
+  return quote.note ? `${text}\n${quote.note}` : text
 }
 
-export function estimateQuoteText(quote: { usageCents: number; usageDollars: string }): string {
-  return `This would use ${quote.usageDollars}. confirmedUsageCents: ${quote.usageCents}.`
+export function freshQuoteText(quote: QuoteText): string {
+  return withQuoteNote(`This would use ${quote.usageDollars}. Say yes to start it. confirmedUsageCents: ${quote.usageCents}.`, quote)
+}
+
+export function estimateQuoteText(quote: QuoteText): string {
+  return withQuoteNote(`This would use ${quote.usageDollars}. confirmedUsageCents: ${quote.usageCents}.`, quote)
 }
