@@ -294,7 +294,7 @@ const handler = createMcpHandler(
       'list_video_models',
       {
         title: 'List video models',
-        description: `Lists the video models, durations, shapes, and reference roles. Free. Skip this for a plain video request. ${MCP_REPLY_GUIDE}`,
+        description: `Lists the video models, durations, shapes, and reference roles. A model with no shapes takes its first frame's shape. Free. Skip this for a plain video request. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({}),
         annotations: { readOnlyHint: true },
       },

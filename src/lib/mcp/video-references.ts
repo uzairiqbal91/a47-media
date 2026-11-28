@@ -62,6 +62,12 @@ function takesReferenceList(modelId: string): boolean {
     && (isSeedance2(modelId) || AI_VIDEO_MODELS[modelId].provider === 'minimax')
 }
 
+/** DashScope (Wan, HappyHorse) reads its start frame from `imgUrl`, not `firstFrameUrl` (ENG-2453). */
+export function firstFrameOption(modelId: string, url: string): Record<string, string> {
+  const dashscope = isValidModelId(modelId) && AI_VIDEO_MODELS[modelId].provider === 'dashscope'
+  return dashscope ? { imgUrl: url } : { firstFrameUrl: url }
+}
+
 function optionsFromResolved(
   modelId: string,
   resolved: { role: McpVideoReferenceRole; url: string; durationSec?: number }[],
@@ -80,7 +86,7 @@ function optionsFromResolved(
   const last = resolved.find((reference) => reference.role === 'last_frame')
   const images = resolved.filter((reference) => reference.role === 'reference_image')
   return {
-    ...(first ? { firstFrameUrl: first.url } : {}),
+    ...(first ? firstFrameOption(modelId, first.url) : {}),
     ...(last ? { lastFrameUrl: last.url } : {}),
     ...(images.length > 0 ? { referenceImageUrls: images.map((reference) => reference.url) } : {}),
   }
