@@ -625,6 +625,27 @@ function sourceNamesThisPerson(source: string | undefined, name: string, knownWo
 }
 
 /**
+ * ENG-2456 (staging 067b6c43, The Guardian's "Rupa Biswas, India's rediscovered disco diva" at
+ * "…/rupa-biswas-indias-rediscovered-disco-diva") — the words `text` writes right after `form` across a mark that ends a
+ * name (a comma, a colon, a semicolon, a bar, a "!" or a "?"), letters only, and its part before an apostrophe: the page's
+ * own words say the name ends there, so an address that slugs the same title on into that word ("rupa-biswas-indias") is
+ * no more of the name. Never a bracket or a quotation mark ("Rupa Biswas (Roy)" gives the rest of a name), nor a full stop
+ * (it also joins a source's parts). PURE.
+ */
+function wordsAfterNameBreak(text: string, form: string): Set<string> {
+  const written = form.split(/\s+/).map(escapeRegex).join('\\s+')
+  const after = new Set<string>()
+  for (const match of text.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${written}\\s*[,;:|!?]+\\s*([\\p{L}][\\p{L}\\p{N}’']*)`, 'giu'))) {
+    // "India's": an address slugs it "indias" or "india-s".
+    for (const word of [match[1], match[1].split(/[’']/)[0]]) {
+      const key = normalizeText(word).replace(/[^a-z]/g, '')
+      if (key) after.add(key)
+    }
+  }
+  return after
+}
+
+/**
  * Each place `form` is written in `source`: does any run on into more of a name (a capitalised word that is no role word,
  * a joining word, or, joined by an address's or a file's joint or written without capitals, a word that is neither an
  * everyday word nor one of the slide's own names: `runsOn`), and is one written with capitals and run on into nothing
@@ -633,6 +654,7 @@ function sourceNamesThisPerson(source: string | undefined, name: string, knownWo
 function scanNameRunOn(source: string, form: string, knownWords: ReadonlySet<string>): { runsOn: boolean; named: boolean } {
   let named = false
   const written = form.split(/\s+/).map(escapeRegex).join(`(?:${JOINER})+`)
+  const endsBefore = wordsAfterNameBreak(source, form)
   for (const match of source.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${written}(?![\\p{L}\\p{N}])(((?:${JOINER})+)([\\p{L}][\\p{L}\\p{N}’']*))?`, 'giu'))) {
     const capitalised = /^\p{Lu}/u.test(match[0])
     // ENG-2385 (production 05ae4797) — a dash with a space beside it ends the name: "singer Rupa Biswas — GTA 6: A
@@ -645,7 +667,7 @@ function scanNameRunOn(source: string, form: string, knownWords: ReadonlySet<str
     if (next && NAME_PARTICLE_WORDS.has(key)) return { runsOn: true, named }
     if (next && /^\p{Lu}/u.test(next) && !AFTER_NAME.has(key)) return { runsOn: true, named }
     // An address, or words with no capitals, cannot tell a surname from any other word: only everyday ones may follow.
-    if (next && (slug || !capitalised) && !SLUG_EVERYDAY_WORDS.has(key) && !knownWords.has(key)) return { runsOn: true, named }
+    if (next && (slug || !capitalised) && !SLUG_EVERYDAY_WORDS.has(key) && !knownWords.has(key) && !endsBefore.has(key)) return { runsOn: true, named }
     if (capitalised && !slug && (!next || !/^\p{Lu}/u.test(next) || AFTER_NAME.has(key))) named = true
   }
   return { runsOn: false, named }
@@ -691,17 +713,19 @@ function storyThingNames(requirement: Partial<Pick<CarouselSubjectRequirement, '
  * start of a whole story name that is no person ({@link storyThingNames})? Every mark between an address's words is a
  * joint, so nothing after the form can be told from a family name.
  */
-function addressRunsOnPast(addresses: string | undefined, name: string, knownWords: ReadonlySet<string>, things: readonly string[][] = []): boolean {
+function addressRunsOnPast(addresses: string | undefined, name: string, knownWords: ReadonlySet<string>, things: readonly string[][] = [], pageText = ''): boolean {
   if (!addresses) return false
   const words = normalizeText(addresses).split(/[^a-z0-9]+/).filter(Boolean)
   return shortFormsOf(name).some((form) => {
     const wanted = writtenName(form)
+    // ENG-2456 — a word the page's own words show after the name across a break ({@link wordsAfterNameBreak}).
+    const endsBefore = wordsAfterNameBreak(pageText, form)
     return words.some((_, at) => {
       if (!wanted.every((word, index) => words[at + index] === word)) return false
       const from = at + wanted.length
       const next = words[from]
       if (things.some((thing) => thing.every((word, index) => words[from + index] === word))) return false
-      return next !== undefined && /^[a-z]/.test(next) && !SLUG_EVERYDAY_WORDS.has(next) && !knownWords.has(next)
+      return next !== undefined && /^[a-z]/.test(next) && !SLUG_EVERYDAY_WORDS.has(next) && !knownWords.has(next) && !endsBefore.has(next)
     })
   })
 }
@@ -1475,7 +1499,7 @@ export function pageAndReadingName(requirement: Pick<CarouselSubjectRequirement,
   // The page's words alone say whether the whole name is there; the addresses only ever refuse a short form.
   const byShortForm = pageText !== undefined
     && sourceNamesThisPerson(pageText, person, known)
-    && !addressRunsOnPast(addresses, person, known, storyThingNames(requirement))
+    && !addressRunsOnPast(addresses, person, known, storyThingNames(requirement), pageText)
     && !shortFormsOf(person).some((form) => others.some((other) => isAnotherPersonsName(other, [person], form)))
   const asBefore = (reading: string) => alignsWithAny(onPage, reading) || (exactly && isExactlyThisName(person, reading))
   const byForm = (reading: string) => byShortForm && isThisNameOrItsShortForm(person, reading) && !others.some((other) => isAnotherPersonsName(other, [person], reading))
@@ -1580,6 +1604,70 @@ export function pagePortraitPersonFor(requirement: CarouselSubjectRequirement, s
   const storyPeople = identityNames(requirement.storyEntities, requirement.entityKinds)
   return pagePortraitPerson(source, protectedPeople, storyPeople, slideWordsOf(requirement))
 }
+
+/**
+ * ENG-2456 (staging 067b6c43, 28 Nov: Vogue India's "Rupa's 'Aaj Shanibar' bombed 44 years ago…" for Rupa Biswas Sen) —
+ * a photo's own page names the slide's one person only IN PART: its own words (`pageWords`: its title and text, never its
+ * address alone) write one word of their name with a capital (a given name, a family name; never an everyday word, "May"
+ * or "Will", nor a word another of the story's people shares), and name no other of the story's people. Nowhere, in its
+ * words or its addresses, does a word of the name run on into more of someone's name ("Rupa Biswas Roy", "rupa-ganguly",
+ * "Rupa de Souza", "Rupa Jr."), or stand as a father's ("bin Mattar"): a namesake's page never counts. It is no evidence
+ * alone; such a photo is placed only when a photo from another site whose own source names the person in full
+ * ({@link pagePortraitPersonFor}) is judged the same face (`settlePagePortraits`), and is held. The person, or undefined. PURE.
+ */
+export function pagePortraitPersonInPart(requirement: CarouselSubjectRequirement, pageWords: string | undefined, addresses = ''): string | undefined {
+  const protectedPeople = requirement.identityEntities ?? personLikeNames(requirement.protectedEntities)
+  if (protectedPeople.length !== 1 || !pageWords) return undefined
+  const [person] = protectedPeople
+  const others = identityNames(requirement.storyEntities, requirement.entityKinds).filter((other) => !entityNamesAlign(person, [other]))
+  if (others.some((other) => textNamesPerson(pageWords, other) || textNamesPerson(addresses, other))) return undefined
+  const othersWords = new Set(others.flatMap(nameTokens))
+  const whole = new Set(writtenName(person))
+  const own = new Set([...whole].filter((word) => word.length >= 3 && !NAME_PARTICLE_WORDS.has(word) && !HONORIFIC_TOKENS.has(word) && !othersWords.has(word) && !SLUG_EVERYDAY_WORDS.has(word)))
+  if (own.size === 0) return undefined
+  const known = slideWordsOf(requirement)
+  const endsBefore = new Set([...whole].flatMap((word) => [...wordsAfterNameBreak(pageWords, word)]))
+  // The page's words in order, each with whether a mark that ends a name stands before it (a spaced dash too: "Rupa - Jazzapedia").
+  const tokens: Array<{ key: string; capital: boolean; broken: boolean; possessive: boolean }> = []
+  let last = 0
+  for (const match of pageWords.matchAll(/[\p{L}\p{N}]+(?:[’'][\p{L}]+)?/gu)) {
+    const gap = pageWords.slice(last, match.index)
+    last = match.index + match[0].length
+    const [word, tail] = match[0].split(/[’']/)
+    tokens.push({
+      key: normalizeText(word).replace(/[^a-z0-9]/g, ''),
+      capital: /^\p{Lu}/u.test(word),
+      broken: /[^\s_+\-\u2010\u2013\u2014]/u.test(gap) || (/\s/u.test(gap) && /[-\u2010\u2013\u2014]/u.test(gap)),
+      possessive: tail !== undefined && /^s?$/i.test(tail),
+    })
+  }
+  let named = false
+  for (const [index, token] of tokens.entries()) {
+    if (!whole.has(token.key) || !token.capital) continue
+    const before = index > 0 && !token.broken ? tokens[index - 1] : undefined
+    if (before && PATRONYMIC_PARTICLES.has(before.key)) return undefined
+    const next = index + 1 < tokens.length && !tokens[index + 1].broken && !token.possessive ? tokens[index + 1] : undefined
+    if (next && !whole.has(next.key)) {
+      if (NAME_SUFFIXES.has(next.key) || NAME_PARTICLE_WORDS.has(next.key)) return undefined
+      if (next.capital && !AFTER_NAME.has(next.key) && !known.has(next.key)) return undefined
+    }
+    if (own.has(token.key)) named = true
+  }
+  if (!named) return undefined
+  // An address cannot tell a surname from any other word: after a word of the name, only everyday ones, the slide's own
+  // words, the rest of the name, or a word the page's own words show after it across a break.
+  const words = normalizeText(addresses).split(/[^a-z0-9]+/).filter(Boolean)
+  const runsOn = words.some((word, index) => {
+    if (!whole.has(word)) return false
+    if (index > 0 && PATRONYMIC_PARTICLES.has(words[index - 1])) return true
+    const next = words[index + 1]
+    return next !== undefined && /^[a-z]/.test(next) && !whole.has(next) && !SLUG_EVERYDAY_WORDS.has(next) && !known.has(next) && !endsBefore.has(next)
+  })
+  return runsOn ? undefined : person
+}
+
+/** ENG-2456 — beside {@link NAMED_PERSON_PAGE_PORTRAIT}: its own page names the person only in part ({@link pagePortraitPersonInPart}). */
+export const PAGE_NAMES_PERSON_IN_PART = 'page_names_person_in_part'
 
 /** Words that say a picture was taken at some occasion, beside {@link EVENT_NOUNS}. */
 const OCCASION = /\b(?:meets?|met|meeting|visit(?:s|ed|ing)?|attend(?:s|ed|ing)?|arriv(?:es|ed|ing)|host(?:s|ed|ing)?|receiv(?:es|ed|ing)|greet(?:s|ed|ing)?|address(?:es|ed|ing)|speak(?:s|ing)?|spoke|perform(?:s|ed|ing)?|during|premiere|gala|forum|session|panel|reception|talks)\b/

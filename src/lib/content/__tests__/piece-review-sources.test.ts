@@ -246,6 +246,25 @@ describe('why each photo — a painted deck (staging f3adcd00)', () => {
     }])
   })
 
+  it('ENG-2456 — says why the person photos were refused, where the desk recorded it', () => {
+    const slide = {
+      position: 1,
+      photo_desk: {
+        outcome: 'no_photo_passed',
+        considered: 3,
+        rejected: [
+          { candidate_id: 'vogue', failed: ['right_person'], person_check: 'page_text_does_not_name_person' },
+          { candidate_id: 'old', failed: ['right_person'] },
+          { candidate_id: 'blur', failed: ['sharpness', 'right_person'], person_check: 'matcher_does_not_confirm_person' },
+        ],
+      },
+      content_asset: { asset_type: 'ai_fallback', reason_code: 'no_semantic_image_match', reason_codes: ['photo_desk_no_photo_artwork'] },
+    }
+    expect(slidePhotoReasons(painted([slide]))[0].why).toContain(
+      'the photos found were on pages that do not name the person, did not show the right person, or were too blurry at slide size.',
+    )
+  })
+
   it('every ENG-986 refusal reads as its own sentence, and a stranger in frame is not "unidentified"', () => {
     const lines = ['photo_shows_wrong_place', 'photo_contradicts_slide', 'unnamed_person_in_frame', 'depicts_unverified_person'].map((code) => {
       const one = painted([PAINTED_SLIDES[0]])
