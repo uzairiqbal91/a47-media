@@ -7,6 +7,7 @@ import {
   selectContentReferenceUrls,
   carouselSlideDateLabel,
   formatCarouselReferenceDate,
+  placedPhotosForFates,
   selectCarouselSlideArchetype,
   storedSlideCopy,
   unresolvedCarouselPhotoReason,
@@ -838,5 +839,15 @@ describe('ENG-983 — a story picture is never grounded on a photo another slide
     // The skyline goes to the slide it scored best on; slide 2 is painted from its own copy.
     expect(refs.get(3)).toEqual([candidates[1].imageUrl])
     expect(refs.get(2)).toBeUndefined()
+  })
+})
+
+describe('ENG-2444 review — the Google fates count a photo placed only where its slide\'s photo resolved', () => {
+  it('leaves out an assignment whose slide has no real asset', () => {
+    const placed = placedPhotosForFates(
+      [{ candidateId: 'google-2-1', slidePosition: 2 }, { candidateId: 'google-3-1', slidePosition: 3 }],
+      new Map([[2, {}]]),
+    )
+    expect([...placed]).toEqual([['google-2-1', 2]])
   })
 })

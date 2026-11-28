@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  asksForRealPhoto,
   cleanPhotoSubject,
   copyWithSlidePhotoRequests,
   lastSearchForSlide,
@@ -9,6 +10,8 @@ import {
   searchAgainNote,
   slidePhotoRequestsFor,
   slidePhotoResults,
+  slideRunnerUp,
+  slidesShowingPhoto,
 } from './carousel-slide-photo-request'
 
 describe('ENG-921 — a slide\'s photo request on a repaint\'s copy', () => {
@@ -73,6 +76,8 @@ describe('ENG-1500 — a kept photo request', () => {
   it('refuses a photo that is not an https address', () => {
     // ENG-2385 — a kept portrait on an event slide keeps its hold.
     expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://page.example/a', portrait: true } })).toMatchObject({ portrait: true })
+    // ENG-2444 — and so does one its page named.
+    expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://page.example/a', pagePortrait: true } })).toMatchObject({ pagePortrait: true })
     // ENG-2402 — and so does one found under a short form of the person's name.
     expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://page.example/a', shortName: true } })).toMatchObject({ shortName: true })
     expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'data:image/png;base64,AAAA', sourceUrl: 'x' } })).toBeUndefined()
@@ -95,5 +100,48 @@ describe('photoNoteFollowed (ENG-2061)', () => {
   it('a slide painted before the deck had an anchor, told the note as its last word, follows it', () => {
     expect(photoNoteFollowed({ content_asset: { asset_type: 'typographic_fallback' }, picture_note: note }, note)).toBe(true)
     expect(photoNoteFollowed({ content_asset: { asset_type: 'typographic_fallback' }, picture_note: 'a train' }, note)).toBe(false)
+  })
+})
+
+describe('ENG-2447 — a swap reads the runner-up from the selected render only', () => {
+  const metadata = { slides: [{ position: 2, photo_desk: { outcome: 'placed', runner_ups: [{ candidate_id: 'c1', image_url: 'https://img.example/1.jpg', source_url: 'https://news.example/1', credit: 'Photo: news.example', score: 0.8 }] } }] }
+  it('a runner-up the render kept for that slide becomes a keep_photo; anything else is refused', () => {
+    expect(slideRunnerUp(metadata, 2, 'c1')).toEqual({ kind: 'keep_photo', imageUrl: 'https://img.example/1.jpg', sourceUrl: 'https://news.example/1', credit: 'Photo: news.example' })
+    expect(slideRunnerUp(metadata, 3, 'c1')).toBeNull()
+    expect(slideRunnerUp(metadata, 2, 'c2')).toBeNull()
+    expect(slideRunnerUp({ slides: [{ position: 2, photo_desk: { runner_ups: [{ candidate_id: 'c1', image_url: 'http://plain.example/x.jpg', source_url: 'https://x' }] } }] }, 2, 'c1')).toBeNull()
+    expect(slideRunnerUp(null, 2, 'c1')).toBeNull()
+  })
+})
+
+describe('ENG-2447 review — the slides already showing a photo', () => {
+  it('its main photo, its page, or a further panel', () => {
+    const metadata = { slides: [
+      { position: 1, content_asset: { asset_type: 'real_photo', source_url: 'https://a.example/p' }, photo_desk: { image_url: 'https://img.example/a.jpg', source_url: 'https://a.example/p' } },
+      { position: 3, content_asset: { asset_type: 'real_photo', source_url: 'https://c.example/p' }, photo_desk: { extra_photos: [{ image_url: 'https://img.example/x.jpg', source_url: 'https://x.example/p' }] } },
+      { position: 4, content_asset: { asset_type: 'ai_fallback' }, photo_desk: { outcome: 'no_photo_passed' } },
+    ] }
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://other.example/p' })).toEqual([1])
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/z.jpg', sourceUrl: 'https://a.example/p' })).toEqual([1])
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/x.jpg', sourceUrl: 'https://none.example' })).toEqual([3])
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/new.jpg', sourceUrl: 'https://new.example/p' })).toEqual([])
+  })
+})
+
+describe('ENG-2447 — an ask for a real photo', () => {
+  it('is read in the operator\'s words, and never in an edit of the picture that is there', () => {
+    for (const ask of [
+      'use a real photo of the Sharjah Social Services HQ', 'An authentic photo of Dhoni please', 'archival photograph of the 2011 final',
+      'find an actual photo of him', 'a real Sharjah HQ photo', 'put a photo there, not AI', 'not an AI image, a photo of the building', 'Genuine pictures only',
+      // Review of #2888 — the forms it missed.
+      'use a real-life photo of MS Dhoni on slide 2', 'Replace with a photo of the real Dhoni', 'fotografía real de Dhoni', 'une photo réelle du siège', 'صورة حقيقية للمبنى',
+    ]) expect(asksForRealPhoto(ask), ask).toBe(true)
+    for (const ask of ['make the photo brighter', 'remove the logo from the image', 'make the original image warmer', 'Dhoni lifting the trophy', 'really nice picture', '', undefined,
+      // Review of #2888 — words about the picture already there.
+      'the real problem is still the logo', 'his actual face is still blurry', 'make the actual image brighter', 'brighten the real estate image',
+      'not a real photo, just paint it', 'make it look like a real photo', 'the picture is not drawn well, fix the hands', 'the actual building still looks fake, redraw it',
+    ]) {
+      expect(asksForRealPhoto(ask), ask).toBe(false)
+    }
   })
 })

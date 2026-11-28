@@ -318,6 +318,40 @@ describe('ENG-891 — the photo desk in the context load', () => {
     expect(context!.photoDesk?.google).toEqual({ status: 'skipped', queries: [], photos: 0 })
   })
 
+  it('ENG-2444 phase 2c — a violent photo is refused unless the brand\'s Agent Config allows game and film violence; the desk gets the social reader', async () => {
+    const WS = '11111111-2222-4333-8444-555555555555'
+    const workspaceClient = (agentConfig: unknown): SupabaseClient => {
+      const rows: Record<string, unknown> = {
+        content_outputs: { id: 'output-1', carousel_copy: { slides: [1, 2, 3, 4].map((n) => ({ content: { headline: `Headline ${n}`, body: `Body copy for slide ${n}.` } })) } },
+        runs: { client_workspace_id: WS, metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel', photoPolicy: 'real_photos' } }, news: { title: 'Blue Line story', summary: 'The Blue Line opens.', date: '2026-09-20', sources: [] } },
+        client_workspaces: { agent_config: agentConfig },
+      }
+      return {
+        from: (table: string) => {
+          const chain = { select: () => chain, eq: () => chain, single: async () => ({ data: rows[table] ?? null, error: null }), maybeSingle: async () => ({ data: rows[table] ?? null, error: null }) }
+          return chain
+        },
+      } as unknown as SupabaseClient
+    }
+    const violent = { ...analysis('visual-search-image-1'), violence: true }
+    const sharpMeasurement = { width: 1600, height: 1067, dhash: 'ffffffffffffffff', sharpness: 900, window: { width: 1080, height: 945 }, coverScale: 0.89 }
+    const base = mocks.runPhotoDeskSearch.getMockImplementation()!
+    mocks.runPhotoDeskSearch.mockImplementation(async (params: Parameters<typeof base>[0]) => {
+      const result = await base(params) as { imageMatch: { analyses: unknown[] }; measured: Map<string, unknown> }
+      const match = { ...result.imageMatch, analyses: [analysis('verified-source-image-1'), violent] }
+      return { ...result, initialMatch: match, imageMatch: match, measured: new Map([...result.measured, ['visual-search-image-1', { bytes: sourcePhoto, measurement: sharpMeasurement }]]) }
+    })
+    const load = (agentConfig: unknown) => loadHtmlCarouselContext('run-1', workspaceClient(agentConfig), WS, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+    const off = await load({ carouselPhotoViolence: false })
+    expect(off!.input.slides[1].asset.photoDesk).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'visual-search-image-1', failed: ['violence'] }] })
+    expect(off!.photoDesk?.violence_allowed).toBeUndefined()
+    expect(typeof (mocks.runPhotoDeskSearch.mock.calls[0][0] as { socialPosts?: { read?: unknown } }).socialPosts?.read).toBe('function')
+    // Andre, 27 Nov: allowed unless the workspace turns it off, so a config without the setting allows it.
+    const on = await load({ customInstructions: '' })
+    expect(on!.input.slides[1].asset).toMatchObject({ assetType: 'real_photo', photoDesk: { outcome: 'placed', candidate_id: 'visual-search-image-1', checks: { violence: true } } })
+    expect(on!.photoDesk?.violence_allowed).toBe(true)
+  })
+
   it('ENG-2444 — no brief is asked on an illustrations-only deck', async () => {
     await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'illustrations_only' }), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
     expect(mocks.planBriefs).not.toHaveBeenCalled()

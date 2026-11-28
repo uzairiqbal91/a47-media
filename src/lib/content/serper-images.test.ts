@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: vi.fn() }))
 
 import { safeFetch } from '@/lib/net/safe-fetch'
-import { searchGoogleImages, serperImageCandidate } from '@/lib/content/serper-images'
+import { searchGoogleImages, serperImageCandidate, serperSocialPost } from '@/lib/content/serper-images'
 
 const image = (n: number, extra: Record<string, unknown> = {}) => ({
   title: `MS Dhoni batting ${n}`,
@@ -69,6 +69,11 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
     expect(result.status).toBe('completed')
     expect(result.photos.map((photo) => photo.imageUrl)).toEqual([1, 2, 4].map((n) => `https://img.example${n}.com/dhoni-${n}.jpg`))
     expect(result.sizes?.['https://img.example4.com/dhoni-4.jpg']).toEqual({ width: 1200, height: 800 })
+    // ENG-2444 — and every usable photo each query found, in Google's order, for the desk's per-slide picks.
+    expect(result.byQuery?.map((list) => list.map((photo) => photo.imageUrl))).toEqual([
+      [1, 2, 3].map((n) => `https://img.example${n}.com/dhoni-${n}.jpg`),
+      [1, 4, 5].map((n) => `https://img.example${n}.com/dhoni-${n}.jpg`),
+    ])
   })
 
   it('no key: skipped, never fetched', async () => {
@@ -197,5 +202,48 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
     // The budget ran out during the large searches: no any-size search starts.
     expect(safeFetch).toHaveBeenCalledTimes(2)
     expect(late.photos).toHaveLength(2)
+  })
+})
+
+describe('ENG-2444 2b follow-up — no video thumbnails', () => {
+  it('leaves out YouTube thumbnails and pages', () => {
+    expect(serperImageCandidate(image(1, { imageUrl: 'https://i.ytimg.com/vi/abc/maxresdefault.jpg' }))).toBeNull()
+    expect(serperImageCandidate(image(1, { link: 'https://www.youtube.com/watch?v=abc' }))).toBeNull()
+    expect(serperImageCandidate(image(1))).not.toBeNull()
+  })
+})
+
+describe('ENG-2444 phase 2c — Instagram and Facebook photo posts kept aside', () => {
+  beforeEach(() => vi.mocked(safeFetch).mockReset())
+
+  it('keeps a photo post (never a reel, a video, TikTok or Threads), a Facebook post with the page its address names', () => {
+    expect(serperSocialPost(image(1, { link: 'https://www.instagram.com/p/DYSXzsEjrJb/', title: 'Mattar Al Tayer said' })))
+      .toEqual({ postUrl: 'https://www.instagram.com/p/DYSXzsEjrJb/', platform: 'instagram', title: 'Mattar Al Tayer said' })
+    expect(serperSocialPost(image(1, { link: 'https://www.facebook.com/ShkHamdan/posts/mattar-al-tayer/1034194198066408/' })))
+      .toMatchObject({ platform: 'facebook', ownerHint: 'ShkHamdan' })
+    for (const link of [
+      'https://www.instagram.com/reel/abc/',
+      'https://www.facebook.com/dubaionetv/videos/x/1663968588699953/',
+      'https://www.tiktok.com/@a/video/1',
+      'https://www.threads.net/@a/post/1',
+      'https://www.instagram.com/mattaraltayer/',
+      'https://www.example1.com/story-1',
+    ]) expect(serperSocialPost(image(1, { link }))).toBeNull()
+    expect(serperSocialPost(image(1, { link: 'https://www.instagram.com/p/abc/', imageWidth: 300, imageHeight: 300 }))).toBeNull()
+    // Review — a malformed %-escape in the page name keeps it as written, never throws.
+    expect(serperSocialPost(image(1, { link: 'https://www.facebook.com/%E0%A4%A/posts/1/' }))).toMatchObject({ platform: 'facebook', ownerHint: '%E0%A4%A' })
+  })
+
+  it('each query\'s posts come back aligned with the queries, never as photos', async () => {
+    const post = image(9, { link: 'https://www.instagram.com/p/POST9/', imageUrl: 'https://lookaside.instagram.com/seo/google_widget/crawler/?media_id=9' })
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(apiResponse([image(1), image(2), image(3), post]))
+      .mockResolvedValueOnce(apiResponse([image(4), image(5), image(6)]))
+    const result = await searchGoogleImages({ queries: ['Mattar Al Tayer', 'RTA Dubai'], limit: 6, apiKey: 'k' })
+    expect(result.photos.map((photo) => photo.sourceUrl)).not.toContain('https://www.instagram.com/p/POST9/')
+    expect(result.socialByQuery).toEqual([[{ postUrl: 'https://www.instagram.com/p/POST9/', platform: 'instagram', title: 'MS Dhoni batting 9' }], []])
+    vi.mocked(safeFetch).mockReset()
+    vi.mocked(safeFetch).mockResolvedValue(apiResponse([image(1), image(2), image(3)]))
+    expect((await searchGoogleImages({ queries: ['x query'], limit: 3, apiKey: 'k' })).socialByQuery).toBeUndefined()
   })
 })

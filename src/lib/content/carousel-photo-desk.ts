@@ -12,6 +12,9 @@ import {
   entityNamesAlign,
   isSourceVideoStillCandidate,
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
+  isPortraitPlacement,
+  NAMED_PERSON_PAGE_PORTRAIT,
+  PAGE_NAMES_PERSON_IN_PART,
   NAMED_PERSON_PORTRAIT,
   PERSON_NAMED_BY_SHORT_NAME,
   readableAddress,
@@ -45,7 +48,9 @@ import type { PictureBriefKind } from '@/lib/content/carousel-picture-brief'
  *  - nothing unsafe (the matcher's `unsafe` flag), no paid stock library;
  *  - ENG-2444 phase 2b: no collage (the matcher's `collage` flag); a photo refused on one slide for WHO it
  *    shows is refused on every slide but a named-person slide whose own check passes it; and a photo of people
- *    never goes on a slide that names no one and whose picture brief is not of a person, a scene or an event.
+ *    never goes on a slide that names no one and whose picture brief is not of a person, a scene or an event;
+ *  - ENG-2444 phase 2c: no violence (the matcher's `violence` flag: a weapon aimed or fired, blood, a fight, an
+ *    explosion with people, game and film scenes included) unless the brand allows game and film violence.
  */
 
 /**
@@ -319,7 +324,7 @@ export function photoFitsWindow(photo: { width: number; height: number }, window
 export const pageTextNames = textNamesPerson
 
 export type RightPersonVerdict =
-  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT | typeof PERSON_NAMED_BY_SHORT_NAME }
+  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT | typeof PERSON_NAMED_BY_SHORT_NAME | typeof NAMED_PERSON_PAGE_PORTRAIT }
   | { pass: false; code: 'page_text_does_not_name_person' | 'matcher_does_not_confirm_person' }
 
 /**
@@ -350,6 +355,16 @@ export function rightPersonCheck(params: {
    * sure it is of them, as `entityMatch` (a share of everyone the slide names) cannot say.
    */
   namedPersonPortrait?: boolean
+  /**
+   * ENG-2444 — the gate passed this frame as a plain portrait on a slide naming no event, found by its own page
+   * (`named_person_page_portrait`): no name was read off it, so its page naming the person is all there is. Held.
+   */
+  namedPersonPagePortrait?: boolean
+  /**
+   * ENG-2456 — and its own source names the person only in part (`page_names_person_in_part`): its page cannot name them,
+   * so it rests on a second site's photo of the same face, compared before it is placed (`settlePagePortraits`). Held.
+   */
+  pagePortraitInPart?: boolean
 }): RightPersonVerdict {
   if (params.operatorSupplied) return { pass: true, code: 'operator_supplied' }
   // ENG-889 — the classifier's identity names (a person, or a name it could not rule out): the
@@ -361,11 +376,17 @@ export function rightPersonCheck(params: {
   if (!showsPeople) return { pass: true, code: 'faceless_related_image' }
   const requirement = params.requirement
   const named = people.map((person) => pageAndReadingName(requirement, person, params.pageText, detected, params.addresses)).filter((entry) => entry.named)
-  if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
+  if (named.length === 0) {
+    return params.namedPersonPagePortrait && params.pagePortraitInPart
+      ? { pass: true, code: NAMED_PERSON_PAGE_PORTRAIT }
+      : { pass: false, code: 'page_text_does_not_name_person' }
+  }
   const sure = params.namedPersonPortrait === true || params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH
   if (sure && named.some((entry) => entry.confirmed && !entry.shortNameOnly)) return { pass: true, code: 'page_text_and_matcher_agree' }
   // ENG-2402 — page and reading agree only by a short form of the name: placed, and held for a person's check.
   if (sure && named.some((entry) => entry.confirmed)) return { pass: true, code: PERSON_NAMED_BY_SHORT_NAME }
+  // ENG-2444 — a portrait its own page names, nothing read off it: placed, and held for a person's check.
+  if (params.namedPersonPagePortrait) return { pass: true, code: NAMED_PERSON_PAGE_PORTRAIT }
   if (params.quotedSpeakerAtThisMoment) return { pass: true, code: QUOTED_SPEAKER_AT_THIS_MOMENT }
   return params.sourceVideoFrameUnconfirmed
     ? { pass: true, code: SOURCE_VIDEO_FRAME_UNCONFIRMED }
@@ -477,13 +498,20 @@ export function candidatesOfTakenPhotos(params: {
 // ───────────────────────────── the desk ─────────────────────────────
 
 export type PhotoDeskCheck = 'size' | 'sharpness' | 'editorial_photo' | 'watermark' | 'relevance' | 'right_person' | 'unsafe' | 'paid_stock' | 'measured'
-  | typeof PHOTO_IS_COLLAGE | typeof PERSON_REFUSED_ON_ANOTHER_SLIDE | typeof PERSON_ON_NON_PERSON_SLIDE
+  | typeof PHOTO_IS_COLLAGE | typeof PERSON_REFUSED_ON_ANOTHER_SLIDE | typeof PERSON_ON_NON_PERSON_SLIDE | typeof PHOTO_SHOWS_VIOLENCE
 
 /**
  * ENG-2444 phase 2b — the matcher read the photo as a collage (two or more photos or panels, a split screen, a grid,
  * a graphic with photo insets): refused for every slide (phase 3 will crop the right panel out instead).
  */
 export const PHOTO_IS_COLLAGE = 'collage'
+/**
+ * ENG-2444 phase 2c (Andre, 27 Nov) — the matcher read violence in the frame (a weapon aimed or fired, blood, a fight,
+ * an explosion with people; a game's or a film's scene too): refused for every slide unless the brand's Agent Config
+ * allows game and film violence in carousel photos (`agent_config.carouselPhotoViolence`, default ON since Andre's 27 Nov call; only an explicit off refuses). The operator's
+ * own photos are exempt.
+ */
+export const PHOTO_SHOWS_VIOLENCE = 'violence'
 /**
  * ENG-2444 phase 2b — one person check for the whole carousel. Production: run e89361e5 (GTA 6) placed a Gulf News
  * collage of Rupa Biswas Sen on slide 6, whose words only say "Sen" (`no_person_named`), after the right-person check
@@ -611,11 +639,17 @@ export function offDeskPairsWithoutPersonRefusals<S extends { slidePosition: num
   refusals: ReadonlyMap<string, PersonRefusal>
   requirementFor: (position: number) => Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities'> | undefined
   briefKindFor?: (position: number) => PictureBriefKind | undefined
-  analysisFor: (candidateId: string) => Pick<CarouselImageAnalysis, 'depictsIdentifiablePeople' | 'prominentPeople' | 'collage'> | undefined
+  analysisFor: (candidateId: string) => Pick<CarouselImageAnalysis, 'depictsIdentifiablePeople' | 'prominentPeople' | 'collage' | 'violence'> | undefined
   exempt?: (candidateId: string) => boolean
+  /** ENG-2444 phase 2c — the brand allows game and film violence: a violent frame is not refused. */
+  allowViolence?: boolean
+  /** ENG-2444 phase 2c — the operator's own photos: the only ones exempt from the violence check (not `exempt`'s others). */
+  operatorPhoto?: (candidateId: string) => boolean
 }): S[] {
   const gatePassed = new Set(params.gateResults.filter((gate) => gate.passed).map((gate) => `${gate.slidePosition}:${gate.candidateId}`))
   return params.scores.filter((score) => {
+    // Violence first, as on the desk: a video still or an unknown candidate is refused too, unless the brand allows it.
+    if (!params.allowViolence && params.analysisFor(score.candidateId)?.violence && !params.operatorPhoto?.(score.candidateId)) return false
     if (params.exempt?.(score.candidateId)) return true
     // Review: a collage is refused off the desk too, as on it.
     if (params.analysisFor(score.candidateId)?.collage) return false
@@ -657,33 +691,121 @@ export type PhotoDeskRecord =
       /** Another candidate was the same photo (dHash) and was kept off the other slides. */
       duplicates?: string[]
       subject_repeat_penalty?: true
+      /**
+       * ENG-2444 (Andre, 27 Nov) — a portrait its page names, nobody recognising the face: confirmed by a second site's
+       * photo the matcher judged the same person (`named_person_page_portrait`). The other photo and its site.
+       */
+      corroborated_by?: { candidate_id: string; site: string }
       /** ENG-1841 — this slide's first photo showed what another slide's shows; this one replaced it. */
       scene_repeat?: PhotoSceneRepeatNote
       /**
        * ENG-1893 — the further photos picked for the slide's other panels (`pickExtraPanelPhotos`),
        * each passed by the desk for this slide. A repaint keeps them off its other slides.
        */
-      extra_photos?: Array<{ candidate_id: string; image_url?: string; source_url: string; outlet?: string; named_person_portrait?: true }>
+      extra_photos?: Array<{ candidate_id: string; image_url?: string; source_url: string; outlet?: string; named_person_portrait?: true; named_person_page_portrait?: true }>
       /**
        * ENG-1893 — a still from the deck's own video that another slide's shot also shows: no other photo
        * was left. `other_moment`: a different frame of that shot (another gesture or expression; Andre,
        * 5 Nov: "other moments, same shot"); `true`: the very frame another slide shows, none being left.
        */
       reused_still?: true | 'other_moment'
+      /**
+       * ENG-2447 (phase 5) — up to {@link MAX_RUNNER_UPS} other photos the desk passed for this slide, best first: the
+       * reviewer swaps one in with one tap (no new search; `keep_photo`). Never one whose person a person must check.
+       */
+      runner_ups?: PhotoRunnerUp[]
     }
   | {
       outcome: 'no_photo_passed'
       considered: number
-      rejected: Array<{ candidate_id: string; source_url?: string; failed: PhotoDeskCheck[]; person_refused_on?: PersonRefusal }>
+      /** ENG-2456 — `person_check`: why the right-person check refused it (`RightPersonVerdict`'s code), for the review. */
+      rejected: Array<{ candidate_id: string; source_url?: string; failed: PhotoDeskCheck[]; person_check?: string; person_refused_on?: PersonRefusal; reading?: PersonPhotoReading }>
       /**
        * ENG-2245 — the photos found for this slide that never reached the desk's checks, and why (a gate refusal's
        * codes, or the match score under the bar): "0 considered" is never silent. Count, and up to 4 examples.
        */
       screened_out?: number
-      screened?: Array<{ candidate_id: string; source_url?: string; why: string[] }>
+      screened?: Array<{ candidate_id: string; source_url?: string; why: string[]; reading?: PersonPhotoReading }>
       /** ENG-1841 — this slide's photo showed what another slide's shows, and no other photo passed. */
       scene_repeat?: PhotoSceneRepeatNote
     }
+
+/** ENG-2447 — a photo the reviewer may swap onto a slide: everything a `keep_photo` needs, and its score. */
+export interface PhotoRunnerUp {
+  candidate_id: string
+  image_url: string
+  source_url: string
+  outlet?: string
+  credit?: string
+  score: number
+}
+
+/** ENG-2447 — the most runner-up photos kept per slide. */
+export const MAX_RUNNER_UPS = 3
+
+/** ENG-2447 — the person codes a swap would lose: a runner-up carrying one is never offered (a swap places it as is). */
+const SWAP_PERSON_DOUBT: ReadonlySet<string> = new Set([NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, NAMED_PERSON_PAGE_PORTRAIT, SOURCE_VIDEO_FRAME_UNCONFIRMED])
+
+/**
+ * ENG-2447 — the photos to offer as swaps for a slide: those the desk PASSED for it, best scored first, never the placed
+ * photo or a copy of it, never one placed on any slide (`taken`, the extra panels included), never two copies of one
+ * photo, never the operator's own (`excluded`), never one whose person a person would have to check. PURE.
+ */
+export function pickRunnerUps(params: {
+  position: number
+  placedId: string
+  verdicts: ReadonlyArray<Pick<PhotoDeskPairVerdict, 'slidePosition' | 'candidateId' | 'pass' | 'checks'>>
+  scoreOf: (candidateId: string) => { total: number; codes: readonly string[] } | undefined
+  groupOf: (candidateId: string) => string
+  taken: ReadonlySet<string>
+  excluded: (candidateId: string) => boolean
+  max?: number
+}): string[] {
+  // Review of #2887 — never a copy (or the same scene) of the placed photo or of any photo on another slide.
+  const groups = new Set([params.groupOf(params.placedId), ...[...params.taken].map((id) => params.groupOf(id))])
+  const picks: string[] = []
+  const options = params.verdicts
+    .filter((verdict) => verdict.slidePosition === params.position && verdict.pass && verdict.candidateId !== params.placedId)
+    .filter((verdict) => !params.taken.has(verdict.candidateId) && !params.excluded(verdict.candidateId))
+    .filter((verdict) => !SWAP_PERSON_DOUBT.has(String(verdict.checks.right_person)))
+    .flatMap((verdict) => {
+      const score = params.scoreOf(verdict.candidateId)
+      return score && !score.codes.some((code) => SWAP_PERSON_DOUBT.has(code)) ? [{ id: verdict.candidateId, total: score.total }] : []
+    })
+    .sort((a, b) => b.total - a.total)
+  for (const option of options) {
+    if (picks.length >= (params.max ?? MAX_RUNNER_UPS)) break
+    const group = params.groupOf(option.id)
+    if (groups.has(group)) continue
+    groups.add(group)
+    picks.push(option.id)
+  }
+  return picks
+}
+
+/**
+ * ENG-2444 — what the matcher read off a photo of people refused on a named-person slide, kept on the slide's photo desk
+ * record (`reading`), these photos listed before the other refusals. Staging cdd9b9aa (27 Nov): two Business Year photos
+ * were refused on Mattar Al Tayer's slide with nothing on the record to say why; read again offline, Google's large images
+ * for that page were the sidebar portraits of other interviewees, each read as "not him" (`named_portrait` 0), which
+ * alone kept a stranger's face off the slide: a page's caption is no proof of whose face a found image is.
+ */
+export interface PersonPhotoReading {
+  /** The names the matcher read off the frame (at most 6). */
+  entities: string[]
+  /** How many main people it counted. */
+  prominent_people?: number
+  /** Whether it saw anyone identifiable. */
+  identifiable_people: boolean
+  /** Its share of the slide's names it saw. */
+  entity_match?: number
+  /** Its own `named_portrait` answer (0..1), when the slide was asked. */
+  named_portrait?: number
+  /** That answer made it a portrait candidate BEFORE the gate (the gate then refused it): never a portrait placement. */
+  portrait_candidate?: true
+  /** Its reason, at most 200 characters. */
+  rationale?: string
+}
 
 /** ENG-1841 — why a slide gave up the photo it was first given: it repeated slide `of`'s picture. */
 export interface PhotoSceneRepeatNote {
@@ -692,7 +814,7 @@ export interface PhotoSceneRepeatNote {
   subject?: string
 }
 
-const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editorial_photo', 'watermark', 'unsafe', 'paid_stock', 'relevance', 'right_person', PHOTO_IS_COLLAGE, PERSON_ON_NON_PERSON_SLIDE, PERSON_REFUSED_ON_ANOTHER_SLIDE]
+const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editorial_photo', 'watermark', 'unsafe', 'paid_stock', 'relevance', 'right_person', PHOTO_IS_COLLAGE, PHOTO_SHOWS_VIOLENCE, PERSON_ON_NON_PERSON_SLIDE, PERSON_REFUSED_ON_ANOTHER_SLIDE]
 
 /** ENG-2402 — a candidate's page and file addresses, as their paths read ("/culture/rupa-biswas-roy-profile"). */
 function candidateAddresses(candidate: Pick<CarouselImageCandidate, 'imageUrl' | 'sourceUrl'>): string {
@@ -705,9 +827,9 @@ function candidateAddresses(candidate: Pick<CarouselImageCandidate, 'imageUrl' |
  */
 export function checkPhotoForSlide(params: {
   slidePosition: number
-  candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl' | 'sourceUrl'> & { pageText?: string }
+  candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl' | 'sourceUrl'> & Partial<Pick<CarouselImageCandidate, 'photoFix'>> & { pageText?: string }
   score: Pick<CarouselSlideImageScore, 'totalScore' | 'entityMatch' | 'ownMaterial'> & { reasonCodes?: string[] }
-  analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'watermarked' | 'entities' | 'depictsIdentifiablePeople'> & Partial<Pick<CarouselImageAnalysis, 'prominentPeople' | 'collage'>> & { unsafe?: boolean } | undefined
+  analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'watermarked' | 'entities' | 'depictsIdentifiablePeople'> & Partial<Pick<CarouselImageAnalysis, 'prominentPeople' | 'collage' | 'violence'>> & { unsafe?: boolean } | undefined
   measurement: CandidatePhotoMeasurement | undefined
   /** The slide's window in slide pixels; absent for a slide with no measured picture box. */
   window?: { width: number; height: number }
@@ -716,6 +838,8 @@ export function checkPhotoForSlide(params: {
   operatorSupplied?: boolean
   /** ENG-2444 phase 2b — the slide's picture brief kind, when it has a brief. */
   briefKind?: PictureBriefKind
+  /** ENG-2444 phase 2c — the brand allows game and film violence in carousel photos (default: refused). */
+  allowViolence?: boolean
 }): PhotoDeskPairVerdict {
   const failed: PhotoDeskCheck[] = []
   const checks: Record<string, unknown> = {}
@@ -731,8 +855,14 @@ export function checkPhotoForSlide(params: {
     // Measured at THIS slide's window size when the desk measured it there (else the largest window).
     const sharpness = m.sharpnessByWindow?.[photoWindowKey(window)] ?? m.sharpness
     const threshold = isSourceVideoStillCandidate(params.candidate) ? PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL : PHOTO_DESK_MIN_SHARPNESS
-    const sharp = sharpness >= threshold
-    checks.sharpness = { score: sharpness, threshold, pass: sharp, window: photoWindowKey(window) }
+    // ENG-2445 — a photo the fix round mended is made at 2K and checked against its original: with no enlargement left
+    // for the slide, its softness is the scene's own (staging dc390868: a crisp portrait before a soft stage read 33).
+    // Review of #2881 — only a mend whose original was not itself too soft (`soft`), and only when the slide enlarges
+    // it not at all (the raw scale: the recorded one is rounded).
+    const rawCoverScale = Math.max(window.width / Math.max(1, m.width), window.height / Math.max(1, m.height))
+    const mendedUnenlarged = params.candidate.photoFix !== undefined && params.candidate.photoFix.soft !== true && rawCoverScale < 1
+    const sharp = sharpness >= threshold || mendedUnenlarged
+    checks.sharpness = { score: sharpness, threshold, pass: sharp, window: photoWindowKey(window), ...(mendedUnenlarged ? { mended: true } : {}) }
     if (!sharp) failed.push('sharpness')
   }
   // A product's own logo or screenshot, on a match that allowed it, counts as the story's photo.
@@ -749,6 +879,10 @@ export function checkPhotoForSlide(params: {
   const collage = params.analysis?.collage === true
   checks.collage = collage
   if (collage) failed.push(PHOTO_IS_COLLAGE)
+  // ENG-2444 phase 2c — violence, unless the brand allows it (recorded either way).
+  const violence = params.analysis?.violence === true
+  checks.violence = violence
+  if (violence && !params.allowViolence) failed.push(PHOTO_SHOWS_VIOLENCE)
   const stock = isPaidStockUrl(params.candidate.imageUrl) || isPaidStockUrl(params.candidate.sourceUrl)
   checks.paid_stock = stock
   if (stock) failed.push('paid_stock')
@@ -769,6 +903,8 @@ export function checkPhotoForSlide(params: {
     quotedSpeakerAtThisMoment: isSourceVideoStillCandidate(params.candidate)
       && params.score.reasonCodes?.includes(QUOTED_SPEAKER_AT_THIS_MOMENT) === true,
     namedPersonPortrait: params.score.reasonCodes?.includes(NAMED_PERSON_PORTRAIT) === true,
+    namedPersonPagePortrait: params.score.reasonCodes?.includes(NAMED_PERSON_PAGE_PORTRAIT) === true,
+    pagePortraitInPart: params.score.reasonCodes?.includes(PAGE_NAMES_PERSON_IN_PART) === true,
   })
   checks.right_person = person.code
   if (!person.pass) failed.push('right_person')
@@ -845,7 +981,7 @@ export function placedPhotoOutlet(
 
 /** The desk's record for a photo it placed (or the operator placed): source, why, and the checks. */
 export function placedPhotoRecord(params: {
-  assignment: Pick<CarouselImageAssignment, 'candidateId' | 'totalScore' | 'semanticRelevance' | 'entityMatch' | 'sameEvent'>
+  assignment: Pick<CarouselImageAssignment, 'candidateId' | 'totalScore' | 'semanticRelevance' | 'entityMatch' | 'sameEvent'> & Partial<Pick<CarouselImageAssignment, 'corroboratedBy'>>
   candidate: Pick<CarouselImageCandidate, 'sourceUrl' | 'imageUrl' | 'outlet'> & Partial<Pick<CarouselImageCandidate, 'sourceName' | 'kept'>>
   verdict: PhotoDeskPairVerdict | undefined
   operatorSupplied?: boolean
@@ -874,6 +1010,7 @@ export function placedPhotoRecord(params: {
     ...(params.duplicates?.length ? { duplicates: params.duplicates } : {}),
     ...(params.subjectRepeatPenalty ? { subject_repeat_penalty: true as const } : {}),
     ...(params.reusedStill ? { reused_still: params.reusedStill } : {}),
+    ...(assignment.corroboratedBy ? { corroborated_by: { candidate_id: assignment.corroboratedBy.candidateId, site: assignment.corroboratedBy.site } } : {}),
   }
 }
 
@@ -952,6 +1089,10 @@ export function assignWithPhotoDesk(params: {
   screened?: ReadonlyArray<{ slidePosition: number; candidateId: string; why: string[] }>
   /** ENG-2444 phase 2b — each slide's picture brief kind, for the slides that have a brief. */
   briefKindFor?: (position: number) => PictureBriefKind | undefined
+  /** ENG-2444 — every scored pair, gate-refused included: a named-person slide's refused person photos record their reading. */
+  scores?: ReadonlyArray<CarouselSlideImageScore>
+  /** ENG-2444 phase 2c — the brand allows game and film violence in carousel photos. */
+  allowViolence?: boolean
 }): {
   assignments: CarouselImageAssignment[]
   verdicts: PhotoDeskPairVerdict[]
@@ -979,6 +1120,7 @@ export function assignWithPhotoDesk(params: {
       minScore: params.minScore,
       operatorSupplied: candidate ? params.isOperatorCandidate?.(candidate) === true : false,
       briefKind: params.briefKindFor?.(score.slidePosition),
+      ...(params.allowViolence ? { allowViolence: true } : {}),
     })
   })
   // ENG-2444 phase 2b — one person check for the whole carousel: a photo refused on one slide for who it shows is
@@ -1005,7 +1147,7 @@ export function assignWithPhotoDesk(params: {
   const subjectOf = (candidateId: string) => photoSubjectKey(analysisById.get(candidateId))
   let assignments = assignCarouselImages(params.slides, params.candidates, passing, params.minScore, duplicates)
   // ENG-2385 — a portrait in place of an event's photo never marks down, or moves, another slide's photo.
-  const penalised = subjectRepeatPenalties({ assignments: assignments.filter((assignment) => !assignment.reasonCodes.includes(NAMED_PERSON_PORTRAIT)), subjectOf })
+  const penalised = subjectRepeatPenalties({ assignments: assignments.filter((assignment) => !isPortraitPlacement(assignment.reasonCodes)), subjectOf })
   if (penalised.size > 0) {
     // Soft: every pair here already passed the bar on its own merits, so the re-run takes them all
     // (threshold 0) and the penalty only reorders preference — it never drops a slide's sole
@@ -1070,21 +1212,51 @@ export function assignWithPhotoDesk(params: {
       reusedStill: reused.get(assignment.slidePosition),
     }))
   }
+  const scoreByPair = new Map((params.scores ?? []).map((score) => [`${score.slidePosition}:${score.candidateId}`, score]))
+  /** ENG-2444 — the matcher's reading of a photo of people on a named-person slide (undefined for any other). */
+  const readingOf = (position: number, candidateId: string): PersonPhotoReading | undefined => {
+    const analysis = analysisById.get(candidateId)
+    if (requirementByPosition.get(position)?.kind !== 'named_person' || !photoShowsPerson(analysis)) return undefined
+    const score = scoreByPair.get(`${position}:${candidateId}`)
+    return {
+      entities: analysis!.entities.slice(0, 6),
+      ...(analysis!.prominentPeople !== undefined ? { prominent_people: analysis!.prominentPeople } : {}),
+      identifiable_people: analysis!.depictsIdentifiablePeople,
+      ...(score ? { entity_match: score.entityMatch } : {}),
+      ...(score?.namedPortraitReading !== undefined ? { named_portrait: score.namedPortraitReading } : {}),
+      ...(score?.namedPortrait ? { portrait_candidate: true as const } : {}),
+      // Cut by code points, never inside a character (Arabic, emoji).
+      ...(score?.rationale ? { rationale: Array.from(score.rationale).slice(0, 200).join('') } : {}),
+    }
+  }
+  const withReading = <T extends object>(entry: T, position: number, candidateId: string): T & { reading?: PersonPhotoReading } => {
+    const reading = readingOf(position, candidateId)
+    return reading ? { ...entry, reading } : entry
+  }
   for (const slide of params.slides) {
     if (records.has(slide.position)) continue
+    // ENG-2444 — the photos of people first (in their order), as in `screened`: the four examples are where a refused face is looked for.
     const rejected = verdicts
       .filter((verdict) => verdict.slidePosition === slide.position && !verdict.pass)
+      .map((verdict, index) => ({ verdict, index, person: readingOf(slide.position, verdict.candidateId) !== undefined }))
+      .sort((a, b) => Number(b.person) - Number(a.person) || a.index - b.index)
+      .map((entry) => entry.verdict)
       .slice(0, 4)
       .map((verdict) => {
         const refusedOn = verdict.failed.includes(PERSON_REFUSED_ON_ANOTHER_SLIDE) ? personRefused.get(verdict.candidateId) : undefined
-        return {
+        return withReading({
           candidate_id: verdict.candidateId,
           source_url: candidateById.get(verdict.candidateId)?.sourceUrl,
           failed: verdict.failed,
+          ...(verdict.failed.includes('right_person') && typeof verdict.checks.right_person === 'string' ? { person_check: verdict.checks.right_person } : {}),
           ...(refusedOn ? { person_refused_on: refusedOn } : {}),
-        }
+        }, slide.position, verdict.candidateId)
       })
+    // ENG-2444 — the photos of people first: the four examples are where a refused face is looked for.
     const screened = (params.screened ?? []).filter((pair) => pair.slidePosition === slide.position)
+      .map((pair, index) => ({ pair, index, person: readingOf(slide.position, pair.candidateId) !== undefined }))
+      .sort((a, b) => Number(b.person) - Number(a.person) || a.index - b.index)
+      .map((entry) => entry.pair)
     records.set(slide.position, {
       outcome: 'no_photo_passed',
       considered: verdicts.filter((verdict) => verdict.slidePosition === slide.position).length,
@@ -1092,7 +1264,7 @@ export function assignWithPhotoDesk(params: {
       ...(screened.length > 0
         ? {
             screened_out: screened.length,
-            screened: screened.slice(0, 4).map((pair) => ({ candidate_id: pair.candidateId, source_url: candidateById.get(pair.candidateId)?.sourceUrl, why: pair.why })),
+            screened: screened.slice(0, 4).map((pair) => withReading({ candidate_id: pair.candidateId, source_url: candidateById.get(pair.candidateId)?.sourceUrl, why: pair.why }, slide.position, pair.candidateId)),
           }
         : {}),
     })
@@ -1107,7 +1279,7 @@ export function assignWithPhotoDesk(params: {
  * COULD take either) — across deals, only the photos (`groupOf`) a slide dealt elsewhere does take are held back.
  */
 export function withPortraitsOffPhotos<S extends { candidateId: string; reasonCodes: string[] }>(eligible: S[], groupOf: (candidateId: string) => string, takenElsewhere: ReadonlySet<string>): S[] {
-  return eligible.filter((score) => !score.reasonCodes.includes(NAMED_PERSON_PORTRAIT) || !takenElsewhere.has(groupOf(score.candidateId)))
+  return eligible.filter((score) => !isPortraitPlacement(score.reasonCodes) || !takenElsewhere.has(groupOf(score.candidateId)))
 }
 
 /**
@@ -1122,7 +1294,7 @@ export function dealDeskThenOthers<S extends { slidePosition: number; candidateI
   /** Absent: every picture slide is on the desk. */
   dealOthers?: (desk: D) => CarouselImageAssignment[]
 }): { desk: D; others: CarouselImageAssignment[] } {
-  const isPortrait = (score: { reasonCodes: string[] }) => score.reasonCodes.includes(NAMED_PERSON_PORTRAIT)
+  const isPortrait = (score: { reasonCodes: string[] }) => isPortraitPlacement(score.reasonCodes)
   const { dealOthers } = params
   const dry = dealOthers && params.eligible.some((score) => isPortrait(score) && params.deskPositions.has(score.slidePosition))
     ? params.deal(params.eligible.filter((score) => !isPortrait(score)))
@@ -1140,7 +1312,7 @@ export function dealDeskThenOthers<S extends { slidePosition: number; candidateI
  * nothing, so every round (the web, the wider one, Pexels) still looks for the event's own.
  */
 export function slidesWithTheirOwnPhoto(assignments: ReadonlyArray<Pick<CarouselImageAssignment, 'slidePosition' | 'reasonCodes'>>): number[] {
-  return assignments.filter((assignment) => !assignment.reasonCodes.includes(NAMED_PERSON_PORTRAIT)).map((assignment) => assignment.slidePosition)
+  return assignments.filter((assignment) => !isPortraitPlacement(assignment.reasonCodes)).map((assignment) => assignment.slidePosition)
 }
 
 // ───────────────────────────── one photo per panel (ENG-1893) ─────────────────────────────
@@ -1190,7 +1362,7 @@ export function pickExtraPanelPhotos(params: {
   const photoOf = (id: string) => params.samePhoto.get(id) ?? id
   const groupOf = (id: string) => params.deckGroups.get(id) ?? id
   // ENG-2385 — a portrait of the person and a photo of the event never share a slide's panels.
-  const portraits = new Set(params.eligible.filter((score) => score.reasonCodes?.includes(NAMED_PERSON_PORTRAIT)).map((score) => `${score.slidePosition}:${score.candidateId}`))
+  const portraits = new Set(params.eligible.filter((score) => isPortraitPlacement(score.reasonCodes)).map((score) => `${score.slidePosition}:${score.candidateId}`))
   const admitted = new Map(params.eligible.map((score) => [`${score.slidePosition}:${score.candidateId}`, score.totalScore]))
   const passed = params.verdicts.filter((verdict) => verdict.pass && admitted.has(`${verdict.slidePosition}:${verdict.candidateId}`))
   /** Each slide's photo groups (its main photo, then what it took here). */
