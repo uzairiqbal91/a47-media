@@ -2,6 +2,7 @@
 
 import type { AutomationWithRelations } from '@/types/database'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
+import { currentRunNote } from '@/lib/automation/slot-note'
 import { makesLabel, readAutomationOutput } from '@/lib/automation/output-type-labels'
 import { Trash2, Clock, Play, Loader2, Pencil } from 'lucide-react'
 
@@ -27,7 +28,8 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
   const makesAd = output.type === 'ad'
   const makesVideo = output.type === 'ad' || output.type === 'story'
   const outputBadge = makesLabel(output)
-  const skipNote = automation.last_run_note?.trim() || null
+  // ENG-2438: a scheduled run's "waiting" note reads in the past tense once its hour has gone.
+  const skipNote = currentRunNote(automation)
   const didNotStart = Boolean(skipNote && /^(This ad did not run|This post did not run|This story video did not run)/.test(skipNote))
   const failedLine = skipNote && !didNotStart ? skipNote : null
   const waitingUntil = isActive && makesVideo && automation.ad_wait_next_at && !didNotStart

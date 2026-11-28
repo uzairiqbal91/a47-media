@@ -14,7 +14,8 @@ const ads = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: vi.fn() }))
-vi.mock('@/lib/automation/scheduler', () => ({
+vi.mock('@/lib/automation/scheduler', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/automation/scheduler')>()),
   getDueAutomations: vi.fn(async () => due.rows),
 }))
 vi.mock('@/lib/automation/agent-runner', () => ({
@@ -342,6 +343,60 @@ describe('automation cron cycle', () => {
       vi.mocked(ownerMayRun).mockResolvedValueOnce('review_only')
       await send()
       expect(runWorkspaceAgentTurn).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('ENG-2438 a held-up scheduled slot says why', () => {
+    const slotRow = (over: Record<string, unknown> = {}) => ({
+      ...adRow(),
+      name: 'Daily carousel',
+      output_type: 'post',
+      selection_criteria: { instruction: 'Make a carousel.' },
+      schedule_type: 'daily',
+      schedule_time: '06:15:00',
+      timezone: 'Asia/Kuala_Lumpur',
+      last_run_at: '2026-11-26T09:08:43.843Z',
+      ...over,
+    })
+    const WAITING = 'Scheduled run for 06:15 on 27 Nov (Asia/Kuala_Lumpur) is waiting: the brand voice could not be read.'
+      + ' It tries again every minute until 07:15.'
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('a slot whose lens read fails stays unclaimed and notes why', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-26T22:15:50Z') })
+      const svc = client()
+      vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+      due.rows = [slotRow()]
+      lens.result = { ok: false }
+      await send()
+      expect(svc.updates).toEqual([{ last_run_note: WAITING }])
+      expect(runWorkspaceAgentTurn).not.toHaveBeenCalled()
+    })
+
+    it('the same slot, claimed later, says it started late and why', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-26T22:31:50Z') })
+      const svc = client()
+      vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+      due.rows = [slotRow({ last_run_note: WAITING })]
+      await send()
+      expect(svc.updates[0]).toMatchObject({ last_run_at: '2026-11-26T22:31:50.000Z' })
+      expect(svc.updates[1]).toEqual({
+        last_run_note: 'Scheduled run for 06:15 on 27 Nov (Asia/Kuala_Lumpur) started late, at 06:31: the brand voice could not be read.',
+      })
+      expect(runWorkspaceAgentTurn).toHaveBeenCalledOnce()
+    })
+
+    it('an on-time run leaves no slot note behind and writes nothing extra', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-26T22:15:50Z') })
+      const svc = client()
+      vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+      due.rows = [slotRow()]
+      await send()
+      expect(svc.updates[0]).toMatchObject({ last_run_at: '2026-11-26T22:15:50.000Z' })
+      expect(svc.updates.some((u) => 'last_run_note' in u)).toBe(false)
     })
   })
 })

@@ -5,6 +5,7 @@ import { failedAdGenerationNote } from '@/lib/automation/ad-video-failed'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { isVariety } from '@/lib/automation/variety'
+import { currentRunNote, isSlotNote, missedSlotNote, settleSlotNoteOnClaim, type SlotRow } from '@/lib/automation/slot-note'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { ownerMayRun } from '@/lib/automation/owner-may-run'
 import { runWorkspaceAgentTurn, type AgentTurnOutcome } from '@/lib/automation/agent-runner'
@@ -949,7 +950,7 @@ async function claimAutomation(
   const twoMinutesAgo = new Date(Date.now() - TWO_MINUTES_MS)
   const { data: fresh } = await serviceClient
     .from('automations')
-    .select('last_run_at, run_count')
+    .select('*')
     .eq('id', automationId)
     .single()
   if (fresh?.last_run_at && new Date(fresh.last_run_at) > twoMinutesAgo) {
@@ -980,6 +981,8 @@ async function claimAutomation(
       ),
     }
   }
+  // ENG-2438: a Run now that covers a waiting slot settles its note too.
+  if (fresh) await settleSlotNoteOnClaim(serviceClient, fresh as SlotRow, new Date(claimedAt))
   return { ok: true, claimedAt, runCount: fresh?.run_count ?? 0 }
 }
 
@@ -1313,6 +1316,10 @@ export type AutomationRunView = AutomationSummary & {
   } | null
   /** ENG-2094: set when a post run finished without saving a draft, so "completed" is never read as success. */
   note?: string
+  /** ENG-2438: the last scheduled slot that never started, and why when the cron said. */
+  missed_run?: { due_at: string; note: string }
+  /** ENG-2438: why the current or last scheduled run is waiting or started late. */
+  schedule_note?: string
 }
 
 /** ENG-2094: what get_automation_result says for a post run that finished with nothing saved. */
@@ -1403,9 +1410,14 @@ export async function readAutomationResult(input: {
     )
     : undefined
   const note = failedNote ?? noDraftReason
+  const missedRun = missedSlotNote(automation as SlotRow)
+  const currentNote = currentRunNote(automation as SlotRow)
+  const scheduleNote = isSlotNote(currentNote) ? currentNote : null
   const result: AutomationRunView = {
     ...automationSummary(automation),
     ...(note ? { note } : {}),
+    ...(missedRun ? { missed_run: missedRun } : {}),
+    ...(scheduleNote ? { schedule_note: scheduleNote } : {}),
     result_url: failedNote ? null : resultUrlFor(input.workspaceId, output, draftId),
     task: taskRow?.id
       ? {
