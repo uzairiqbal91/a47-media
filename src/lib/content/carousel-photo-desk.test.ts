@@ -1747,6 +1747,32 @@ describe('ENG-2456 — real photos of a less-famous person (staging 067b6c43, Ru
     expect(theWeek('https://img.theweek.in/content/dam/week/images/2026/11/23/Rupa-Biswas-roy.jpg').pass).toBe(false)
   })
 
+  it('review — a bracketed name counts only as an abbreviation or a longer name, never a label or a family name', () => {
+    const withThing = (thing: string): CarouselSubjectRequirement => ({
+      ...slide1, storyEntities: [rupa, thing], entityKinds: { ...slide1.entityKinds, [carouselEntityKey(thing)]: 'organization' },
+    })
+    const at = (requirement: CarouselSubjectRequirement, image: string) => rightPersonCheck({
+      requirement, analysis: { entities: [rupa], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Rupa Biswas speaks', addresses: readableAddress(image),
+    }).pass
+    expect(at(withThing('Roy Records (Roy)'), 'https://cdn.example/rupa-biswas-roy.jpg')).toBe(false)
+    expect(at(withThing('Disco Records (album)'), 'https://cdn.example/rupa-biswas-album.jpg')).toBe(false)
+    expect(at(withThing('Saregama India (SIL)'), 'https://cdn.example/rupa-biswas-sil.jpg')).toBe(true)
+    expect(at(withThing('Saregama (Gramophone Company)'), 'https://cdn.example/rupa-biswas-gramophone-company.jpg')).toBe(true)
+  })
+
+  it('review — in a page\'s own words a one-word thing ends a name only written as an abbreviation', () => {
+    const mansour: CarouselSubjectRequirement = {
+      ...slide1, identityEntities: ['Ahmed Khalid Mansour'], protectedEntities: ['Ahmed Khalid Mansour'], storyEntities: ['Ahmed Khalid Mansour', 'Dubai', 'Grand Theft Auto VI (GTA)'],
+      entityKinds: { [carouselEntityKey('Ahmed Khalid Mansour')]: 'person', [carouselEntityKey('Dubai')]: 'place', [carouselEntityKey('Grand Theft Auto VI (GTA)')]: 'other' },
+    }
+    const page = (pageText: string) => rightPersonCheck({ requirement: mansour, analysis: { entities: ['Ahmed Khalid'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText }).pass
+    // "Ahmed Khalid Dubai" may be another man's whole name, the city a story names or not.
+    expect(page('Ahmed Khalid Dubai speaks')).toBe(false)
+    expect(pagePortraitPersonInPart(mansour, 'Khalid Dubai speaks')).toBeUndefined()
+    expect(page('Ahmed Khalid GTA fan night')).toBe(true)
+    expect(page('Ahmed Khalid Grand Theft Auto VI fan night')).toBe(true)
+  })
+
   it('a page portrait its page names only in part passes the desk, as a page portrait (held), only with that note', () => {
     const vogue = 'Rupa\'s \'Aaj Shanibar\' bombed 44 years ago. Now, it\'s playing on GTA 6\'s radio stations | Vogue India'
     const url = 'https://www.vogue.in/content/her-debut-album-bombed-42-years-ago-now-at-69-rupa-is-finally-getting-the-praise-she-deserves'

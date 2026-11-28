@@ -1323,6 +1323,29 @@ describe('ENG-2456 — a photo its page names only in part is placed only when a
     expect(result.found.gateResults.find((gate) => gate.candidateId === vogue.id)).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
     expect(result.placed[0]).toMatchObject({ candidateId: vogue.id, corroboratedBy: { candidateId: guardian.id } })
     expect(result.match.gateResults.find((gate) => gate.candidateId === vogue.id)).toMatchObject({ passed: true, reasonCodes: ['named_person_page_portrait', 'page_names_person_in_part'] })
+    expect(result.placed[0].reasonCodes).not.toContain('identity_evidence_unavailable')
+  })
+
+  it.each([
+    ['a reading that could be someone else\'s name ("Mita")', { entities: ['Mita'] }, {}],
+    ['a page of another, named occasion', {}, { pageText: 'Rupa at the Filmfare Awards ceremony | Vogue India' }],
+  ])('a face read as no one is never taken up with %s (review)', async (_, rowOver, pageOver) => {
+    const rows = JSON.parse(readAsHer(2)).candidates
+    rows[0] = { ...rows[0], entities: [], ...rowOver, slide_scores: [{ ...rows[0].slide_scores[0], entity_match: 0, named_portrait: 0.9 }] }
+    visionMock.mockResolvedValueOnce(JSON.stringify({ candidates: rows }))
+    const req = requirement({ storyEntities: ['Rupa Biswas Sen', 'Mita Sen', 'Disco Jazz'], entityKinds: { 'rupa biswas sen': 'person', 'mita sen': 'person', 'disco jazz': 'other' } })
+    const result = await settle([{ ...vogue, ...pageOver }, guardian], [guardian.id], req)
+    expect(result.placed).toEqual([])
+    expect(visionMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refused take-up keeps its gate\'s own reason on record (review)', async () => {
+    const rows = JSON.parse(readAsHer(2)).candidates
+    rows[0] = { ...rows[0], entities: [], slide_scores: [{ ...rows[0].slide_scores[0], entity_match: 0, named_portrait: 0.9 }] }
+    visionMock.mockResolvedValueOnce(JSON.stringify({ candidates: rows })).mockResolvedValueOnce(compare('no'))
+    const result = await settle([vogue, guardian], [guardian.id])
+    expect(result.match.gateResults.find((gate) => gate.candidateId === vogue.id)).toMatchObject({ passed: false })
+    expect(result.match.gateResults.find((gate) => gate.candidateId === vogue.id)?.reasonCodes).toEqual(expect.arrayContaining(['identity_evidence_unavailable', 'page_portrait_not_corroborated']))
   })
 
   it('a face refused for anything else is never taken up', async () => {
