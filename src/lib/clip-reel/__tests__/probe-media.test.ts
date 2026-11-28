@@ -16,11 +16,16 @@ const COMPOSE = 'src/lib/clip-reel/compose-seventy-thirty.ts'
 /** The one load the route may make: the binary fallback, never taken because the route passes one. */
 const ALLOWED = { from: 'src/lib/ads/burn-ad-captions.ts', fn: 'usableBinary' }
 
-/** Every module specifier in a file: static, multi-line, side-effect, re-export, dynamic, require. */
+/**
+ * Every module specifier a file loads at run time: static, multi-line, side-effect, re-export, dynamic, require.
+ * ENG-2461 — `import type` and `export type` are left out: TypeScript erases them, so they load nothing and add
+ * nothing to the bundle (ENG-2446's `import type { CarouselRenderTheme }` in carousel-theme.ts is the case).
+ * An inline `import { type A, b }` still counts, since it can load the module.
+ */
 function specifiers(source: string): Array<{ spec: string; index: number; dynamic: boolean }> {
   const found: Array<{ spec: string; index: number; dynamic: boolean }> = []
   const patterns: Array<[RegExp, boolean]> = [
-    [/\b(?:import|export)\s+(?:type\s+)?[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/g, false],
+    [/\b(?:import|export)(?!\s+type\s)\s+[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/g, false],
     [/\bimport\s+['"]([^'"]+)['"]/g, false],
     [/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g, true],
     [/\brequire\(\s*['"]([^'"]+)['"]\s*\)/g, true],
@@ -47,11 +52,12 @@ function enclosingFunction(source: string, index: number): string | null {
   return names.length > 0 ? names[names.length - 1][1] : null
 }
 
-/** Each place the route's module graph reaches ffmpeg-static or compose-seventy-thirty. */
-function forbiddenLoads(): string[] {
+/** Each place the route's module graph reaches ffmpeg-static or compose-seventy-thirty: forbidden, and the allowed one. */
+function routeLoads(): { forbidden: string[]; allowed: string[] } {
   const seen = new Set<string>()
   const queue = [join(ROOT, ROUTE)]
   const loads: string[] = []
+  const allowedLoads: string[] = []
   while (queue.length > 0) {
     const file = queue.shift()!
     if (seen.has(file)) continue
@@ -63,18 +69,29 @@ function forbiddenLoads(): string[] {
       const from = relative(ROOT, file)
       if (target === 'ffmpeg-static' || relative(ROOT, target) === COMPOSE) {
         const allowed = dynamic && from === ALLOWED.from && enclosingFunction(source, index) === ALLOWED.fn
-        if (!allowed) loads.push(`${from} -> ${spec}`)
+        if (allowed) allowedLoads.push(`${from} -> ${spec}`)
+        else loads.push(`${from} -> ${spec}`)
         continue
       }
       queue.push(target)
     }
   }
-  return loads
+  return { forbidden: loads, allowed: allowedLoads }
 }
 
 describe('probe-media (ENG-2214)', () => {
   it('nothing the caption route loads reaches ffmpeg-static, except the binary fallback it never takes', () => {
-    expect(forbiddenLoads()).toEqual([])
+    expect(routeLoads().forbidden).toEqual([])
+  })
+
+  it('the walk still sees the binary fallback, so leaving type imports out has not blinded it', () => {
+    expect(routeLoads().allowed).toEqual([`${ALLOWED.from} -> @/lib/clip-reel/compose-seventy-thirty`])
+  })
+
+  it('a type-only import is not a load; a value or inline-type import is', () => {
+    const specs = (source: string) => specifiers(source).map((s) => s.spec)
+    expect(specs("import type { A } from './a'\nexport type { B } from './b'")).toEqual([])
+    expect(specs("import { type A, b } from './a'\nexport { c } from './c'\nimport typeface from './t'")).toEqual(['./a', './c', './t'])
   })
 
   it('probe-media itself imports only Node built-ins', () => {
