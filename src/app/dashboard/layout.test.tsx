@@ -166,4 +166,19 @@ describe('DashboardLayout publisher recovery', () => {
     await expect(DashboardLayout({ children: <div />, modal: <div /> }))
       .rejects.toThrow('NEXT_REDIRECT:/onboarding')
   })
+
+  it('still fails the page for an onboarded user when the capability lookup fails', async () => {
+    publisher = {
+      id: USER_ID,
+      full_platform_access: false,
+      is_staff: false,
+      creator_onboarding_completed_at: '2026-11-01T00:00:00Z',
+      avatar_url: null,
+      name: null,
+      display_name: 'Creator Name',
+      updated_at: null,
+    }
+    vi.mocked(getMcCapabilities).mockRejectedValueOnce(new Error('lookup down'))
+    await expect(DashboardLayout({ children: <div />, modal: <div /> })).rejects.toThrow('lookup down')
+  })
 })
