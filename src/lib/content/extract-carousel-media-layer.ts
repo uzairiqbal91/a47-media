@@ -233,13 +233,14 @@ is on that thing; false when it has none, or any other lettering.`
 /**
  * ENG-2440 (Andre, 27 Nov: production Kettle & Co `61921b2f`, the logo badge stamped on the bottom of a painted can) — where
  * the brand's product the painter drew is, so the stamped logo keeps off it. Asked only of a slide painted with one, in the
- * same call as the rest of the probe: no extra call. The product, never the person holding it (review).
+ * same call as the rest of the probe: no extra call. The product, never the person holding it (review); with its parts
+ * shown apart from it (staging 9fdf0756 slide 2: the box held the shoe, and the logo went onto its insole beside it).
  */
 function probeProductBoxLine(product: string): string {
   return `
-And PRODUCT_BOX: the box of the product "${productNameLine(product)}" in the picture, tight round that product alone
-(never the hand or person holding it, its shadow or what it stands on), in the same full-slide coordinates; null
-when it is not in the picture.`
+And PRODUCT_BOX: the box of the product "${productNameLine(product)}" in the picture, tight round that product and
+every part of it shown apart from it (a lid, a cap, an insole, a strap, its box), never the hand or person holding it,
+its shadow or what it stands on, in the same full-slide coordinates; null when it is not in the picture.`
 }
 
 /**

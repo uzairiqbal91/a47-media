@@ -401,6 +401,7 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
     expect(system).toContain('PRODUCT_BOX: the box of the product "orange Kettle & Co cold brew can" in the picture')
     expect(system).toContain('never the hand or person holding it')
+    expect(system).toContain('every part of it shown apart from it (a lid, a cap, an insole')
     expect(shape).toContain('"product_box":{"x":0,"y":0,"width":1,"height":1}|null')
     // On Gemini's 0–1000 grid; and a box running past the slide's edge is cut at it.
     mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ product_box: { x: 350, y: 300, width: 300, height: 800 } }))
