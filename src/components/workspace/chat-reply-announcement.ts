@@ -15,21 +15,30 @@ export function latestAgentReply(messages: readonly ChatMessageData[]): { id: st
   return null
 }
 
-/** A reply's Markdown as a screen reader should hear it: links as their words, no stars, hashes or backticks, cut short. PURE. */
+/**
+ * A reply's Markdown as a screen reader should hear it: links as their words, without emphasis stars, code ticks, heading,
+ * quote or list marks, and table bars; a `snake_case` name, "~5pm" or "a > b" kept as written. Cut short. PURE.
+ */
 export function plainReplyText(markdown: string): string {
   const plain = markdown
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[*_`#>~|]+/g, '')
+    .replace(/^\s{0,3}(?:#{1,6}|>+|[-*+])\s+/gm, '')
+    .replace(/\*\*|__|~~|`+|\*(?=\S)|(?<=\S)\*/g, '')
+    .replace(/\|/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-  return plain.length > MAX_ANNOUNCED_CHARS ? `${plain.slice(0, MAX_ANNOUNCED_CHARS).trimEnd()}…` : plain
+  // By character, not UTF-16 unit: an emoji is never cut in half.
+  const chars = Array.from(plain)
+  return chars.length > MAX_ANNOUNCED_CHARS ? `${chars.slice(0, MAX_ANNOUNCED_CHARS).join('').trimEnd()}…` : plain
 }
 
 /**
  * ENG-507 — what the chat's live region says: each new agent reply, once it has finished arriving (streamed, or saved by
  * a run in the background). The history a chat opens with is never read out, and a reply is read once, even when the
- * finished turn is swapped for its saved copy (a new id, the same words).
+ * finished turn is swapped for its saved copy (the old row gone, a new id, the same words). A new reply with the same
+ * words as the last ("Done." twice) is read; so is a reply that kept growing after it was read (a dropped stream that
+ * picked up again).
  */
 export function useAgentReplyAnnouncement(params: {
   messages: readonly ChatMessageData[]
@@ -59,7 +68,12 @@ export function useAgentReplyAnnouncement(params: {
     }
     if (streaming || !latest) return
     const last = lastRef.current
-    if (last && (last.id === latest.id || last.text === latest.text)) return
+    if (last && last.id === latest.id && last.text === latest.text) return
+    const replaced = last !== null && last.id !== latest.id && !messages.some((message) => message.id === last.id)
+    if (last && replaced && last.text === latest.text) {
+      lastRef.current = latest
+      return
+    }
     lastRef.current = latest
     setAnnouncement(`Agent replied: ${latest.text}`)
   }, [messages, streaming, loading, resetKey])

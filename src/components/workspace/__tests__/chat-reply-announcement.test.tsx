@@ -19,10 +19,15 @@ describe('latestAgentReply (ENG-507)', () => {
   })
 
   it('reads Markdown as words, and cuts a long reply short', () => {
-    expect(plainReplyText('**Done.** See [the plan](https://x.test/p) and `#2`\n\n# Next')).toBe('Done. See the plan and 2 Next')
+    expect(plainReplyText('**Done.** See [the plan](https://x.test/p) and `step 2`\n\n# Next')).toBe('Done. See the plan and step 2 Next')
+    // Review: only Markdown's own marks go; names, times and comparisons stay as written.
+    expect(plainReplyText('- Scheduled for my_brand_page at ~5pm, reach > 10k\n> quoted *note*\n| a | b |')).toBe('Scheduled for my_brand_page at ~5pm, reach > 10k quoted note a b')
     const long = plainReplyText('word '.repeat(200))
-    expect(long.length).toBeLessThanOrEqual(401)
+    expect(Array.from(long).length).toBeLessThanOrEqual(401)
     expect(long.endsWith('…')).toBe(true)
+    // Never half an emoji at the cut.
+    const rockets = plainReplyText('🚀'.repeat(450))
+    expect(rockets).toBe(`${'🚀'.repeat(400)}…`)
   })
 })
 
@@ -47,6 +52,23 @@ describe('useAgentReplyAnnouncement (ENG-507)', () => {
     // The finished turn swapped for its saved copy: a new id, the same words. Not read again.
     hook.rerender({ messages: [...asked, agent('saved-1', 'Here is the **plan**.')], streaming: false, loading: false, resetKey: 'c1' })
     expect(hook.result.current).toBe('Agent replied: Here is the plan.')
+  })
+
+  it('reads a new reply with the same words as the last one ("Done." twice)', () => {
+    const history = [user('u1', 'Publish A'), agent('a1', 'Done.')]
+    const hook = start({ messages: history, streaming: false, loading: false, resetKey: 'c1' })
+    hook.rerender({ messages: [...history, user('u2', 'Publish B'), agent('a2', 'Done.')], streaming: false, loading: false, resetKey: 'c1' })
+    expect(hook.result.current).toBe('Agent replied: Done.')
+  })
+
+  it('reads a reply again when it kept growing after it was read (a stream that dropped and picked up)', () => {
+    const asked = [user('u1', 'Plan a reel')]
+    const hook = start({ messages: asked, streaming: false, loading: false, resetKey: 'c1' })
+    hook.rerender({ messages: [...asked, agent('live', 'Here is the')], streaming: false, loading: false, resetKey: 'c1' })
+    expect(hook.result.current).toBe('Agent replied: Here is the')
+    hook.rerender({ messages: [...asked, agent('live', 'Here is the')], streaming: true, loading: false, resetKey: 'c1' })
+    hook.rerender({ messages: [...asked, agent('live', 'Here is the full plan.')], streaming: false, loading: false, resetKey: 'c1' })
+    expect(hook.result.current).toBe('Agent replied: Here is the full plan.')
   })
 
   it('reads a reply a background run saved, without a stream', () => {
