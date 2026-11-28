@@ -216,18 +216,26 @@ class SafeOpenRouterError extends Error {
  * "OpenRouter API error: 403").
  */
 export const DEAD_MODEL_PIN_NOTE = 'the model cannot be served'
-const DEAD_MODEL_PIN_BODY = /No allowed providers|No endpoints found|is not a valid model ID|Model \S{1,120} is banned/i
+// Only the MODEL cases: "No endpoints found that support image input" / "matching your data policy" are
+// the request's shape, never another model's job.
+const DEAD_MODEL_PIN_BODY = /No allowed providers are available for the selected model|No endpoints found for \S+|is not a valid model ID|Model \S{1,120} is banned/i
+/** The statuses a dead pin comes with: only their bodies are read (a 429 or 5xx is retried at once, unread). */
+const DEAD_MODEL_PIN_STATUSES = new Set([400, 403, 404])
 
 /** " (the model cannot be served)" when the provider's error text says so, else nothing. PURE. */
 export function deadModelPinSuffix(providerText: unknown): string {
   return typeof providerText === 'string' && DEAD_MODEL_PIN_BODY.test(providerText.slice(0, 4_000)) ? ` (${DEAD_MODEL_PIN_NOTE})` : ''
 }
 
+/** A 400/403/404's body, for `deadModelPinSuffix` only: at most 3 s, else nothing. */
 async function errorBodyText(response: Response): Promise<string> {
+  if (!DEAD_MODEL_PIN_STATUSES.has(response.status) || typeof response.text !== 'function') return ''
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return typeof response.text === 'function' ? (await response.text()).slice(0, 4_000) : ''
-  } catch {
-    return ''
+    const late = new Promise<string>((resolve) => { timer = setTimeout(() => resolve(''), 3_000) })
+    return (await Promise.race([response.text().catch(() => ''), late])).slice(0, 4_000)
+  } finally {
+    clearTimeout(timer)
   }
 }
 

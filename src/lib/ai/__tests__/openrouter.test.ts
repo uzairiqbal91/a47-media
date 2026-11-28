@@ -173,7 +173,7 @@ describe('ENG-2467 — a dead model pin is named in fixed words (the provider te
 
   it('any other 4xx stays a plain status: a moderation refusal or a bad video is never another model\'s job', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    for (const [status, message] of [[403, 'Your chosen model requires moderation and your input was flagged'], [404, 'video not found'], [400, 'Cannot fetch content from the provided URL.']] as const) {
+    for (const [status, message] of [[403, 'Your chosen model requires moderation and your input was flagged'], [404, 'video not found'], [400, 'Cannot fetch content from the provided URL.'], [404, 'No endpoints found that support image input'], [404, 'No endpoints found matching your data policy']] as const) {
       vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message, code: status } }), { status })))
       const thrown = await callOpenRouterWithFinishReason('s', 'u', { maxRetries: 1 }).catch((e: Error) => e)
       expect((thrown as Error).message).toBe(`Failed API after 1 attempts. OpenRouter API error: ${status}`)
@@ -186,6 +186,15 @@ describe('ENG-2467 — a dead model pin is named in fixed words (the provider te
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { code: 404, message: 'No endpoints found for google/gemini-4-hydrogen.' } }), { status: 200 })))
     const thrown = await callOpenRouterWithFinishReason('s', 'u', { maxRetries: 1 }).catch((e: Error) => e)
     expect(isDeadModelPinError((thrown as Error).message)).toBe(true)
+  })
+
+  it('a 5xx body is never read (it is retried at once)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const text = vi.fn(async () => 'No allowed providers are available for the selected model.')
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503, text }) as unknown as Response))
+    const thrown = await callOpenRouterWithFinishReason('s', 'u', { maxRetries: 1 }).catch((e: Error) => e)
+    expect((thrown as Error).message).toBe('Failed API after 1 attempts. OpenRouter API error: 503')
+    expect(text).not.toHaveBeenCalled()
   })
 
   it('deadModelPinSuffix — PURE', () => {

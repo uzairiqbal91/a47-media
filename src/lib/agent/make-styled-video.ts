@@ -408,6 +408,8 @@ export async function executeMakeStyledVideo(
   // storyboard's focus, never a story to research.
   // A follow-up ("make it longer") is not what the slides are about (review of #1750).
   // A brief that only describes their video ("the saved X post") names no focus (ENG-1348).
+  // ENG-2467 — the operator's own words, for the language a long video's slides are written in.
+  const askedIn = message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300)
   const momentsFocus = slides !== null ? ([stories[0], brief].find((s) => s && !storyOnlyDescribesTheirVideo(s)) || (slidesLinkInMessage ? turn?.message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim() : '') || '').slice(0, 300) : ''
   if (storyLink || slides !== null) {
     stories = []
@@ -458,9 +460,9 @@ export async function executeMakeStyledVideo(
     pastedUrls,
     ...(storyLink ? { storyLink } : {}),
     ...(findVideoAsked ? { findVideo: findVideoAsked } : {}),
-    ...(slides !== null ? { moments: { url: pastedUrls[0] ?? '', slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}), ...(slidesFind ? { find: slidesFind } : {}) } } : {}),
+    ...(slides !== null ? { moments: { url: pastedUrls[0] ?? '', slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}), ...(askedIn ? { askedIn } : {}), ...(slidesFind ? { find: slidesFind } : {}) } } : {}),
     // Their own words guide the pick ("the best bits about the budget"); none, the strongest of the whole video.
-    ...(highlight ? { moments: { url: pastedUrls[0] ?? '', slides: trailer ? TRAILER.max : HIGHLIGHT_MOMENTS.max, subtitles: [], highlight: trailer ? { maxSeconds: highlightLimitSeconds(message, TRAILER.defaultSeconds), trailer: true as const } : { maxSeconds: highlightLimitSeconds(message) }, ...(highlightFocus ? { focus: highlightFocus } : {}), ...(highlightFind ? { find: highlightFind } : {}) } } : {}),
+    ...(highlight ? { moments: { url: pastedUrls[0] ?? '', slides: trailer ? TRAILER.max : HIGHLIGHT_MOMENTS.max, subtitles: [], highlight: trailer ? { maxSeconds: highlightLimitSeconds(message, TRAILER.defaultSeconds), trailer: true as const } : { maxSeconds: highlightLimitSeconds(message) }, ...(highlightFocus ? { focus: highlightFocus } : {}), ...(askedIn ? { askedIn } : {}), ...(highlightFind ? { find: highlightFind } : {}) } } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),

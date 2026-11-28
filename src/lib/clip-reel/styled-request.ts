@@ -291,6 +291,12 @@ export const styledRequestSchema = z.object({
     /** ENG-1326 — what the operator asked the slides to be about, in their words (the storyboard's focus). */
     focus: z.string().max(300).optional(),
     /**
+     * ENG-2467 — the operator's OWN chat message (links taken out). `focus` is often the agent's English
+     * paraphrase ("A carousel reel from the operator's YouTube video"), so a long video's slides take
+     * their language from this instead. Absent (an automation, an older request): the video's language.
+     */
+    askedIn: z.string().max(300).optional(),
+    /**
      * ENG-1341 (Andre, 16 Oct) — not a carousel: a REEL of the video's 3–5 strongest moments, any topic,
      * joined in the order they happen, inside `maxSeconds` (the operator's limit, 60 s at most). The
      * moments are picked as a carousel's slides are (`slides` is the most kept); the plan has one page.

@@ -83,7 +83,7 @@ describe('the hunt', () => {
   const lines: TranscriptLine[] = Array.from({ length: 100 }, (_, i) => ({ start: i * 40, end: i * 40 + 40, text: `line ${i}` }))
   const base = (slides = 6, talk?: NonNullable<StyledRequest['moments']>['talk']) => ({
     format: 'carousel',
-    moments: { url: 'https://www.youtube.com/watch?v=abc', slides, subtitles: [], focus: 'best advice', ...(talk ? { talk } : {}) },
+    moments: { url: 'https://www.youtube.com/watch?v=abc', slides, subtitles: [], focus: 'best advice', askedIn: 'buat karusel', ...(talk ? { talk } : {}) },
     plan: { status: 'hunting', pages: [template], dropped: [] },
   }) as unknown as StyledRequest
   const ctx = () => ({ sink: { service: {}, workspaceId: 'w', actorUserId: 'u' }, blocked: new Set<string>(), brief: { offLimits: ['party politics'] }, workDirs: [] as string[] }) as never
@@ -103,7 +103,7 @@ describe('the hunt', () => {
     const h = hooks()
     const d = deps(async ({ moment: m }) => ({ clip: clip(m.startSeconds) }))
     await huntTalk({ service: {} as never, row, request: base(), ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h, deps: d })
-    expect(d.pick).toHaveBeenCalledWith(expect.objectContaining({ slides: 6, focus: 'best advice', avoid: ['party politics'] }))
+    expect(d.pick).toHaveBeenCalledWith(expect.objectContaining({ slides: 6, focus: 'best advice', askedIn: 'buat karusel', avoid: ['party politics'] }))
     expect(h.finish).toHaveBeenCalledTimes(1)
     const pages = (h.finish.mock.calls[0] as unknown as [StyledRequest])[0].plan.pages
     expect(pages.map((p) => p.headline)).toEqual(['At 3000', 'At 100', 'At 500', 'At 900', 'At 1300', 'At 1700'])
