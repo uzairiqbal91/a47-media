@@ -6,12 +6,14 @@ const USER_ID = '11111111-1111-4111-8111-111111111111'
 let publisher: Record<string, unknown> | null
 let rejectAuthenticatedReadAfterRepair = false
 let publisherReadCount = 0
+let profileGate: Promise<void> | null = null
 
 function publisherQuery() {
   const builder = {
     select: vi.fn(() => builder),
     eq: vi.fn(() => builder),
     single: vi.fn(async () => {
+      if (profileGate) await profileGate
       publisherReadCount += 1
       if (rejectAuthenticatedReadAfterRepair && publisherReadCount > 1) {
         return { data: null, error: { code: '42501', message: 'permission denied' } }
@@ -84,6 +86,9 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('next/headers', () => ({ headers: async () => new Headers() }))
 vi.mock('next/server', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/server')>()), after: vi.fn() }))
+vi.mock('@/lib/workspace/mc-capabilities', () => ({
+  getMcCapabilities: vi.fn(async () => ({ kind: 'none', workspaceIds: [] })),
+}))
 vi.mock('@/components/shell/AppToaster', () => ({ AppToaster: () => null }))
 vi.mock('@/components/dashboard/DashboardNav', () => ({ DashboardNav: () => null }))
 vi.mock('@/components/dashboard/MobileTabBar', () => ({ MobileTabBar: () => null }))
@@ -98,6 +103,7 @@ vi.mock('@/components/credits/CreditBalanceErrorBoundary', () => ({
 
 import DashboardLayout from './layout'
 import { createServiceClient, getRequestUser } from '@/lib/supabase/server'
+import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
 
 describe('DashboardLayout publisher recovery', () => {
   beforeEach(() => {
@@ -105,6 +111,7 @@ describe('DashboardLayout publisher recovery', () => {
     publisher = null
     rejectAuthenticatedReadAfterRepair = false
     publisherReadCount = 0
+    profileGate = null
   })
 
   it('redirects an unauthenticated request before any service-role work', async () => {
@@ -131,5 +138,47 @@ describe('DashboardLayout publisher recovery', () => {
 
     await expect(DashboardLayout({ children: <div />, modal: <div /> }))
       .rejects.toThrow('NEXT_REDIRECT:/onboarding')
+  })
+
+  it('starts the capability lookup while the profile read is still running', async () => {
+    publisher = {
+      id: USER_ID,
+      full_platform_access: false,
+      is_staff: false,
+      creator_onboarding_completed_at: '2026-11-01T00:00:00Z',
+      avatar_url: null,
+      name: null,
+      display_name: 'Creator Name',
+      updated_at: null,
+    }
+    let releaseProfile!: () => void
+    profileGate = new Promise((resolve) => { releaseProfile = resolve })
+    const rendering = DashboardLayout({ children: <div />, modal: <div /> })
+    await vi.waitFor(() => expect(getMcCapabilities).toHaveBeenCalledTimes(1))
+    expect(publisherReadCount).toBe(0)
+    releaseProfile()
+    await expect(rendering).resolves.toBeTruthy()
+    expect(getMcCapabilities).toHaveBeenCalledWith(expect.anything(), USER_ID, expect.objectContaining({ id: USER_ID }))
+  })
+
+  it('still sends a creator to onboarding when the capability lookup fails', async () => {
+    vi.mocked(getMcCapabilities).mockRejectedValueOnce(new Error('lookup down'))
+    await expect(DashboardLayout({ children: <div />, modal: <div /> }))
+      .rejects.toThrow('NEXT_REDIRECT:/onboarding')
+  })
+
+  it('still fails the page for an onboarded user when the capability lookup fails', async () => {
+    publisher = {
+      id: USER_ID,
+      full_platform_access: false,
+      is_staff: false,
+      creator_onboarding_completed_at: '2026-11-01T00:00:00Z',
+      avatar_url: null,
+      name: null,
+      display_name: 'Creator Name',
+      updated_at: null,
+    }
+    vi.mocked(getMcCapabilities).mockRejectedValueOnce(new Error('lookup down'))
+    await expect(DashboardLayout({ children: <div />, modal: <div /> })).rejects.toThrow('lookup down')
   })
 })

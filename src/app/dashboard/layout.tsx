@@ -34,6 +34,12 @@ export default async function DashboardLayout({
 
   // ENG-1142: usage_summary creates the credits row (0 extra usage) and the weekly allowance on
   // first sight — 'free' for a confirmed email, else 'none' — and never downgrades a paid plan.
+  // ENG-1316: the capability lookup needs only the signed-in user, so it starts now and runs
+  // alongside the usage and profile reads instead of after them. It is awaited where it used to be,
+  // so the onboarding redirect and any lookup failure behave as before.
+  // ENG-2142: the Brands row no longer depends on having brands, so there is no brand count here.
+  const mcCapabilitiesPromise = createServiceClient().then((serviceForMc) => getMcCapabilities(serviceForMc, user.id, user))
+  mcCapabilitiesPromise.catch(() => {}) // observed below; this only stops an early redirect leaving it unhandled
   const [creditUsage, initialPublisherResult] = await Promise.all([
     getCreditsWithAutoInit(user.id, supabase, { emailVerified: Boolean(user.email_confirmed_at) }),
     supabase
@@ -86,9 +92,7 @@ export default async function DashboardLayout({
   // route to Home now that the ops pages are gone.
   const isUnlocked = publisherResult.data.full_platform_access
   const isStaff = publisherResult.data.is_staff
-  const serviceForMc = await createServiceClient()
-  // ENG-2142: the Brands row no longer depends on having brands, so there is no brand count here.
-  const mcCapabilities = await getMcCapabilities(serviceForMc, user.id, user)
+  const mcCapabilities = await mcCapabilitiesPromise
   const isExternal = mcCapabilities.kind === 'external'
   const publisherName = formatPublisherDisplayName(publisherResult.data)
   const avatarUrl = publisherResult.data.avatar_url && publisherResult.data.updated_at
