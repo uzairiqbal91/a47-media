@@ -13,6 +13,16 @@ import type { CarouselOcrWorker } from '@/lib/content/eval/carousel-reference-an
 
 /** The logo sits on words of the slide's copy and no clear place was found for it. Holds an unattended publish for a person. */
 export const LOGO_OVER_WORDS_CODE = 'logo_over_words'
+/** ENG-2440 — the logo stays on the brand's product the slide shows: no place clear of it (and the words) was found. A hold too. */
+export const LOGO_OVER_PRODUCT_CODE = 'logo_over_product'
+
+/** ENG-2440 — the logo is on the product when they share this much of the logo: a box's wobble is not on it. */
+const PRODUCT_MIN_SHARED = 0.1
+/**
+ * ENG-2440 — a product filling this much of the slide is the slide (a close-up of the can), as a photo filling the page is
+ * in the template (ENG-2430 `fillsPage`): every place is on it, so the brand's own place stands and nothing is held.
+ */
+const PRODUCT_FILLS_SLIDE = 0.7
 
 /** A word is under the logo when they share at least this much of the smaller of the two: OCR boxes wobble, and a touch hides nothing. */
 const MIN_SHARED = 0.1
@@ -42,7 +52,7 @@ interface PxRect { left: number; top: number; width: number; height: number }
  * place is in the copy's own block and some of the copy has not been read anywhere. The rest: it could not be read.
  */
 interface LogoPlaceRead {
-  result: 'no_words_read' | 'words' | 'unsure' | 'failed' | 'timed_out' | 'no_time'
+  result: 'no_words_read' | 'words' | 'unsure' | 'failed' | 'timed_out' | 'no_time' | 'on_product'
   words: PaintedWordBox[]
 }
 
@@ -57,6 +67,8 @@ export interface LogoWordsCheck {
   unread: number
   /** Every place tried, in order, the first being the logo's own; `words` as they were read there. */
   places: Array<PxRect & { result: LogoPlaceRead['result']; words?: string[] }>
+  /** ENG-2440 — the product it was kept off (`fills_slide`: so large it was not). */
+  product?: PxRect & { fills_slide?: true }
   ms: number
 }
 
@@ -111,7 +123,9 @@ async function readUnderLogo(params: {
 }
 
 /**
- * The logo's place, checked against the slide's own copy. It stays (`chosen`) unless words of the copy are under it. Then
+ * The logo's place, checked against the slide's own copy and (ENG-2440) the brand's product the slide shows. It stays
+ * (`chosen`) unless words of the copy or the product are under it; it never moves onto the product. Left on the product, for
+ * whatever reason, it is `overProduct`: the slide is held, as a logo left on words is. Then
  * every other place it may take is tried, the ones clear of every word OCR read first: it moves only to one whose reads
  * succeeded and found no word of the copy. A place that could not be read is never moved to; nor is one in the copy's own
  * block while some of the copy has been read nowhere (staging 79394878: a gold "manages moisture" neither read saw). None:
@@ -129,7 +143,9 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
   words: readonly PaintedWordBox[]
   ocr: CarouselOcrWorker | null
   budgetMs: number
-}): Promise<{ overlay: T; overWords: boolean; record: LogoWordsCheck }> {
+  /** ENG-2440 — where the brand's product is on the slide, in its pixels: the box the probe read round the painted product. */
+  product?: PxRect | null
+}): Promise<{ overlay: T; overWords: boolean; overProduct: boolean; record: LogoWordsCheck }> {
   const { png, chosen, words, copyLines, ocr } = params
   const startedAt = Date.now()
   const stopAt = startedAt + params.budgetMs
@@ -142,8 +158,19 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     tried.push({ left: mark.left, top: mark.top, width: mark.width, height: mark.height, result: read.result, ...(read.words.length > 0 ? { words: read.words.map((word) => word.text) } : {}) })
     return read
   }
-  const settled = (status: LogoWordsCheck['status'], overlay: T = chosen) =>
-    ({ overlay, overWords: status === 'held', record: { status, unread: unread.size, places: tried, ms: Date.now() - startedAt } })
+  const fillsSlide = params.product ? params.product.width * params.product.height >= PRODUCT_FILLS_SLIDE * width * height : false
+  const product = params.product && !fillsSlide
+    ? { x0: params.product.left, y0: params.product.top, x1: params.product.left + params.product.width, y1: params.product.top + params.product.height }
+    : null
+  const onProduct = (mark: PxRect) => product !== null && sharedWith(product, mark) >= PRODUCT_MIN_SHARED
+  const firstOnProduct = onProduct(chosen.mark)
+  const settled = (status: LogoWordsCheck['status'], overlay: T = chosen) => ({
+    overlay,
+    // Its own place not read for words (it was on the product): words there are not known, the product is.
+    overWords: status === 'held' && !firstOnProduct,
+    overProduct: overlay === chosen && firstOnProduct,
+    record: { status, unread: unread.size, places: tried, ...(params.product ? { product: { ...params.product, ...(fillsSlide ? { fills_slide: true as const } : {}) } } : {}), ms: Date.now() - startedAt },
+  })
   const readAt = (mark: PxRect, minShared: number) => readUnderLogo({ png, canvas, mark, minShared, unread, ocr, stopAt })
 
   // The copy's words found so far, and those not: a piece or a misread of one ("RECA" of "recap") is that one.
@@ -161,14 +188,16 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     && mark.top + mark.height > Math.min(...located.map((word) => word.y0)) - BLOCK_MARGIN_PX
 
   const known = words.filter((word) => copyTokensOf(word.text).some((token) => copyTokens.has(token)) && sharedWith(word, chosen.mark) >= MIN_SHARED)
-  const firstRead = known.length > 0 ? { result: 'words' as const, words: known } : await readAt(chosen.mark, MIN_SHARED)
+  // ENG-2440 — on the product it moves whatever words are there: its own place is not read.
+  const firstRead = firstOnProduct ? { result: 'on_product' as const, words: [] }
+    : known.length > 0 ? { result: 'words' as const, words: known } : await readAt(chosen.mark, MIN_SHARED)
   // ENG-2376 (prod 1a264bde, Vale & Loom slide 3) — a place the stamp was already moved to (ENG-847) was picked by the same
   // whole-slide read that missed words, so it is held to what a moved-to place is: in the copy's own block while some of the
   // copy is read nowhere, it is not clear, and a clear place is looked for. The logo's own corner, the one the painter was told
   // to keep free, is not. No word was read under it, so finding none never holds the slide: it stays (`not_checked`).
   const firstUnsure = firstRead.result === 'no_words_read' && chosen.stamped.movedOffText && unlocated.size > 0 && inCopyBlock(chosen.mark)
   const first = note(chosen.mark, firstUnsure ? { result: 'unsure', words: [] } : firstRead)
-  if (first.result !== 'words' && !firstUnsure) return settled(first.result === 'no_words_read' ? 'no_words_read' : 'not_checked')
+  if (first.result !== 'words' && first.result !== 'on_product' && !firstUnsure) return settled(first.result === 'no_words_read' ? 'no_words_read' : 'not_checked')
   locate(first.words)
 
   const boxes = words.map((word) => ({ x: word.x0 / width, y: word.y0 / height, width: (word.x1 - word.x0) / width, height: (word.y1 - word.y0) / height }))
@@ -180,6 +209,11 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     const overlay = await params.overlayAt(place)
     if (!overlay) {
       everyPlaceRead = false
+      continue
+    }
+    // ENG-2440 — never onto the product: known without a read, and not clear.
+    if (onProduct(overlay.mark)) {
+      note(overlay.mark, { result: 'on_product', words: [] })
       continue
     }
     // The logo's own rectangle, not the whole slot: a word beside a narrow logo is not under it. Every word OCR read counts

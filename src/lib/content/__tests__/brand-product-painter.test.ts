@@ -5,7 +5,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
 /** ENG-2326 — the painter's side: the brand's product photo is CONTENT, painted into a picture that is still checked. */
-const mocks = vi.hoisted(() => ({ context: vi.fn(), paint: vi.fn(), complete: vi.fn(), probe: vi.fn(), words: vi.fn(), plan: vi.fn(), repeats: vi.fn() }))
+const mocks = vi.hoisted(() => ({ context: vi.fn(), paint: vi.fn(), complete: vi.fn(), probe: vi.fn(), words: vi.fn(), plan: vi.fn(), repeats: vi.fn(), download: vi.fn() }))
 // ENG-2444 — the picture brief is a model call: these renders run without one.
 vi.mock('@/lib/content/carousel-picture-brief', async (original) => ({
   ...(await original<typeof import('@/lib/content/carousel-picture-brief')>()),
@@ -44,7 +44,7 @@ vi.mock('@/lib/content/graphic-word-check', async (original) => ({
 }))
 vi.mock('@/lib/net/safe-fetch', async (original) => ({
   ...(await original<typeof import('@/lib/net/safe-fetch')>()),
-  downloadImageAsBase64: async () => null,
+  downloadImageAsBase64: mocks.download,
 }))
 
 import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
@@ -56,7 +56,7 @@ const PRODUCT = { assetId: 'can', product: 'orange Kettle & Co cold brew can', w
 const CLEAR = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: true, buildings: false, writing: false, ownMark: true }
 let png: Buffer
 /** What one test changes of the deck, or redoes of a stored one. */
-let tweak: { change?: (slides: CarouselRenderSlide[]) => void; product?: Record<string, unknown>; redo?: { positions: number[]; source: unknown; avoidRedonePhotos?: unknown } } = {}
+let tweak: { change?: (slides: CarouselRenderSlide[]) => void; product?: Record<string, unknown>; theme?: Record<string, unknown>; redo?: { positions: number[]; source: unknown; avoidRedonePhotos?: unknown } } = {}
 
 function deck(withProduct: boolean, guarded: number[] = [2], last: Record<string, unknown> = {}) {
   const product = (position: number): Partial<CarouselRenderSlide> => ({
@@ -89,6 +89,7 @@ function deck(withProduct: boolean, guarded: number[] = [2], last: Record<string
 async function render(withProduct: boolean, guarded?: number[], last?: Record<string, unknown>) {
   const made = deck(withProduct, guarded, last)
   if (tweak.product && made.brandProduct) Object.assign(made.brandProduct, tweak.product)
+  if (tweak.theme) Object.assign(made.input.theme, tweak.theme)
   mocks.context.mockResolvedValue(made)
   const storage = {
     upload: async () => ({ error: null }),
@@ -120,6 +121,7 @@ beforeEach(async () => {
   mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
   mocks.complete.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-1', status: params.status, imageUrls: params.imageUrls }))
   mocks.paint.mockResolvedValue({ bytes: png, contentType: 'image/png', model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })
+  mocks.download.mockResolvedValue(null)
 })
 
 describe('ENG-2326 — painting a slide that shows the brand\'s own product', () => {
@@ -373,5 +375,38 @@ describe('ENG-2326 / ENG-2241 — every slide showing the product shows it in a 
     const { on } = await render(true)
     expect((mocks.plan.mock.calls[0]?.[0] as { products?: unknown } | undefined)?.products).toBeUndefined()
     for (const position of [1, 3]) for (const paint of on(position)) expect(paint.closing ?? '').not.toContain('OWN VIEW OF THE PRODUCT')
+  })
+})
+
+describe('ENG-2440 — the stamped logo keeps off the product painted on the slide', () => {
+  const logo = (stamp: unknown) => stamp as { box: { x: number; y: number; width: number; height: number }; words_check?: { status: string; places: Array<{ result: string }>; product?: unknown } }
+  beforeEach(async () => {
+    const red = await sharp({ create: { width: 200, height: 200, channels: 4, background: '#ff0000' } }).png().toBuffer()
+    mocks.download.mockResolvedValue({ base64: red.toString('base64'), mimeType: 'image/png' })
+    tweak = { theme: { brandMarkUrl: 'https://storage.example/logo.png', logoPlacement: { position: 'bottom-left', size: 'small' } } }
+  })
+
+  it('the probe reads the can under the logo\'s place: the logo moves to a place clear of it, and nothing is held', async () => {
+    // The can stands in the bottom-left of every painted slide (production Kettle & Co: the foot of the can under the badge).
+    mocks.probe.mockResolvedValue({ ...CLEAR, subjectBox: { x: 0.02, y: 0.55, width: 0.3, height: 0.43 } })
+    const { metadata } = await render(true)
+    const cover = metadata.slides[0]
+    const stamp = logo(cover.logo_stamp)
+    expect(stamp.words_check).toMatchObject({ status: 'moved', places: [{ left: 43, top: 1188, result: 'on_product' }, { left: 486, top: 1188, result: 'no_words_read' }], product: { left: 22, top: 743, width: 324, height: 581 } })
+    expect(stamp.box.x).toBeGreaterThan(0.32)
+    expect(cover.reason_codes).not.toContain('logo_over_product')
+    // A slide that is not the product's keeps its logo where the brand put it.
+    expect(logo(metadata.slides[1].logo_stamp).words_check?.product).toBeUndefined()
+  })
+
+  it('no box read, or a close-up filling the slide: the logo stays where the brand put it', async () => {
+    mocks.probe.mockResolvedValue(CLEAR)
+    const { metadata } = await render(true)
+    expect(logo(metadata.slides[0].logo_stamp).box.x).toBeLessThan(0.1)
+    mocks.probe.mockResolvedValue({ ...CLEAR, subjectBox: { x: 0, y: 0.05, width: 1, height: 0.9 } })
+    const closeUp = await render(true)
+    expect(logo(closeUp.metadata.slides[0].logo_stamp)).toMatchObject({ words_check: { product: { fills_slide: true } } })
+    expect(logo(closeUp.metadata.slides[0].logo_stamp).box.x).toBeLessThan(0.1)
+    expect(closeUp.metadata.slides[0].reason_codes).not.toContain('logo_over_product')
   })
 })

@@ -393,6 +393,24 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'unavailable' })
   })
 
+  it('ENG-2440 — the same probe call says where the picture\'s main subject is; a missing, null or bad box costs nothing else', async () => {
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ photoreal: true, subject: { x: 0.35, y: 0.3, width: 0.3, height: 0.58 } }))
+    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1, photoreal: true, subjectBox: { x: 0.35, y: 0.3, width: 0.3, height: 0.58 } })
+    expect(mocks.callOpenRouterVision).toHaveBeenCalledTimes(1)
+    const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
+    expect(system).toContain('SUBJECT: the box of the picture\'s ONE main subject')
+    expect(shape).toContain('"subject":{"x":0,"y":0,"width":1,"height":1}|null')
+    // On Gemini's 0–1000 grid; and a box running past the slide's edge is cut at it.
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ subject: { x: 350, y: 300, width: 300, height: 800 } }))
+    expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ subjectBox: { x: 0.35, y: 0.3, width: 0.3, height: 0.7 } })
+    for (const subject of [null, undefined, { x: 0.2 }, { x: 0, y: 51, width: 100, height: 48.6 }, 'the can']) {
+      mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ photoreal: true, subject }))
+      const probe = await probeCarouselSlideMedia(await uniform())
+      expect(probe, JSON.stringify(subject)).toMatchObject({ status: 'found', photoreal: true })
+      expect(probe).not.toHaveProperty('subjectBox')
+    }
+  })
+
   it('the layer recovery is not asked whether its picture is photoreal', async () => {
     mocks.callOpenRouterVision.mockResolvedValue(JSON.stringify({ found: false, box: { x: 0, y: 0, width: 0, height: 0 } }))
     const clean = await uniform()
@@ -403,6 +421,7 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     expect(shape).not.toContain('photoreal')
     expect(shape).not.toContain('signage')
     expect(shape).not.toContain('buildings')
+    expect(shape).not.toContain('subject')
   })
 })
 

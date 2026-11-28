@@ -4019,6 +4019,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Logo covers words',
     detail: 'The logo sits on some of this slide\'s words, and no clear place to move it to was found. Retry the slide, or approve knowingly.',
   },
+  logo_over_product: {
+    label: 'Logo on the product',
+    detail: 'The logo sits on your product in this slide\'s picture, and no clear place to move it to was found. Retry the slide, or approve knowingly.',
+  },
   slide_words_hard_to_read: {
     label: 'Words hard to read',
     detail: 'Some of this slide\'s words sit on a part of the picture almost the same colour as the letters (a dark line over a dark part of the photo), and they measured too faint to read on a phone. It is repainted once when there is time; this one still does not read. Retry the slide, or approve knowingly.',

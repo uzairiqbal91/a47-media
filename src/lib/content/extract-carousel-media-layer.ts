@@ -64,7 +64,25 @@ const candidateSchema = z.object({
   writing: z.boolean().nullable().optional(),
   /** ENG-2233, probe mode only: all the lettering in the picture is a thing's own real logo, badge or name. */
   own_mark: z.boolean().nullable().optional(),
+  /** ENG-2440, probe mode only: the picture's main subject; read on its own (`subjectBoxOf`), so a bad one never costs the read. */
+  subject: z.unknown().optional(),
 }).strict()
+
+const unitBoxSchema = z.object({
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  width: z.number().positive().max(1),
+  height: z.number().positive().max(1),
+})
+
+/** ENG-2440 — the subject box the probe gave, on the slide and rounded; none when absent, null or unreadable. PURE. */
+function subjectBoxOf(subject: unknown): CarouselCleanPlateBox | undefined {
+  const parsed = unitBoxSchema.safeParse(thousandthsBoxToUnit(subject))
+  if (!parsed.success) return undefined
+  const round = (value: number) => Number(value.toFixed(4))
+  const { x, y } = parsed.data
+  return { x: round(x), y: round(y), width: round(Math.min(parsed.data.width, 1 - x)), height: round(Math.min(parsed.data.height, 1 - y)) }
+}
 
 export interface CarouselPrimaryMediaCandidate {
   box: CarouselCleanPlateBox
@@ -84,6 +102,8 @@ export interface CarouselPrimaryMediaCandidate {
   writing?: boolean
   /** ENG-2233, probe mode only: all its lettering is a thing's own real logo, badge or name. */
   ownMark?: boolean
+  /** ENG-2440, probe mode only: the box of the one thing the picture is of (see {@link PROBE_SUBJECT_BOX_LINE}). */
+  subjectBox?: CarouselCleanPlateBox
 }
 
 export type CarouselPrimaryMediaRecovery =
@@ -200,6 +220,16 @@ a logo and ALL of it is a product's, vehicle's or building's own real logo, badg
 is on that thing; false when it has none, or any other lettering.`
 
 /**
+ * ENG-2440 (Andre, 27 Nov: production Kettle & Co `61921b2f`, the logo badge stamped on the bottom of a painted can) — where
+ * the picture's main subject is, so the stamped logo keeps off a brand's product the painter drew. Asked in the same call as
+ * the rest of the probe: no extra call.
+ */
+const PROBE_SUBJECT_BOX_LINE = `
+And SUBJECT: the box of the picture's ONE main subject, the thing it is a picture of (a product, object, vehicle,
+person or animal), tight round that thing alone, in the same full-slide coordinates; null when it has no single
+main subject (a landscape, a crowd, a pattern).`
+
+/**
  * ENG-2233 (Andre, 22 Nov) — what a PHOTOGRAPHIC-register AI picture (no real photo behind the slide) may not
  * show: people, and invented writing (a sign, billboard, caption, label or screen with words). The story's own
  * named subject — a product, vehicle, building, place or interior, its own real logo or name included — is
@@ -268,10 +298,10 @@ async function detectPrimaryMedia(
 could be separated as a rectangular movable image layer: an editorial photo, generated illustration,
 chart, screenshot, or document. Ignore the full-slide background, texture, grid, logo, typography,
 dividers, badges, and tiny decorative marks. Return normalized full-slide coordinates. Do not select a
-region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? `${PROBE_FULL_BLEED_LINE}${PROBE_PHOTOREAL_LINE}${PROBE_SUBJECT_LINE}` : ''}`,
+region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? `${PROBE_FULL_BLEED_LINE}${PROBE_PHOTOREAL_LINE}${PROBE_SUBJECT_LINE}${PROBE_SUBJECT_BOX_LINE}` : ''}`,
     [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
     `Return exactly:
-{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,"people":true|false,"signage":true|false,"buildings":true|false,"writing":true|false,"own_mark":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
+{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,"people":true|false,"signage":true|false,"buildings":true|false,"writing":true|false,"own_mark":true|false,"subject":{"x":0,"y":0,"width":1,"height":1}|null,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
 If there is no separable primary visual, return found=false with a valid zero-confidence placeholder box.`,
     {
       model: GEMINI_FLASH_LATEST_MODEL,
@@ -292,6 +322,7 @@ If there is no separable primary visual, return found=false with a valid zero-co
   const parsed = candidateSchema.safeParse(options.probe && reply && typeof reply === 'object' ? { ...reply, box: thousandthsBoxToUnit(reply.box) } : reply)
   if (!parsed.success) return { kind: 'unreadable' }
   if (!parsed.data.found) return { kind: 'none' }
+  const subjectBox = options.probe ? subjectBoxOf(parsed.data.subject) : undefined
   return {
     kind: 'found',
     candidate: {
@@ -307,6 +338,7 @@ If there is no separable primary visual, return found=false with a valid zero-co
       ...(typeof parsed.data.buildings === 'boolean' ? { buildings: parsed.data.buildings } : {}),
       ...(typeof parsed.data.writing === 'boolean' ? { writing: parsed.data.writing } : {}),
       ...(typeof parsed.data.own_mark === 'boolean' ? { ownMark: parsed.data.own_mark } : {}),
+      ...(subjectBox ? { subjectBox } : {}),
     },
   }
 }
@@ -329,6 +361,8 @@ export type CarouselSlideMediaProbe =
       writing?: boolean
       /** ENG-2233 — all its lettering is a thing's own real logo, badge or name. Absent when the detector did not say. */
       ownMark?: boolean
+      /** ENG-2440 — the box (of the slide) of the one thing the picture is of. Absent when the detector gave none. */
+      subjectBox?: CarouselCleanPlateBox
     }
   | { status: 'none' }
   | { status: 'unavailable'; reason: string }
@@ -359,6 +393,7 @@ export async function probeCarouselSlideMedia(
       ...(candidate.buildings !== undefined ? { buildings: candidate.buildings } : {}),
       ...(candidate.writing !== undefined ? { writing: candidate.writing } : {}),
       ...(candidate.ownMark !== undefined ? { ownMark: candidate.ownMark } : {}),
+      ...(candidate.subjectBox ? { subjectBox: candidate.subjectBox } : {}),
     }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }

@@ -37,6 +37,8 @@ async function place(options: {
   ocr?: null
   /** Where the stamp starts (default `CHOSEN`, its own corner). */
   chosen?: StampedLogoBox
+  /** ENG-2440 — where the brand's product is, in the slide's pixels. */
+  product?: { left: number; top: number; width: number; height: number }
 }) {
   const start = options.chosen ?? CHOSEN
   let mark = at(start, options.share).mark
@@ -55,6 +57,7 @@ async function place(options: {
     overlayAt: async (stamped) => { const placed = at(stamped, options.share); mark = placed.mark; return placed },
     copyLines: options.copyLines ?? COPY, words: options.words ?? READ,
     ocr: options.ocr === null ? null : { recognize } as unknown as CarouselOcrWorker, budgetMs: options.budgetMs ?? 10_000,
+    ...(options.product ? { product: options.product } : {}),
   })
   return { ...result, at: nameOf(result.overlay.mark), reads }
 }
@@ -207,6 +210,70 @@ describe('ENG-2376 — a place for the logo off the slide\'s words', () => {
 
   it('copyTokensUnread counts each time the copy says a word, and leaves short words out', () => {
     expect([...copyTokensUnread(['Laces', 'from', 'the', 'laces'], ['Laces made from the', 'laces, the pair, on a'])]).toEqual(['made', 'the', 'pair'])
+  })
+})
+
+describe('ENG-2440 — the logo keeps off the brand\'s product the slide shows', () => {
+  /** A can standing in the top-left of the slide, under the logo's own corner. */
+  const CAN = { left: 20, top: 20, width: 300, height: 500 }
+  /** Bottom-right, as on the Kettle & Co slides; its own place the bottom middle. */
+  const BOTTOM_CENTER = stampedLogoPlaces(CHOSEN).find(({ alignX, alignY }) => alignX === 'center' && alignY === 'bottom')!
+
+  it('a product under its first place, no word there: it moves to the nearest place clear of both, without reading its own', async () => {
+    const result = await place({ read: () => 'nothing', product: CAN })
+    expect(result).toMatchObject({ at: 'top-center', overWords: false, overProduct: false, record: { status: 'moved', product: CAN } })
+    expect(places(result)).toEqual(['top-left on_product', 'top-center no_words_read'])
+    expect(result.reads).toEqual(['top-center', 'top-center'])
+    expect(result.overlay.stamped.movedOffText).toBe(true)
+  })
+
+  it('production Kettle & Co 61921b2f — the badge on the foot of a can in the bottom middle goes to a corner beside it', async () => {
+    const can = { left: 380, top: 380, width: 320, height: 900 }
+    const result = await place({ chosen: BOTTOM_CENTER, read: () => 'nothing', product: can })
+    expect(result).toMatchObject({ overProduct: false, record: { status: 'moved' } })
+    expect(result.at).toMatch(/^bottom-(left|right)$/)
+    expect(places(result)[0]).toBe('bottom-center on_product')
+  })
+
+  it('never moves onto the product: words under it, the product along the rest of the top, it goes to the foot', async () => {
+    const across = { left: 400, top: 0, width: 680, height: 300 }
+    const result = await place({ read: (where) => where === 'top-left' ? 'made' : 'nothing', product: across })
+    expect(result.at).toBe('bottom-left')
+    expect(places(result)).toEqual(['top-left words', 'top-center on_product', 'top-right on_product', 'bottom-left no_words_read'])
+    expect(result).toMatchObject({ overWords: false, overProduct: false })
+  })
+
+  it('the product across the top, words along the foot: it stays, and the slide is held for the product', async () => {
+    const result = await place({ read: (where) => where.startsWith('bottom') ? 'made' : 'nothing', product: { left: 0, top: 0, width: 1080, height: 300 } })
+    expect(result).toMatchObject({ at: 'top-left', overWords: false, overProduct: true, record: { status: 'held' } })
+    expect(places(result)).toEqual(['top-left on_product', 'top-center on_product', 'top-right on_product', 'bottom-left words', 'bottom-center words', 'bottom-right words'])
+  })
+
+  it('left on the product because nowhere else could be read: still held for the product', async () => {
+    const failed = await place({ read: () => 'fails', product: CAN })
+    expect(failed).toMatchObject({ at: 'top-left', overWords: false, overProduct: true, record: { status: 'not_checked' } })
+    const late = await place({ read: () => 'nothing', product: CAN, budgetMs: 0 })
+    expect(late).toMatchObject({ at: 'top-left', overProduct: true })
+    expect(places(late)).toEqual(['top-left on_product', 'top-center no_time'])
+  })
+
+  it('with no copy to read, it still moves off the product, reading nothing', async () => {
+    const result = await place({ read: () => 'made', product: CAN, copyLines: [], words: [] })
+    expect(result).toMatchObject({ at: 'top-center', overProduct: false, record: { status: 'moved' } })
+    expect(result.reads).toEqual([])
+  })
+
+  it('a product clear of the logo, or only touching it, changes nothing', async () => {
+    const elsewhere = await place({ read: () => 'nothing', product: { left: 400, top: 500, width: 300, height: 500 } })
+    expect(elsewhere).toMatchObject({ at: 'top-left', overProduct: false, record: { status: 'no_words_read' } })
+    const mark = at(CHOSEN).mark
+    const touching = await place({ read: () => 'nothing', product: { left: mark.left + mark.width - 4, top: 0, width: 400, height: 600 } })
+    expect(touching).toMatchObject({ at: 'top-left', overProduct: false })
+  })
+
+  it('a close-up filling the slide is the slide: the logo keeps its place, nothing is held, and the record says why', async () => {
+    const result = await place({ read: () => 'nothing', product: { left: 0, top: 0, width: 1080, height: 1200 } })
+    expect(result).toMatchObject({ at: 'top-left', overWords: false, overProduct: false, record: { status: 'no_words_read', product: { fills_slide: true } } })
   })
 })
 
