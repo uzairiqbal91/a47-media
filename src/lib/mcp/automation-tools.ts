@@ -543,6 +543,7 @@ export function registerAutomationTools(
       title: 'Get automation result',
       description: 'The latest run of one automation: last run, task status, error code, draft id, automation_url and result_url. '
         + 'result_url is the feed draft for a post, or the library Check link for an ad. '
+        + 'missed_run is a scheduled slot that did not start; schedule_note says why a scheduled run waited or started late. '
         + `Free.${SHARED}`,
       inputSchema: z.object({ workspace_id: workspaceId, automation_id: automationId }),
       annotations: { readOnlyHint: true },

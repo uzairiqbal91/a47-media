@@ -97,7 +97,7 @@ describe('post_it and a brand picture', () => {
       return { ok: true, status: 'uploading', postRowId: 'p1', externalId: 'ext-1', sourcesOmitted: false }
     })
     const [post] = (await createPostItStore(db.client).readyPosts(BRAND)).posts
-    const settled = await publishReadyPost({ service: db.client, post: post!, workspaceId: BRAND, actorUserId: STAFF, accountId: 'acc-1' })
+    const settled = await publishReadyPost({ service: db.client, post: post!, workspaceId: BRAND, actorUserId: STAFF, accountId: 'acc-1', machineActor: false })
     expect(mocks.publish).toHaveBeenCalledWith(db.client, expect.objectContaining({
       contentOutputId: 'piece-1', workspaceId: BRAND, platform: 'instagram', actorUserId: STAFF, reason: { kind: 'operator' },
       // ENG-2325 — refused when the caption it would post is no longer the previewed one.
@@ -122,7 +122,7 @@ describe('post_it and a brand picture', () => {
       return { ok: true, status: 'uploading', postRowId: 'p1', externalId: null, sourcesOmitted: false }
     })
     const [post] = (await createPostItStore(db.client).readyPosts(BRAND)).posts
-    const settled = await publishReadyPost({ service: db.client, post: post!, workspaceId: BRAND, actorUserId: STAFF, accountId: 'acc-1' })
+    const settled = await publishReadyPost({ service: db.client, post: post!, workspaceId: BRAND, actorUserId: STAFF, accountId: 'acc-1', machineActor: false })
     expect(settled).toEqual({ kind: 'not_confirmed' })
   })
 
@@ -132,7 +132,7 @@ describe('post_it and a brand picture', () => {
       db.tables.content_output_posts![0]!.status = 'uploading'
       return { ok: false, submitted: 'no', refusal: { code: 'already_in_flight', reason: 'busy' } }
     })
-    const settled = await publishReadyPost({ service: db.client, post: { id: 'piece-1', kind: 'content_output', caption: 'x', mediaUrls: [PICTURE_URL] } as never, workspaceId: BRAND, actorUserId: STAFF, accountId: 'acc-1' })
+    const settled = await publishReadyPost({ service: db.client, post: { id: 'piece-1', kind: 'content_output', caption: 'x', mediaUrls: [PICTURE_URL] } as never, workspaceId: BRAND, actorUserId: STAFF, accountId: 'acc-1', machineActor: false })
     expect(settled).toEqual({ kind: 'not_confirmed' })
   })
 

@@ -12,12 +12,20 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { isSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { chargeWorkspaceUsage } from '@/lib/usage/workspace-billing'
-import { loadStaffIds } from '@/lib/usage/workspace-payer'
+import { loadStaffIds, resolveWorkspaceBilling } from '@/lib/usage/workspace-payer'
 
 /** Server-only options of a video start. Never built from a request body, header or tool input. */
 export type VideoStartServerOptions = {
-  /** A47 pays for this start. Refused unless the account is confirmed staff. */
+  /**
+   * A47 pays for this start. Refused unless the account is confirmed staff, or (with `a47PaysWorkspaceId`)
+   * that workspace is confirmed A47-paid for this account.
+   */
   a47Pays?: boolean
+  /**
+   * ENG-2470: an automation's brand workspace. With `a47Pays`, the route re-reads who pays for it
+   * (`resolveWorkspaceBilling`) and waives the charge only when A47 does, also for a non-staff owner.
+   */
+  a47PaysWorkspaceId?: string
   /**
    * ENG-2365: the person asked for this themselves, on their own account (the dashboard, or a chat tool with
    * their own key), so a guest may start it when the switch is on. Left out (automations, the automatic
@@ -32,6 +40,20 @@ export const A47_PAID_CENTS = 'a47PaidCents'
 /** Off unless `AD_REMAKE_A47_PAYS_ENABLED` is `true`: until then a remake is charged like any video. */
 export function a47PaysForRemakes(value: string | undefined = process.env.AD_REMAKE_A47_PAYS_ENABLED): boolean {
   return value?.trim().toLowerCase() === 'true'
+}
+
+/**
+ * ENG-2470: checked where an automation's charge is waived. True only when the workspace's billing, read
+ * now with this account as the actor, says A47 pays. Null when it cannot be read: the caller must not start.
+ */
+export async function workspaceForA47Pays(client: SupabaseClient, workspaceId: string, publisherId: string): Promise<boolean | null> {
+  try {
+    const billing = await resolveWorkspaceBilling(client, { workspaceId, actorUserId: publisherId })
+    return billing.paidBy === 'a47'
+  } catch (error) {
+    console.error('[ads/a47-pays] workspace payer lookup failed', error instanceof Error ? error.message : 'unknown')
+    return null
+  }
 }
 
 /** Checked where the charge is waived. Null when it cannot be read: the caller must not start. */

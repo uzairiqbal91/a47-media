@@ -214,7 +214,7 @@ export default function WorkspaceAutomationsPage() {
   // for the first client render, which is long enough to mount the wide surface this keeps off a
   // phone. The overflow control already marks this route "Desktop" before it is tapped; this is
   // what the tap lands on.
-  // A desktop-only spacer, not `null` — the same reason `DesktopOnly` uses one: `<main>` carries
+  // A desktop-only spacer, not `null` — the same reason `DesktopOnly` uses one: the page column carries
   // `empty:hidden`, so returning nothing during the unresolved pass collapses the whole column and
   // ships a blank body to a desktop viewer until the effect lands.
   if (!viewport.isResolved) return <div className="hidden lg:block min-h-[40vh]" aria-hidden />
@@ -338,7 +338,9 @@ export default function WorkspaceAutomationsPage() {
                 saves it in the library. A story video automation invents a fresh episode from the series
                 theme each run, using that brand&apos;s photos and voice, and saves it in the library.
                 If a video fails, the card says why and the usage comes back. Run now on an ad or story
-                video asks you to confirm the price before it starts. Nothing is posted on its own.
+                video asks you to confirm the price before it starts. Run now is an extra run: the
+                scheduled run still happens at its time. If a scheduled run is held up, the card says
+                why. Nothing is posted on its own.
               </p>
             </div>
           </div>

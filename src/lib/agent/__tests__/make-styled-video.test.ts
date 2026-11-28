@@ -418,6 +418,11 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
       const slides = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 6, post_url: yt }, SCOPE, chat(`make a 6 slide carousel from ${yt}`), 'key-yt-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
       expect(slides).toMatchObject({ success: true })
       expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [yt], stories: [], moments: { url: yt, slides: 6, focus: 'make a 6 slide carousel from' } })
+      // ENG-2467 — the operator's own message (links out) is kept for the slides' language; the agent's
+      // English story is the focus, never the language.
+      const malay = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 6, post_url: yt, story: 'A carousel reel from the operator\'s YouTube video' }, SCOPE, chat(`buat karusel 6 slaid daripada video ini ${yt}`), 'key-yt-malay', 'conv-3', 'task-3', { dispatch: dispatch() })
+      expect(malay).toMatchObject({ success: true })
+      expect((m.inserted.at(-1) as { styled: { moments: Record<string, unknown> } }).styled.moments).toMatchObject({ askedIn: 'buat karusel 6 slaid daripada video ini' })
     } finally {
       vi.unstubAllEnvs()
     }

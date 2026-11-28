@@ -296,9 +296,9 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
   })
 
   /** A finished post run with no draft: its task row, and the bell it left. */
-  function finishedRunClient(output: Record<string, unknown> | null, bell: string) {
+  function finishedRunClient(output: Record<string, unknown> | null, bell: string, automation: Record<string, unknown> = {}) {
     const rows: Record<string, unknown> = {
-      automations: { id: AUTO, name: 'X', status: 'active', publisher_id: USER, client_workspace_id: WS, output_type: 'post' },
+      automations: { id: AUTO, name: 'X', status: 'active', publisher_id: USER, client_workspace_id: WS, output_type: 'post', ...automation },
       agent_tasks: { id: 'task-1', status: 'completed', last_error_code: null, created_at: '2026-11-23T12:36:00Z', output },
       notifications: { message: bell },
     }
@@ -330,6 +330,33 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
     const response = await readAutomationResult({ userId: USER, automationId: AUTO, workspaceId: WS })
     return (await response.json()).result as { note?: string; task: { status: string; error_code: string | null } }
   }
+
+  it('ENG-2438: a scheduled slot that never started is named, with the reason the cron left', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-27T00:02:00Z') })
+    try {
+      const waiting = 'Scheduled run for 06:15 on 27 Nov (Asia/Kuala_Lumpur) is waiting: the brand voice could not be read.'
+        + ' It tries again every minute until 07:15.'
+      authAs(finishedRunClient({}, '', {
+        schedule_type: 'daily',
+        schedule_time: '06:15:00',
+        timezone: 'Asia/Kuala_Lumpur',
+        last_run_at: '2026-11-26T09:08:43.843Z',
+        last_run_note: waiting,
+        created_at: '2026-11-23T12:19:52Z',
+        updated_at: '2026-11-23T12:19:52Z',
+      }))
+      const response = await readAutomationResult({ userId: USER, automationId: AUTO, workspaceId: WS })
+      const { result } = await response.json() as { result: { missed_run?: unknown; schedule_note?: string } }
+      expect(result.missed_run).toEqual({
+        due_at: '2026-11-26T22:15:00.000Z',
+        note: 'The scheduled run for 06:15 on 27 Nov (Asia/Kuala_Lumpur) did not start. It was waiting because the brand voice could not be read.',
+      })
+      // Its hour is gone, so the present-tense "waiting" note is not repeated as current.
+      expect(result.schedule_note).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('ENG-2185: a run the finish line ended reads its fixed note, and is told what would help', async () => {
     const reason = automationStopReason([automationNothingNewSummary('Nothing on "sourdough" published in the last 24 hours could be verified.')])

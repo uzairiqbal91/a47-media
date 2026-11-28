@@ -20,7 +20,9 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
   fetchUsableSourcePhoto: (...args: unknown[]) => photoMock(...args),
 }))
 
-import { assignCarouselImages, assignmentsShown, extendCarouselImageMatch, matchCarouselImages, provenanceForMatcher, settlePagePortraits } from './carousel-image-matcher'
+import { assignCarouselImages, assignmentsShown, extendCarouselImageMatch, matchCarouselImages, provenanceForMatcher, objectTextOf, settlePagePortraits } from './carousel-image-matcher'
+import { deriveCarouselSubjectRequirements, NAME_ONLY_ON_OBJECT_IN_FRAME } from './carousel-subject-requirement'
+import { WHO_REFUSAL_CODES } from './carousel-photo-desk'
 
 beforeEach(() => {
   visionMock.mockReset()
@@ -109,6 +111,122 @@ describe('matchCarouselImages vision boundary', () => {
     expect(result.gateResults[0]).toMatchObject({
       passed: false,
       reasonCodes: ['depicts_different_person_than_named'],
+    })
+  })
+
+  describe('ENG-2471 — a name printed on an object in the photo is not a person in it', () => {
+    // Staging, 28 Nov: The Week's photo of Rupa Biswas Sen holding her 1982 record "RUPA — Disco Jazz" was refused as "a
+    // different person": the matcher read "RUPA" off the album cover as a name.
+    // The real reel page and the requirement the reel derives for it (no classifier): "Rupa" alone is no identity name, but
+    // the album title "Disco Jazz" read as one, and was taken for another person.
+    const rupaSlide = [{ position: 1, headline: 'Aaj Shanibar Joins GTA VI Radio', body: 'The 1982 Bengali-Hindi track appears on Worldwide FM in GTA VI. Its inclusion has renewed attention to Rupa Biswas Sen’s recording.' }]
+    const rupaRequirement = deriveCarouselSubjectRequirements({
+      articleTitle: rupaSlide[0].headline,
+      articleSummary: rupaSlide[0].body,
+      slides: rupaSlide,
+      verifiedSources: [{ title: 'A song’s 44-year wait: How Rupa Biswas went from a Salt Lake loft to GTA 6' }],
+    })
+    const reply = (row: Record<string, unknown>) => JSON.stringify({
+      candidates: [{
+        candidate_index: 0,
+        visual_summary: 'An elderly woman holding a record sleeve titled RUPA DISCO JAZZ',
+        subjects: ['woman holding a record'],
+        depicts_identifiable_people: true,
+        prominent_people: 1,
+        text_density: 0.05,
+        editorial_photo: true,
+        crop_suitability: 0.8,
+        slide_scores: [{ slide_position: 1, semantic_relevance: 0.85, entity_match: 0.8, same_event: false, rationale: 'The singer with her album.' }],
+        ...row,
+      }],
+    })
+    const run = () => matchCarouselImages(rupaSlide, [{ id: 'theweek', imageUrl: 'https://cdn/rupa.jpg', sourceUrl: 'https://www.theweek.in/rupa' }], rupaRequirement)
+
+    it('asks the matcher which names it read only off an object', async () => {
+      visionMock.mockResolvedValue(reply({ entities: [] }))
+      await run()
+      const [system, , user] = visionMock.mock.calls[0] as [string, unknown, string]
+      expect(system).toContain('- object_text:')
+      expect(system).toContain('Copy\n  each exactly as you wrote it in entities')
+      expect(system).toMatch(/album, record or book cover, a poster/)
+      expect(user).toContain('"object_text":[]')
+    })
+
+    it('never refuses the photo as a different person for the word on the album cover', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Rupa', 'Disco Jazz'], object_text: ['RUPA', 'DISCO JAZZ'] }))
+      const result = await run()
+      expect(rupaRequirement[0].kind).toBe('named_person')
+      expect(result.analyses[0]).toMatchObject({ entities: ['Rupa', 'Disco Jazz'], objectText: ['Rupa', 'Disco Jazz'] })
+      expect(result.gateResults[0].reasonCodes).not.toContain('depicts_different_person_than_named')
+      // Nothing read off the frame names her either: still no photo of her, under its own code.
+      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: [NAME_ONLY_ON_OBJECT_IN_FRAME] })
+    })
+
+    it('reads the cover lettering written as one string the same way', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Rupa', 'Disco Jazz'], object_text: ['RUPA — DISCO JAZZ'] }))
+      const result = await run()
+      expect(result.analyses[0].objectText).toEqual(['Rupa', 'Disco Jazz'])
+      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: [NAME_ONLY_ON_OBJECT_IN_FRAME] })
+    })
+
+    it('still refuses, and bars, a face whose name also stands in a banner behind it (review)', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle'], object_text: ['ASHA BHOSLE LIVE IN CONCERT'] }))
+      const result = await run()
+      expect(result.gateResults[0].passed).toBe(false)
+      expect(WHO_REFUSAL_CODES.has(result.gateResults[0].reasonCodes[0])).toBe(true)
+      expect(result.assignments).toEqual([])
+    })
+
+    it('was refused as a different person before (the same reading with no object_text)', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Rupa', 'Disco Jazz'] }))
+      const result = await run()
+      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['depicts_different_person_than_named'] })
+    })
+
+    it('still places her when the matcher recognises her face as well', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Rupa Biswas Sen', 'RUPA', 'DISCO JAZZ'], object_text: ['RUPA', 'DISCO JAZZ'] }))
+      const result = await run()
+      expect(result.gateResults[0]).toMatchObject({ passed: true, reasonCodes: ['named_entity_confirmed'] })
+      expect(result.assignments).toHaveLength(1)
+    })
+
+    it('still refuses a face it recognises as someone else, holding a record', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle', 'Disco Jazz'], object_text: ['Disco Jazz'] }))
+      const result = await run()
+      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['depicts_different_person_than_named'] })
+      expect(result.assignments).toEqual([])
+    })
+
+    it('never places someone whose own name is on the record they hold (review: a face and a cover, one name)', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle'], object_text: ['ASHA BHOSLE'] }))
+      const result = await run()
+      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: [NAME_ONLY_ON_OBJECT_IN_FRAME] })
+      // Barred from the deck's other slides as a different person's photo is (review).
+      expect(WHO_REFUSAL_CODES.has(NAME_ONLY_ON_OBJECT_IN_FRAME)).toBe(true)
+      expect(result.assignments).toEqual([])
+    })
+
+    it('ignores an object_text name the matcher did not read as a name, and an unreadable object_text', async () => {
+      for (const objectText of [['Loke'], null, 'Rafizi Ramli', [7]]) {
+        visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle'], object_text: objectText }))
+        const result = await run()
+        expect(result.status).toBe('matched')
+        expect(result.analyses[0].objectText).toBeUndefined()
+        expect(result.gateResults[0].reasonCodes).toEqual(['depicts_different_person_than_named'])
+      }
+    })
+
+    it('objectTextOf takes whole words, in their order, whatever their case, spacing, Latin accents or punctuation', () => {
+      expect(objectTextOf(['RUPA', 'Rupa Biswas Sen'], ['Rupa'])).toEqual(['RUPA'])
+      expect(objectTextOf(['Beyoncé'], ['BEYONCE'])).toEqual(['Beyoncé'])
+      expect(objectTextOf(['Disco-Jazz', 'Rupa'], ['RUPA — DISCO  JAZZ'])).toEqual(['Disco-Jazz', 'Rupa'])
+      // Never part of a word, other words' order, or a name longer than the lettering.
+      expect(objectTextOf(['Rup', 'Jazz Disco', 'Rupa Biswas Sen'], ['RUPA DISCO JAZZ'])).toEqual([])
+      expect(objectTextOf(['Rupa'], [])).toEqual([])
+      expect(objectTextOf(['Rupa'], ['', '  '])).toEqual([])
+      // Review: a Bengali or Devanagari vowel sign is part of the name, never stripped.
+      expect(objectTextOf(['रूपा'], ['रपा'])).toEqual([])
+      expect(objectTextOf(['রূপা'], ['রূপা'])).toEqual(['রূপা'])
     })
   })
 

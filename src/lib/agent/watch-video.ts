@@ -392,7 +392,10 @@ export function watchInstruction(focus?: string, durationSeconds?: number | null
  * the wall clock inside a charged region.
  */
 export function isDeadModelPinError(message: string): boolean {
-  return /No allowed providers|No endpoints found|is not a valid model|model .{0,80}not (?:found|available)/i.test(message)
+  // ENG-2467 — the OpenRouter client names a dead pin in fixed words, `DEAD_MODEL_PIN_NOTE` (it keeps
+  // no provider text); spelled out here so a test that mocks the client still reads it. openrouter.test.ts
+  // checks the real error against this function, so rewording one without the other fails there.
+  return /the model cannot be served|No allowed providers|No endpoints found|is not a valid model|model .{0,80}not (?:found|available)/i.test(message)
 }
 
 interface WatchReply {

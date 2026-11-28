@@ -154,7 +154,7 @@ describe('every phone control meets the 44px floor', () => {
 
 describe('the page never returns nothing on a desktop', () => {
   it('renders a spacer, not null, in the frame before the viewport is measured', () => {
-    // `<main>` is `empty:hidden`. A page that returns null collapses the column and the chat panel
+    // The page column is `empty:hidden`. A page that returns null collapses the column and the chat panel
     // silently takes the whole width — a layout bug that looks like the page failing to load.
     viewport = { isPhone: false, isResolved: false }
     const { container } = render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
@@ -165,7 +165,7 @@ describe('the page never returns nothing on a desktop', () => {
 
   it('renders something for every plan status the card can be handed', async () => {
     // Each of these is a real state the card is reached in. Any one of them rendering nothing
-    // collapses `<main>`, so this is a wiring assertion, not a copy one.
+    // collapses the page column, so this is a wiring assertion, not a copy one.
     for (const status of ['planning', 'proposed', 'confirmed', 'executing', 'completed', 'cancelled', 'empty', 'failed'] as const) {
       fetchMock.mockReset()
       const payload = view({

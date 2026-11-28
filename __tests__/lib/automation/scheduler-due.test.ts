@@ -53,9 +53,14 @@ describe('ENG-2351 daily due selection', () => {
     expect(await getDueAutomations(client, new Date('2026-11-25T17:07:00.000Z'))).toEqual([])
   })
 
-  it('does not pick one that already ran in the last 23 hours', async () => {
+  it('ENG-2438: a Run now earlier the same day does not cancel the slot', async () => {
     const client = stubScheduler([daily({ last_run_at: '2026-11-25T16:00:00.000Z' })])
-    expect(await getDueAutomations(client, new Date('2026-11-25T16:55:00.000Z'))).toEqual([])
+    expect(await getDueAutomations(client, new Date('2026-11-25T16:55:00.000Z'))).toHaveLength(1)
+  })
+
+  it('does not pick one already run since its slot began', async () => {
+    const client = stubScheduler([daily({ last_run_at: '2026-11-25T16:55:40.000Z' })])
+    expect(await getDueAutomations(client, new Date('2026-11-25T16:56:00.000Z'))).toEqual([])
   })
 
   it('does not use a client account: A47-paid rows are still due', async () => {

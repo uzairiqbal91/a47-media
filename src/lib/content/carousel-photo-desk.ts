@@ -16,6 +16,7 @@ import {
   NAMED_PERSON_PAGE_PORTRAIT,
   PAGE_NAMES_PERSON_IN_PART,
   NAMED_PERSON_PORTRAIT,
+  NAME_ONLY_ON_OBJECT_IN_FRAME,
   PERSON_NAMED_BY_SHORT_NAME,
   readableAddress,
   identityNames,
@@ -536,6 +537,8 @@ export const PERSON_ON_NON_PERSON_SLIDE = 'person_on_non_person_slide'
  */
 export const WHO_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'depicts_different_person_than_named',
+  // ENG-2471 — a name on an object in the frame and no other: barred elsewhere as before it had its own code (review).
+  NAME_ONLY_ON_OBJECT_IN_FRAME,
 ])
 /** The right-person verdicts that confirm the photo is the slide's named person. */
 const CONFIRMS_NAMED_PERSON: ReadonlySet<string> = new Set([

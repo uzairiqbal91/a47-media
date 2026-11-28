@@ -15,7 +15,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { createMessageStore, type AgentMessageStoreClient } from '@/lib/agent/durable/message-store'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { refundWorkspaceCharge, type WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
+import { refundWorkspaceCharge, reverseA47AgentToolRecord, type WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
 import { REEL_COLUMNS, type EditorialReelRow, type ReelSourcePlatform } from './reel-store'
 
@@ -109,10 +109,18 @@ export async function refundChatReel(service: SupabaseClient, reel: { id: string
     .eq('id', reel.id)
     .eq('chat_charge->>status', 'ok')
   if (!options.linked) mark = mark.is('content_output_id', null)
-  const { data: marked } = await mark.select('id').maybeSingle()
+  const { data: marked } = await mark.select('id, client_workspace_id').maybeSingle()
   if (!marked) return
   const refunded = await refundWorkspaceCharge(service, charge, `${what} refund — ${why}`).catch(() => false)
-  if (refunded) return
+  if (refunded) {
+    // ENG-2469: A47 paid, so nothing came off anyone's usage; A47's own record is reversed instead.
+    // Chat reels are charged with the reel id as the tool dedupe id (`tool:{reel id}`).
+    const workspaceId = (marked as { client_workspace_id?: unknown }).client_workspace_id
+    if (charge.paidBy === 'a47' && typeof workspaceId === 'string') {
+      await reverseA47AgentToolRecord(service, { workspaceId, dedupeId: reel.id })
+    }
+    return
+  }
   await service.from('editorial_reels').update({ chat_charge: { ...charge, status: 'refund_unknown' } }).eq('id', reel.id)
   await reportOpsAlert(service, {
     kind: 'refund_failure',

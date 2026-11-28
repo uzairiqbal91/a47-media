@@ -6,68 +6,183 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Automation } from '@/types/database'
 
 /**
- * Get the current hour (0-23) in a given IANA timezone.
+ * ENG-2438: a daily or weekly slot may start up to this long after its time. A tick that cannot start
+ * it (a check could not be read, the minute's time budget ran out) leaves it for the next minute,
+ * until the window closes.
  */
-function getCurrentHourInTimezone(timezone: string, now: Date): number {
+export const SCHEDULED_SLOT_WINDOW_MS = 60 * 60 * 1000
+
+type ScheduleFields = {
+  schedule_type: Automation['schedule_type'] | string
+  schedule_time?: string | null
+  schedule_days?: number[] | null
+  timezone?: string | null
+}
+
+function validTimezone(timezone: string | null | undefined): string {
+  const zone = timezone || 'UTC'
   try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      hour: 'numeric',
-      hour12: false,
-      timeZone: timezone,
-    })
-    const parts = formatter.formatToParts(now)
-    const hourPart = parts.find(p => p.type === 'hour')
-    return parseInt(hourPart?.value || '0', 10)
+    new Intl.DateTimeFormat('en-US', { timeZone: zone })
+    return zone
   } catch {
-    // Fallback to UTC if timezone is invalid
-    console.warn(`[Scheduler] Invalid timezone "${timezone}", falling back to UTC`)
-    return now.getUTCHours()
+    console.warn(`[Scheduler] Invalid timezone "${zone}", falling back to UTC`)
+    return 'UTC'
   }
 }
 
-/**
- * Get the current day of week (0=Sunday, 6=Saturday) in a given IANA timezone.
- */
-function getCurrentDayInTimezone(timezone: string, now: Date): number {
-  try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      weekday: 'short',
-      timeZone: timezone,
-    })
-    const dayStr = formatter.format(now)
-    const dayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
-    return dayMap[dayStr] ?? 0
-  } catch {
-    console.warn(`[Scheduler] Invalid timezone "${timezone}", falling back to UTC`)
-    return now.getUTCDay()
+/** Wall-clock fields of `date` in `timezone`. */
+function zonedParts(timezone: string, date: Date) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(date)
+  const get = (type: string) => parseInt(parts.find((p) => p.type === type)?.value ?? '0', 10)
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: get('hour'),
+    minute: get('minute'),
+    second: get('second'),
   }
 }
 
+/** Local time minus UTC, in ms, at `date`. */
+function offsetMs(timezone: string, date: Date): number {
+  const p = zonedParts(timezone, date)
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second)
+  return asUtc - Math.floor(date.getTime() / 1000) * 1000
+}
+
 /**
- * Get the current minute (0-59) in a given IANA timezone.
+ * The instant when the wall clock in `timezone` reads this date and time. On a day the clocks go back
+ * it is the first of the two; in the hour skipped when they go forward, it is just after the gap.
  */
-function getCurrentMinuteInTimezone(timezone: string, now: Date): number {
-  try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      minute: 'numeric',
-      timeZone: timezone,
-    })
-    const parts = formatter.formatToParts(now)
-    const minutePart = parts.find(p => p.type === 'minute')
-    return parseInt(minutePart?.value || '0', 10)
-  } catch {
-    // Fallback to UTC if timezone is invalid
-    console.warn(`[Scheduler] Invalid timezone "${timezone}", falling back to UTC`)
-    return now.getUTCMinutes()
+function zonedTimeToInstant(
+  timezone: string,
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+): Date {
+  const guess = Date.UTC(year, month - 1, day, hour, minute)
+  const first = guess - offsetMs(timezone, new Date(guess))
+  const second = guess - offsetMs(timezone, new Date(first))
+  const candidates = [first, second].sort((a, b) => a - b)
+  const exact = candidates.find((instant) => {
+    const p = zonedParts(timezone, new Date(instant))
+    return p.day === day && p.hour === hour && p.minute === minute
+  })
+  return new Date(exact ?? candidates[candidates.length - 1])
+}
+
+function parseScheduleTime(value: string | null | undefined): { hour: number; minute: number } | null {
+  if (!value) return null
+  const [hour, minute] = value.split(':').map(Number)
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null
   }
+  return { hour, minute }
+}
+
+/**
+ * The latest daily or weekly slot at or before `cutoff`, or null (hourly, no time, no days, or a bad time).
+ * A slot is the instant the schedule's local time comes round, on an allowed weekday for weekly.
+ */
+export function latestScheduledSlot(automation: ScheduleFields, cutoff: Date): Date | null {
+  if (automation.schedule_type !== 'daily' && automation.schedule_type !== 'weekly') return null
+  const time = parseScheduleTime(automation.schedule_time)
+  if (!time) return null
+  const days = automation.schedule_days ?? []
+  if (automation.schedule_type === 'weekly' && days.length === 0) return null
+
+  const timezone = validTimezone(automation.timezone)
+  const local = zonedParts(timezone, cutoff)
+  for (let back = 0; back <= 8; back += 1) {
+    // Date.UTC rolls day 0 and negative days back into the previous month.
+    const date = new Date(Date.UTC(local.year, local.month - 1, local.day - back))
+    if (automation.schedule_type === 'weekly' && !days.includes(date.getUTCDay())) continue
+    const slot = zonedTimeToInstant(
+      timezone,
+      date.getUTCFullYear(),
+      date.getUTCMonth() + 1,
+      date.getUTCDate(),
+      time.hour,
+      time.minute,
+    )
+    if (slot.getTime() <= cutoff.getTime()) return slot
+  }
+  return null
+}
+
+type SlotState = ScheduleFields & {
+  last_run_at?: string | null
+  updated_at?: string | null
+  created_at?: string | null
+}
+
+/**
+ * A slot counts only if the row was already set up when it came round, and nothing has run since.
+ * A row created, edited, paused or resumed after the slot waits for the next one, so resuming at
+ * 07:05 does not start the 06:15 run (an ad or story would charge for it).
+ */
+function slotStillOpen(automation: SlotState, slot: Date): boolean {
+  const lastRun = automation.last_run_at ? Date.parse(automation.last_run_at) : NaN
+  if (Number.isFinite(lastRun) && lastRun >= slot.getTime()) return false
+  const changedAt = Date.parse(automation.updated_at || automation.created_at || '')
+  if (Number.isFinite(changedAt) && changedAt >= slot.getTime()) return false
+  return true
+}
+
+/**
+ * ENG-2438: the slot this daily or weekly row is due for now, or null.
+ *
+ * Due while the slot's window is open and nothing has run since the slot began. Before ENG-2438 a
+ * row was skipped if it had run in the last 23 hours, so a Run now at 09:00 UTC silently cancelled
+ * that evening's 22:15 UTC slot (Proof & Crumb, Lick & Purr, Hush Patch on 27 Nov). A run before the
+ * slot no longer counts: Run now is an extra run. A run after it began (the cron's claim, or Run now) does.
+ */
+export function dueScheduledSlot(automation: SlotState, now: Date): Date | null {
+  const slot = latestScheduledSlot(automation, now)
+  if (!slot) return null
+  if (now.getTime() - slot.getTime() >= SCHEDULED_SLOT_WINDOW_MS) return null
+  return slotStillOpen(automation, slot) ? slot : null
+}
+
+/**
+ * ENG-2438: the latest slot whose window closed with nothing run since it began, or null.
+ * A slot from before the row was last changed (created, edited, paused or resumed) is not counted.
+ */
+export function missedScheduledSlot(automation: SlotState & { status?: string | null }, now: Date): Date | null {
+  if (automation.status !== 'active') return null
+  const slot = latestScheduledSlot(automation, new Date(now.getTime() - SCHEDULED_SLOT_WINDOW_MS))
+  if (!slot) return null
+  return slotStillOpen(automation, slot) ? slot : null
+}
+
+/** "06:15 on 27 Nov (Asia/Kuala_Lumpur)": a time in the automation's own time zone. */
+export function describeSlot(instant: Date, timezone: string | null | undefined): string {
+  const zone = validTimezone(timezone)
+  const p = zonedParts(zone, instant)
+  const month = new Intl.DateTimeFormat('en-GB', { timeZone: zone, month: 'short' }).format(instant)
+  const hh = String(p.hour).padStart(2, '0')
+  const mm = String(p.minute).padStart(2, '0')
+  return `${hh}:${mm} on ${p.day} ${month} (${zone})`
 }
 
 /**
  * Query active automations that are due to execute.
  *
  * For hourly: run if last_run_at is NULL or > 1 hour ago
- * For daily: run if current hour AND minute (in user's timezone) match schedule_time
- *            AND last_run_at is NULL or > 23 hours ago
+ * For daily/weekly: run within SCHEDULED_SLOT_WINDOW_MS of the slot (the schedule's local time, on an
+ *                   allowed weekday for weekly) if nothing has run since the slot began.
  */
 export async function getDueAutomations(
   client: SupabaseClient,
@@ -100,57 +215,13 @@ export async function getDueAutomations(
   }
 
   const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000)
-  const twentyThreeHoursAgo = new Date(now.getTime() - 23 * 60 * 60 * 1000)
 
   return automations.filter((automation: Automation) => {
-    const lastRun = automation.last_run_at ? new Date(automation.last_run_at) : null
-
     if (automation.schedule_type === 'hourly') {
+      const lastRun = automation.last_run_at ? new Date(automation.last_run_at) : null
       // Run if never run before, or last run was > 1 hour ago
       return !lastRun || lastRun < oneHourAgo
     }
-
-    if (automation.schedule_type === 'daily') {
-      if (lastRun && lastRun >= twentyThreeHoursAgo) {
-        return false
-      }
-
-      if (!automation.schedule_time) {
-        return false
-      }
-
-      const [scheduledHour, scheduledMinute] = automation.schedule_time.split(':').map(Number)
-      const timezone = automation.timezone || 'UTC'
-      const currentHourInTz = getCurrentHourInTimezone(timezone, now)
-      const currentMinuteInTz = getCurrentMinuteInTimezone(timezone, now)
-
-      // Run if current hour matches AND current minute >= scheduled minute
-      // This allows a 5-minute window (e.g., 03:30 automation runs between 03:30-03:34)
-      return currentHourInTz === scheduledHour && currentMinuteInTz >= scheduledMinute
-    }
-
-    if (automation.schedule_type === 'weekly') {
-      if (lastRun && lastRun >= twentyThreeHoursAgo) {
-        return false
-      }
-
-      if (!automation.schedule_time || !automation.schedule_days?.length) {
-        return false
-      }
-
-      const timezone = automation.timezone || 'UTC'
-      const currentDayInTz = getCurrentDayInTimezone(timezone, now)
-      if (!automation.schedule_days.includes(currentDayInTz)) {
-        return false
-      }
-
-      // Check time match (same logic as daily)
-      const [scheduledHour, scheduledMinute] = automation.schedule_time.split(':').map(Number)
-      const currentHourInTz = getCurrentHourInTimezone(timezone, now)
-      const currentMinuteInTz = getCurrentMinuteInTimezone(timezone, now)
-      return currentHourInTz === scheduledHour && currentMinuteInTz >= scheduledMinute
-    }
-
-    return false
+    return dueScheduledSlot(automation, now) !== null
   })
 }

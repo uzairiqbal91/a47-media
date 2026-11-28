@@ -63,7 +63,7 @@ export function ChatPanelWrapper({ workspaceId }: { workspaceId: string }) {
   const isOnChatTab = pathname === `/w/${workspaceId}`
   const [widthPct, setWidthPct] = useState(DEFAULT_WIDTH_PCT)
   const [dragging, setDragging] = useState(false)
-  const panelRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLElement>(null)
   const widthRef = useRef(widthPct)
 
   useEffect(() => {
@@ -124,17 +124,20 @@ export function ChatPanelWrapper({ workspaceId }: { workspaceId: string }) {
   // On a phone the chat IS the screen on its own route, and does not exist on any other.
   if (isPhone) {
     return isOnChatTab ? (
-      // `mobile-nav-clearance` is NOT optional here. `<main>` used to carry it, but this route now
-      // collapses `<main>` (it renders nothing on a phone), so without this the composer — the one
+      // `mobile-nav-clearance` is NOT optional here. The page column used to carry it, but this route now
+      // collapses that column (it renders nothing on a phone), so without this the composer — the one
       // control the whole release exists to reach — sits underneath the fixed MobileTabBar.
-      <div className="flex min-w-0 flex-1 flex-col mobile-nav-clearance">
+      // ENG-507 — a labelled region of the shell's `<main>`, as on a desktop.
+      <section aria-label="Chat" className="flex min-w-0 flex-1 flex-col mobile-nav-clearance">
         <ChatPanel />
-      </div>
+      </section>
     ) : null
   }
 
+  // ENG-507 — the conversation: a labelled region of the shell's `<main>`, beside the Feed's `<aside>`.
   return (
-    <div
+    <section
+      aria-label="Chat"
       ref={panelRef}
       className={isOnChatTab ? 'relative flex-shrink-0 hidden lg:block' : 'hidden'}
       style={isOnChatTab ? { width: `${widthPct}%` } : undefined}
@@ -192,6 +195,6 @@ export function ChatPanelWrapper({ workspaceId }: { workspaceId: string }) {
           ].join(' ')}
         />
       )}
-    </div>
+    </section>
   )
 }

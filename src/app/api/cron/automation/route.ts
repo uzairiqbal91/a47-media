@@ -21,6 +21,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getDueAutomations } from '@/lib/automation/scheduler'
+import { noteSlotWaiting, settleSlotNoteOnClaim } from '@/lib/automation/slot-note'
 import { runWorkspaceAgentTurn, DEFAULT_AGENT_TURN_CAPS } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
@@ -116,6 +117,7 @@ export async function GET(request: NextRequest) {
         if (!page.ok && page.reason === 'unread') {
           console.warn(`[AutomationExecute] Brand page unreadable for automation ${automation.id}; retrying next tick`)
           results.push({ automationId: automation.id, ok: false, reason: 'page_unreadable' })
+          await noteSlotWaiting(client, automation, 'page_unreadable')
           continue
         }
         if (page.ok) resolvedProductUrl = page.url
@@ -129,12 +131,17 @@ export async function GET(request: NextRequest) {
         console.log(
           '[AutomationExecute] Time budget reached; deferring remaining due automations to the next tick',
         )
+        // ENG-2438: each row left for the next minute says why, in case its window closes first.
+        for (const deferred of dueAutomations.slice(dueAutomations.indexOf(automation))) {
+          await noteSlotWaiting(client, deferred, 'no_time')
+        }
         break
       }
       if (takesATurn && output.type === 'story' && !hasStoryTime()) {
         // Unclaimed, so the next minute's tick runs it; shorter runs after it may still fit.
         console.log(`[AutomationExecute] Not enough time left for story ${automation.id}; next tick`)
         results.push({ automationId: automation.id, ok: false, reason: 'deferred_no_time' })
+        await noteSlotWaiting(client, automation, 'no_time')
         continue
       }
 
@@ -146,6 +153,7 @@ export async function GET(request: NextRequest) {
         if (allowed === 'unreadable') {
           console.warn(`[AutomationExecute] Owner access unreadable for automation ${automation.id}; retrying next tick`)
           results.push({ automationId: automation.id, ok: false, reason: 'owner_access_unreadable' })
+          await noteSlotWaiting(client, automation, 'owner_access_unreadable')
           continue
         }
         ownerRefused = allowed === 'review_only'
@@ -159,6 +167,7 @@ export async function GET(request: NextRequest) {
         if (!lens.ok) {
           console.warn(`[AutomationExecute] House Lens unreadable for automation ${automation.id}; retrying next tick`)
           results.push({ automationId: automation.id, ok: false, reason: 'house_lens_unreadable' })
+          await noteSlotWaiting(client, automation, 'house_lens_unreadable')
           continue
         }
         postHasNoLens = !lens.lensId
@@ -171,9 +180,10 @@ export async function GET(request: NextRequest) {
       // updates zero rows and skips. Stamping happens for skipped rows too so a malformed legacy row
       // isn't re-selected every minute.
       const observedLastRun = automation.last_run_at ?? null
+      const claimedAt = new Date()
       let claimQuery = client
         .from('automations')
-        .update({ last_run_at: new Date().toISOString() })
+        .update({ last_run_at: claimedAt.toISOString() })
         .eq('id', automation.id)
       claimQuery =
         observedLastRun === null
@@ -191,6 +201,8 @@ export async function GET(request: NextRequest) {
         results.push({ automationId: automation.id, ok: false, reason: 'already_claimed' })
         continue
       }
+      // ENG-2438: a slot that waited says it started late, and why. Later skip notes overwrite this.
+      await settleSlotNoteOnClaim(client, automation, claimedAt)
 
       if (ownerRefused) {
         console.warn(`[AutomationExecute] Pausing automation ${automation.id}: its owner is review-only`)
