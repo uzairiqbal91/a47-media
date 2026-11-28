@@ -143,6 +143,9 @@ export const ASSET_POOL_RETRY_MS = 10 * 60 * 1000
 export const ASSET_POOL_GIVE_UP_MS = 6 * 60 * 60 * 1000
 export const ASSET_POOL_GAVE_UP_MESSAGE = 'BytePlus had no room for the face picture for 6 hours. Your usage was returned.'
 
+/** ENG-2426: the face upload stayed rate-limited (or out of time) for the same 6-hour wait. Never sent, so it is refunded. */
+export const FACE_UPLOAD_LIMITED_GAVE_UP_MESSAGE = 'BytePlus could not take the face picture for 6 hours. Your usage was returned.'
+
 /** Options for a video sent back to the queue to wait for asset room: the portrait check runs again later. */
 export function waitForAssetPool(options: Record<string, unknown>, now = Date.now()): Record<string, unknown> {
   return {
@@ -165,6 +168,13 @@ type CreatedPortrait = { id: string; assetId: string | null; updatedAt?: string 
 export const CREATE_ASSET_GAP_MS = 2_000
 
 /**
+ * ENG-2426: one call's whole face upload (CreateAsset retries + Active polls, every file) stays
+ * inside this, so a 4-face video never runs a 300 s route or the queue drain out of time. Files
+ * still left are deferred to the queue like a write-QPM limit.
+ */
+export const PORTRAIT_UPLOAD_CALL_BUDGET_MS = 75_000
+
+/**
  * Register each file in order. When BytePlus has no asset room left (ENG-1688), the
  * portraits this call already created are deleted again and `quotaFull` is returned, so the
  * caller can offer the overflow vendor or wait without leaving an unused asset behind.
@@ -177,17 +187,28 @@ async function registerAll(
   publisherId: string,
   files: { url: string; assetType: 'image' | 'video' }[],
   accountIndex: number,
-  options: { sleep?: (ms: number) => Promise<void> } = {},
+  options: { sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
 ): Promise<{ rejected: boolean; quotaFull: boolean; rateLimited: boolean }> {
   const sleep = options.sleep ?? ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)))
+  const now = options.now ?? Date.now
+  const deadline = now() + PORTRAIT_UPLOAD_CALL_BUDGET_MS
   const created: CreatedPortrait[] = []
   let createdThisCall = 0
   for (let index = 0; index < files.length; index += 1) {
     const file = files[index]
+    if (index > 0 && now() >= deadline) {
+      console.warn('[seedance-face] face upload out of time; deferring remaining portraits', {
+        publisherId,
+        accountIndex,
+        done: index,
+        remaining: files.length - index,
+      })
+      return { rejected: false, quotaFull: false, rateLimited: true }
+    }
     if (createdThisCall > 0) await sleep(CREATE_ASSET_GAP_MS)
     let saved: Awaited<ReturnType<typeof registerOwnedVirtualPortrait>>
     try {
-      saved = await registerOwnedVirtualPortrait(client, publisherId, file.url, file.assetType, accountIndex)
+      saved = await registerOwnedVirtualPortrait(client, publisherId, file.url, file.assetType, accountIndex, { deadline })
     } catch (err) {
       if (arkAssetWriteRateLimited(err)) {
         console.warn('[seedance-face] CreateAsset rate-limited after retries; deferring remaining portraits', {

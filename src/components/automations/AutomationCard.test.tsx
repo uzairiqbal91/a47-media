@@ -18,6 +18,7 @@ function card(overrides: Partial<AutomationWithRelations> = {}): AutomationWithR
   return {
     id: 'auto-1',
     publisher_id: 'user-1',
+    client_workspace_id: null,
     name: 'Sole Press · Daily Reel 1',
     status: 'active',
     schedule_type: 'daily',

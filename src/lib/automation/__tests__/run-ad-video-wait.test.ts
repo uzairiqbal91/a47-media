@@ -355,6 +355,47 @@ describe('retryWaitingAdAutomations', () => {
     expect(results).toEqual([{ automationId: AUTO, ok: true, status: 'started' }])
   })
 
+  it('ENG-2397: a waiting story video is retried through the story runner, not dropped', async () => {
+    const { client } = store({
+      waiting: [waitingRow({
+        output_type: 'story',
+        ad_product_url: null,
+        selection_criteria: { instruction: 'Daily episodes of the crew.', variety: true },
+      })],
+    })
+    const execute = vi.fn(async () => ({ ok: true as const, generationId: GEN }))
+    const executeStory = vi.fn(async () => ({ ok: true as const, generationId: GEN }))
+    const onStarted = vi.fn(async () => {})
+    const results = await retryWaitingAdAutomations(client as never, { hasTime: () => true, onStarted, now }, {
+      assessUsage: okUsage,
+      execute,
+      executeStory,
+    })
+    expect(execute).not.toHaveBeenCalled()
+    expect(executeStory).toHaveBeenCalledWith(client, expect.objectContaining({
+      claimedAt: FIRST_TRY,
+      retrying: true,
+      publisherId: PAYER,
+      fields: expect.objectContaining({ type: 'story', confirmedRunCents: 844, instruction: 'Daily episodes of the crew.' }),
+    }))
+    expect(onStarted).toHaveBeenCalledOnce()
+    expect(results).toEqual([{ automationId: AUTO, ok: true, status: 'started' }])
+  })
+
+  it('ENG-2397: leaves a waiting story unclaimed when the cycle lacks a story run\'s time', async () => {
+    const { client, updates } = store({ waiting: [waitingRow({ output_type: 'story', ad_product_url: null })] })
+    const executeStory = vi.fn()
+    const results = await retryWaitingAdAutomations(client as never, {
+      hasTime: () => true,
+      hasStoryTime: () => false,
+      onStarted: vi.fn(),
+      now,
+    }, { assessUsage: okUsage, executeStory })
+    expect(executeStory).not.toHaveBeenCalled()
+    expect(updates).toEqual([])
+    expect(results).toEqual([{ automationId: AUTO, ok: false, reason: 'deferred_no_time' }])
+  })
+
   it('retries with the same run key when Postgres returns the time as +00:00', async () => {
     const { client } = store({ waiting: [waitingRow({ ad_wait_started_at: '2026-11-22T09:00:05+00:00' })] })
     const execute = vi.fn(async () => ({ ok: true as const, generationId: GEN }))

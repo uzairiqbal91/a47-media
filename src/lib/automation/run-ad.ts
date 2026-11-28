@@ -571,10 +571,18 @@ export type WaitingAdSummary = { automationId: string; ok: boolean; status?: str
  */
 export async function retryWaitingAdAutomations(
   client: SupabaseClient,
-  input: { hasTime: () => boolean; onStarted: (row: WaitingAdRow) => Promise<void>; now?: () => Date },
+  input: {
+    hasTime: () => boolean
+    /** ENG-2397: a story run needs a longer reserve than an ad (episode writer + face uploads). */
+    hasStoryTime?: () => boolean
+    onStarted: (row: WaitingAdRow) => Promise<void>
+    now?: () => Date
+  },
   deps: {
     assessUsage?: typeof assessAdUsage
     execute?: typeof executeAdAutomation
+    /** ENG-2397: story videos wait for a slot like ads; loaded lazily (run-story imports this file). */
+    executeStory?: typeof import('@/lib/automation/run-story').executeStoryAutomation
     wait?: typeof waitForVideoSlot
   } = {},
 ): Promise<WaitingAdSummary[]> {
@@ -594,7 +602,8 @@ export async function retryWaitingAdAutomations(
   for (const row of (data ?? []) as WaitingAdRow[]) {
     const output = readAutomationOutput(row)
     const workspaceId = row.client_workspace_id
-    if (row.status !== 'active' || output.type !== 'ad' || !workspaceId || !row.ad_wait_started_at) {
+    const waits = output.type === 'ad' || output.type === 'story'
+    if (row.status !== 'active' || !waits || !workspaceId || !row.ad_wait_started_at) {
       // Paused, deleted from ads, or broken while it waited: stop waiting, quietly.
       await client
         .from('automations')
@@ -605,6 +614,11 @@ export async function retryWaitingAdAutomations(
       continue
     }
     if (!input.hasTime()) break
+    if (output.type === 'story' && input.hasStoryTime && !input.hasStoryTime()) {
+      // Left unclaimed for the next minute; an ad behind it may still fit.
+      results.push({ automationId: row.id, ok: false, reason: 'deferred_no_time' })
+      continue
+    }
 
     const { data: claimed, error: claimError } = await client
       .from('automations')
@@ -653,17 +667,25 @@ export async function retryWaitingAdAutomations(
       }
       // assessAdUsage refuses a missing price, so this only narrows the type.
       const confirmedRunCents = output.confirmedRunCents as number
-      const started = await (deps.execute ?? executeAdAutomation)(client, {
+      const common = {
         automationId: row.id,
         ownerUserId: row.publisher_id,
         workspaceId,
         name,
         publisherId: usage.publisherId,
         claimedAt,
-        fields: { ...output, confirmedRunCents },
         billing: usage.billing,
         retrying: true,
-      })
+      }
+      const started = output.type === 'story'
+        ? await (deps.executeStory ?? (await import('@/lib/automation/run-story')).executeStoryAutomation)(client, {
+            ...common,
+            fields: { ...output, confirmedRunCents },
+          })
+        : await (deps.execute ?? executeAdAutomation)(client, {
+            ...common,
+            fields: { ...output, confirmedRunCents },
+          })
       if (started.ok) {
         await input.onStarted(row)
         results.push({ automationId: row.id, ok: true, status: 'started' })

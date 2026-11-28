@@ -24,6 +24,7 @@ function client() {
   function awaitableChain(result: unknown = { error: null }) {
     const chain: Record<string, unknown> = {
       eq: () => chain,
+      select: () => chain,
       maybeSingle: async () => result,
       then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
         Promise.resolve(result).then(resolve, reject),
@@ -35,10 +36,10 @@ function client() {
     inserts,
     value: {
       from: (table: string) => ({
-        select: () => awaitableChain({ data: { options: { duration: 15 } }, error: null }),
+        select: () => awaitableChain({ data: { options: { duration: 15 }, updated_at: CLAIMED }, error: null }),
         update: (payload: unknown) => {
           updates.push({ table, payload })
-          return awaitableChain({ error: null })
+          return awaitableChain({ data: { id: GEN }, error: null })
         },
         insert: async (payload: unknown) => {
           inserts.push({ table, payload })

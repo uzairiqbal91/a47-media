@@ -345,6 +345,34 @@ describe('BytePlus asset room full (ENG-1688)', () => {
     expect(discardCreatedPortraits).not.toHaveBeenCalled()
   })
 
+  it('defers the files left once the call runs out of its shared upload time (ENG-2426)', async () => {
+    vi.mocked(registerOwnedVirtualPortrait).mockClear()
+    let time = 1_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => time)
+    try {
+      vi.mocked(registerOwnedVirtualPortrait).mockImplementationOnce(async () => {
+        // The first face took 80 s (CreateAsset retries + Active poll).
+        time += 80_000
+        return { id: 'row-1', status: 'active', reused: true, rejected: false, assetId: 'Asset-1' }
+      })
+      const references = [ref('reference_image', 'image', 'a.png'), ref('reference_image', 'image', 'b.png')]
+      const result = await uploadScannedPortraits(
+        staffClient() as never,
+        USER,
+        references,
+        references.map(reference => ({ url: reference.url, verdict: 'portrait' as const })),
+        0,
+      )
+      expect(result).toEqual({ rejected: null, quotaFull: false, rateLimited: true })
+      expect(registerOwnedVirtualPortrait).toHaveBeenCalledOnce()
+      expect(registerOwnedVirtualPortrait).toHaveBeenCalledWith(
+        expect.anything(), USER, references[0].url, 'image', 0, { deadline: 76_000 },
+      )
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('still throws any other BytePlus error', async () => {
     vi.mocked(registerOwnedVirtualPortrait).mockRejectedValueOnce(new BytePlusArkError('InternalError', 'down'))
     const references = [ref('reference_image', 'image', 'a.png')]

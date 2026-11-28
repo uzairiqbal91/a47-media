@@ -7,6 +7,7 @@ import {
   arkAssetAlreadyGone,
   BytePlusArkError,
   createAigcAssetGroup,
+  CREATE_ARK_ASSET_RETRY_BUDGET_MS,
   createArkAsset,
   deleteArkAsset,
   getArkAssetStatus,
@@ -57,6 +58,22 @@ export function byteplusAssetUri(assetId: string): string {
 
 export function isBytePlusAssetUri(url: string): boolean {
   return ASSET_URI.test(url)
+}
+
+/**
+ * Longer than one request's CreateAsset retries plus its Active poll (and the routes' 300 s
+ * maxDuration), so a row with no asset id younger than this still belongs to a live upload.
+ */
+export const PORTRAIT_UPLOAD_IN_FLIGHT_MS = 6 * 60_000
+
+/** A `processing` row with no BytePlus asset id yet, written moments ago: someone is uploading it. */
+export function portraitUploadInFlight(
+  row: { status: LibraryAssetStatus; byteplus_asset_id: string | null; updated_at?: string | null },
+  now = Date.now(),
+): boolean {
+  if (row.status !== 'processing' || row.byteplus_asset_id) return false
+  const stamp = row.updated_at ? Date.parse(row.updated_at) : Number.NaN
+  return Number.isFinite(stamp) && now - stamp < PORTRAIT_UPLOAD_IN_FLIGHT_MS
 }
 
 /**
@@ -350,21 +367,44 @@ export async function registerOwnedVirtualPortrait(
   url: string,
   assetType: 'image' | 'video' | 'audio',
   accountIndex = 0,
-  options: { poll?: PortraitPollOptions } = {},
+  options: {
+    poll?: PortraitPollOptions
+    /** ENG-2426: epoch ms shared by every file of one call; CreateAsset retries and polls stop there. */
+    deadline?: number
+  } = {},
 ): Promise<RegisteredPortrait> {
+  const left = (cap: number) => options.deadline === undefined
+    ? cap
+    : Math.max(0, Math.min(cap, options.deadline - Date.now()))
+  const pollWithin = (): PortraitPollOptions => ({
+    ...options.poll,
+    budgetMs: left(options.poll?.budgetMs ?? ASSET_POLL_BUDGET_MS),
+  })
   const sourcePath = ownAiVideoStoragePath(url, publisherId)
   if (!sourcePath) throw new Error('Upload the file through AI Videos first.')
   const credentials = credentialsFor(accountIndex)
   const personRow = await ensureVirtualPortraitGroup(client, publisherId, accountIndex)
   const { data: existing, error: existingError } = await client
     .from('byteplus_library_assets' as never)
-    .select('id, status, byteplus_asset_id, group_id')
+    .select('id, status, byteplus_asset_id, group_id, updated_at')
     .eq('publisher_id', publisherId)
     .eq('source_path', sourcePath)
     .maybeSingle()
   if (existingError) throw new Error(existingError.message)
-  let existingRow = existing as { id: string; status: LibraryAssetStatus; byteplus_asset_id: string | null; group_id: string } | null
+  let existingRow = existing as {
+    id: string
+    status: LibraryAssetStatus
+    byteplus_asset_id: string | null
+    group_id: string
+    updated_at?: string | null
+  } | null
   const sameGroup = existingRow?.group_id === personRow.groupId
+  if (sameGroup && existingRow && portraitUploadInFlight(existingRow)) {
+    // Another request inserted this row and is still inside CreateAsset or its poll. Uploading
+    // again would make a second asset and overwrite that request's row. The video waits on the
+    // library instead; the row is not touched, so a dead upload still goes stale and is redone.
+    return { id: existingRow.id, status: 'processing', reused: true, rejected: false, assetId: null }
+  }
   const decision = sameGroup
     ? await portraitAssetDecisionOnAccount(existingRow?.status ?? null, existingRow?.byteplus_asset_id, credentials)
     : 'create'
@@ -377,7 +417,7 @@ export async function registerOwnedVirtualPortrait(
     // queues on byteplusLibraryPending until the drain sees Active.
     let reuseStatus = existingRow.status
     if (reuseStatus === 'processing' && existingRow.byteplus_asset_id) {
-      reuseStatus = await pollCreatedAsset(existingRow.byteplus_asset_id, credentials, options.poll)
+      reuseStatus = await pollCreatedAsset(existingRow.byteplus_asset_id, credentials, pollWithin())
       if (reuseStatus !== existingRow.status) {
         const { error: statusError } = await client
           .from('byteplus_library_assets' as never)
@@ -484,12 +524,14 @@ export async function registerOwnedVirtualPortrait(
 
   let assetId: string
   try {
-    assetId = await createArkAsset(personRow.groupId, fetchUrl, arkAssetType(assetType), credentials)
+    assetId = await createArkAsset(personRow.groupId, fetchUrl, arkAssetType(assetType), credentials, {
+      budgetMs: left(CREATE_ARK_ASSET_RETRY_BUDGET_MS),
+    })
   } catch (err) {
     await client.from('byteplus_library_assets' as never).delete().eq('id', insertedRow.id).eq('publisher_id', publisherId)
     throw err
   }
-  const status = await pollCreatedAsset(assetId, credentials, options.poll)
+  const status = await pollCreatedAsset(assetId, credentials, pollWithin())
   const updatedAt = new Date().toISOString()
   const { data: stamped, error: updateError } = await client
     .from('byteplus_library_assets' as never)
@@ -614,6 +656,28 @@ async function virtualPortraitGroupId(client: LibraryClient, publisherId: string
   return groupId || null
 }
 
+/** Of these groups, the ones a people row of this person places on `accountIndex`. */
+async function groupsOnAccount(
+  client: LibraryClient,
+  publisherId: string,
+  groupIds: string[],
+  accountIndex: number,
+): Promise<Set<string>> {
+  if (groupIds.length === 0) return new Set()
+  const { data, error } = await client
+    .from('byteplus_library_people' as never)
+    .select('group_id, byted_token')
+    .eq('publisher_id', publisherId)
+    .in('group_id', groupIds)
+  if (error) throw new Error(error.message)
+  const kept = new Set<string>()
+  for (const row of (data ?? []) as Array<{ group_id?: unknown; byted_token?: unknown }>) {
+    if (typeof row.group_id !== 'string' || typeof row.byted_token !== 'string') continue
+    if (accountIndexFromPortraitToken(row.byted_token, publisherId) === accountIndex) kept.add(row.group_id)
+  }
+  return kept
+}
+
 /** Seedance jobs, staff or customer, swap a saved virtual portrait for asset://. Real-person groups are ignored. */
 export async function prepareStaffSeedanceReferences(
   client: LibraryClient,
@@ -630,14 +694,20 @@ export async function prepareStaffSeedanceReferences(
   let rows = groupId ? all.filter(row => row.group_id === groupId) : []
   // ENG-2426: people.group_id can drift from asset rows after a rebind. Prefer path matches that
   // already have a BytePlus id over dropping every portrait and sending raw face URLs.
-  if (rows.length === 0 && all.some(row => row.group_id && row.byteplus_asset_id)) {
-    console.warn('[byteplus-library] portrait group filter missed library rows; using path matches', {
+  // Only rows whose group a people row ties to THIS account: an asset id from another BytePlus
+  // account answers NotFound at submit, after the charge (ENG-2422).
+  const candidates = rows.length === 0 ? all.filter(row => row.group_id && row.byteplus_asset_id) : []
+  if (candidates.length > 0) {
+    const groupIds = [...new Set(candidates.flatMap(row => (row.group_id ? [row.group_id] : [])))]
+    const groups = await groupsOnAccount(client, publisherId, groupIds, accountIndex)
+    rows = candidates.filter(row => Boolean(row.group_id) && groups.has(row.group_id as string))
+    console.warn('[byteplus-library] portrait group filter missed library rows; using path matches on this account', {
       publisherId,
       accountIndex,
       groupId,
-      rowGroups: [...new Set(all.map(row => row.group_id))],
+      rowGroups: [...new Set(candidates.map(row => row.group_id))],
+      kept: rows.length,
     })
-    rows = all.filter(row => row.group_id && row.byteplus_asset_id)
   }
   return applyLibraryToReferences(references, rows, url => ownAiVideoStoragePath(url, publisherId))
 }
@@ -648,7 +718,9 @@ export async function prepareStaffSeedanceReferences(
  */
 export function faceLibraryFailureMessage(err: unknown): string {
   const base = 'Could not check the face library'
-  if (!err) return `${base}. Try again.`
+  // Only BytePlus's own answer is shown. Database and code errors (table, constraint and column
+  // names) stay in the server log; the caller may be any customer.
+  if (!(err instanceof BytePlusArkError)) return `${base}. Try again.`
   const name = err instanceof Error ? err.name : typeof err === 'object' && err && 'name' in err
     ? String((err as { name: unknown }).name)
     : ''

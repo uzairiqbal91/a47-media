@@ -878,6 +878,28 @@ describe('drainPendingJobs — Kling failure handling', () => {
       expect(updates.some(update => update.payload.status === 'failed')).toBe(false)
     })
 
+    it('fails and refunds a rate-limited face video after the same 6-hour wait (ENG-2426)', async () => {
+      vi.mocked(registerDetectedFacePortraits).mockResolvedValueOnce({
+        rejected: null,
+        scans: [{ url: faceUrl, verdict: 'portrait' }],
+      })
+      vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: false, rateLimited: true })
+      const row = {
+        ...seedanceRow('s-qpm-old'),
+        created_at: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString(),
+        options: { duration: 5, references: [{ type: 'image', role: 'reference_image', url: faceUrl }] },
+      }
+      const { client, updates } = makeClient({ pending: [row] })
+
+      const result = await drainPendingJobs(client)
+
+      expect(result).toEqual({ submitted: 0, failed: 1, skipped: 0 })
+      expect(updates[0].payload).toMatchObject({ status: 'failed' })
+      expect(updates[0].eqs).toMatchObject({ id: 's-qpm-old', status: 'pending', external_task_id: null })
+      expect(refundVideoCredits).toHaveBeenCalledExactlyOnceWith(client, 's-qpm-old', row.publisher_id, 5, 'BytePlus face upload stayed rate-limited')
+      expect(submitSeedance2Job).not.toHaveBeenCalled()
+    })
+
     it('fails and refunds a face-blocked video whose retry still finds no room after 6 hours', async () => {
       submitSeedance2Job.mockRejectedValueOnce(new Error('InputImageSensitiveContentDetected.PrivacyInformation'))
       vi.mocked(retrySeedanceReferencesAsPortraits).mockResolvedValueOnce({ ok: false, giveUp: false, quotaFull: true })

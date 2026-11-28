@@ -11,6 +11,8 @@ import {
   portraitAssetDecisionOnAccount,
   prepareStaffSeedanceReferences,
   faceLibraryFailureMessage,
+  PORTRAIT_UPLOAD_IN_FLIGHT_MS,
+  portraitUploadInFlight,
   registerOwnedVirtualPortrait,
   ORPHAN_PORTRAIT_AGE_MS,
   registrationDecision,
@@ -32,6 +34,7 @@ vi.mock('@/lib/ai/byteplus-openapi', () => ({
   },
   getArkAssetStatus: vi.fn(async () => 'active'),
   deleteArkAsset: vi.fn(async () => undefined),
+  CREATE_ARK_ASSET_RETRY_BUDGET_MS: 45_000,
   createArkAsset: vi.fn(async () => 'Asset-new'),
   listAigcAssetGroups: vi.fn(async () => []),
   createAigcAssetGroup: vi.fn(async () => 'group-1'),
@@ -176,6 +179,13 @@ describe('faceLibraryFailureMessage (ENG-2426)', () => {
   it('falls back when the error is empty', () => {
     expect(faceLibraryFailureMessage(null)).toBe('Could not check the face library. Try again.')
   })
+
+  it('never shows a database or code error to the caller', () => {
+    expect(faceLibraryFailureMessage(new Error('duplicate key value violates unique constraint "byteplus_library_assets_pkey"')))
+      .toBe('Could not check the face library. Try again.')
+    expect(faceLibraryFailureMessage({ code: '23505', message: 'relation "byteplus_library_people"' }))
+      .toBe('Could not check the face library. Try again.')
+  })
 })
 
 describe('prepareStaffSeedanceReferences', () => {
@@ -208,6 +218,38 @@ describe('prepareStaffSeedanceReferences', () => {
     expect(result).toEqual({ references, pending: false, rejected: null })
     expect(from).toHaveBeenCalledWith('byteplus_library_people')
     expect(from).toHaveBeenCalledWith('byteplus_library_assets')
+  })
+
+  it('ENG-2422: a group-filter miss only falls back to portraits on the same BytePlus account', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    const assets = [
+      { source_path: `${USER}/uploads/a.png`, byteplus_asset_id: 'Asset-here', status: 'active', group_id: 'group-old-0' },
+      { source_path: `${USER}/uploads/b.png`, byteplus_asset_id: 'Asset-there', status: 'active', group_id: 'group-acct-1' },
+    ]
+    const from = vi.fn((table: string) => {
+      if (table === 'byteplus_library_people') {
+        const end = { maybeSingle: async () => ({ data: { group_id: 'group-live-0' }, error: null }) }
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({ ...end, limit: () => end }),
+              in: async () => ({
+                data: [
+                  { group_id: 'group-old-0', byted_token: `virtual:${USER}` },
+                  { group_id: 'group-acct-1', byted_token: `virtual:${USER}:1` },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        }
+      }
+      return { select: () => ({ eq: () => ({ in: async () => ({ data: assets, error: null }) }) }) }
+    })
+    const result = await prepareStaffSeedanceReferences({ from } as never, USER, [image('a.png'), image('b.png')], 0)
+    expect(result.references[0].url).toBe('asset://Asset-here')
+    // Account 1's asset id would answer NotFound on account 0: the photo stays a normal link.
+    expect(result.references[1].url).toBe(image('b.png').url)
   })
 })
 
@@ -418,6 +460,7 @@ describe('releaseVirtualPortraits', () => {
       `https://projectref.supabase.co/storage/v1/object/sign/ai_videos/${USER}/uploads/face.png?token=fresh`,
       'Image',
       pair,
+      { budgetMs: 45_000 },
     )
     expect(getArkAssetStatus).toHaveBeenCalledWith('Asset-new', pair)
 
@@ -670,6 +713,32 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
     expect(writes.filter(entry => entry === 'byteplus_library_assets.update')).toHaveLength(2)
   })
 
+  it('ENG-2426: waits on a row another request is still uploading (no second CreateAsset, no overwrite)', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    vi.mocked(createArkAsset).mockClear()
+    vi.mocked(listAigcAssetGroups).mockResolvedValueOnce([{ id: 'group-1', name: VIRTUAL_PORTRAIT_GROUP_NAME }])
+    const writes: string[] = []
+    const client = queueClient({
+      byteplus_library_people: [{ data: { id: 'person-1', group_id: 'group-1' }, error: null }],
+      byteplus_library_assets: [{
+        data: { id: 'row-1', status: 'processing', byteplus_asset_id: null, group_id: 'group-1', updated_at: new Date(Date.now() - 20_000).toISOString() },
+        error: null,
+      }],
+    }, writes)
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0, fastPoll)
+    expect(saved).toMatchObject({ id: 'row-1', reused: true, rejected: false, assetId: null, status: 'processing' })
+    expect(createArkAsset).not.toHaveBeenCalled()
+    expect(writes).toEqual([])
+  })
+
+  it('ENG-2422: re-uploads a row with no asset id once its upload is long dead', () => {
+    const old = new Date(Date.now() - PORTRAIT_UPLOAD_IN_FLIGHT_MS - 1_000).toISOString()
+    expect(portraitUploadInFlight({ status: 'processing', byteplus_asset_id: null, updated_at: old })).toBe(false)
+    expect(portraitUploadInFlight({ status: 'processing', byteplus_asset_id: null, updated_at: null })).toBe(false)
+    expect(portraitUploadInFlight({ status: 'processing', byteplus_asset_id: 'Asset-1', updated_at: new Date().toISOString() })).toBe(false)
+    expect(portraitUploadInFlight({ status: 'processing', byteplus_asset_id: null, updated_at: new Date().toISOString() })).toBe(true)
+  })
+
   it('makes the portrait again when the reused row was discarded first', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
     vi.mocked(createArkAsset).mockClear()
@@ -718,6 +787,7 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
       expect.any(String),
       'Image',
       { accessKey: 'ak-preview', secretKey: 'sk-preview' },
+      { budgetMs: 45_000 },
     )
     const peopleUpdate = payloads.find(entry => entry.table === 'byteplus_library_people' && entry.verb === 'update')
     expect(peopleUpdate?.payload).toMatchObject({ group_id: 'group-live' })
@@ -827,7 +897,7 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
     })
     await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0, fastPoll)
     expect(deleteArkAsset).toHaveBeenCalledWith('Asset-old', { accessKey: 'ak-1', secretKey: 'sk-1' })
-    expect(createArkAsset).toHaveBeenCalledWith('group-0', expect.any(String), 'Image', { accessKey: 'ak-0', secretKey: 'sk-0' })
+    expect(createArkAsset).toHaveBeenCalledWith('group-0', expect.any(String), 'Image', { accessKey: 'ak-0', secretKey: 'sk-0' }, { budgetMs: 45_000 })
   })
 })
 

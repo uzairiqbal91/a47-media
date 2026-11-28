@@ -123,6 +123,8 @@ export async function saveProductReference(
       .eq('source', 'mcp-brand-story-photo')
       .like('storage_path', `${pathPrefix}%`)
       .eq('status', 'completed')
+      // A photo the person deleted from their library is never reused (resolve refuses it).
+      .is('deleted_at', null)
       .limit(1)
       .maybeSingle()
     if (existingError) return { ok: false, message: PRODUCT_IMAGE_SAVE_ERROR }
@@ -159,6 +161,7 @@ export async function saveProductReference(
         .eq('source', 'mcp-brand-story-photo')
         .like('storage_path', `${publisherId}/product-references/brand-${stableKey}.%`)
         .eq('status', 'completed')
+        .is('deleted_at', null)
         .limit(1)
         .maybeSingle()
       if (raced && typeof raced.id === 'string') return { ok: true, id: raced.id }

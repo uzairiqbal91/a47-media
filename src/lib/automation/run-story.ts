@@ -205,50 +205,59 @@ export function buildStoryPrompt(input: {
 /** Key on `ai_video_generations.options` for the concrete episode this run invented (ENG-2423). */
 export const STORY_EPISODE_OPTIONS_KEY = 'storyEpisode'
 
-type BrandPhotoList = Awaited<ReturnType<typeof readWorkspaceReferenceImages>>
-
-/** Persist the episode on the generation options for variety + gallery title. Best effort. */
+/**
+ * Persist the episode on the generation options for variety + gallery title. Best effort.
+ * The queue and the vendor webhook also write `options` (face swaps, release state), so the
+ * merge is a compare-and-set on `updated_at` (kept by a trigger): a write that lost the race
+ * reads the row again instead of putting back options another writer just changed.
+ */
 export async function stampStoryEpisode(
   client: SupabaseClient,
   input: { generationId: string; publisherId: string; episode: StoryEpisode },
 ): Promise<void> {
+  const episode = {
+    title: input.episode.title,
+    summary: input.episode.summary,
+    beats: input.episode.beats,
+    characters: input.episode.characters,
+    lines: input.episode.lines,
+  }
   try {
-    const { data, error } = await client
-      .from('ai_video_generations')
-      .select('options')
-      .eq('id', input.generationId)
-      .eq('publisher_id', input.publisherId)
-      .maybeSingle()
-    if (error || !data) {
-      console.error('[automation] story episode was not stamped', input.generationId, error?.message ?? 'missing')
-      return
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const { data, error } = await client
+        .from('ai_video_generations')
+        .select('options, updated_at')
+        .eq('id', input.generationId)
+        .eq('publisher_id', input.publisherId)
+        .maybeSingle()
+      if (error || !data) {
+        console.error('[automation] story episode was not stamped', input.generationId, error?.message ?? 'missing')
+        return
+      }
+      const row = data as { options?: unknown; updated_at?: string | null }
+      const prior = row.options && typeof row.options === 'object' && !Array.isArray(row.options)
+        ? row.options as Record<string, unknown>
+        : {}
+      let write = client
+        .from('ai_video_generations')
+        .update({ options: { ...prior, [STORY_EPISODE_OPTIONS_KEY]: episode } })
+        .eq('id', input.generationId)
+        .eq('publisher_id', input.publisherId)
+      if (row.updated_at) write = write.eq('updated_at', row.updated_at)
+      const { data: written, error: updateError } = await write.select('id').maybeSingle()
+      if (updateError) {
+        console.error('[automation] story episode was not stamped', input.generationId, updateError.message)
+        return
+      }
+      if (written) return
     }
-    const prior = data.options && typeof data.options === 'object' && !Array.isArray(data.options)
-      ? data.options as Record<string, unknown>
-      : {}
-    const { error: updateError } = await client
-      .from('ai_video_generations')
-      .update({
-        options: {
-          ...prior,
-          [STORY_EPISODE_OPTIONS_KEY]: {
-            title: input.episode.title,
-            summary: input.episode.summary,
-            beats: input.episode.beats,
-            characters: input.episode.characters,
-            lines: input.episode.lines,
-          },
-        },
-      })
-      .eq('id', input.generationId)
-      .eq('publisher_id', input.publisherId)
-    if (updateError) {
-      console.error('[automation] story episode was not stamped', input.generationId, updateError.message)
-    }
+    console.error('[automation] story episode was not stamped', input.generationId, 'row kept changing')
   } catch (error) {
     console.error('[automation] story episode was not stamped', input.generationId, error instanceof Error ? error.message : 'unknown')
   }
 }
+
+type BrandPhotoList = Awaited<ReturnType<typeof readWorkspaceReferenceImages>>
 
 async function copyBrandPhotosAsReferences(
   publisherId: string,

@@ -31,7 +31,7 @@ import { reportBrokenVideoAccount } from '@/lib/ops/report-provider-quota'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickFillFirstAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { existingPortraitAccount, portraitAssetIds, prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
-import { ASSET_POOL_GAVE_UP_MESSAGE, assetPoolWaitExpired, registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits, waitForAssetPool } from '@/lib/ai/seedance-face-portrait'
+import { ASSET_POOL_GAVE_UP_MESSAGE, assetPoolWaitExpired, FACE_UPLOAD_LIMITED_GAVE_UP_MESSAGE, registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits, waitForAssetPool } from '@/lib/ai/seedance-face-portrait'
 import { isFaceBlockError } from '@/lib/story-studio/model-routing'
 import { countActiveByProvider, countActiveFalLanes, falAdmissionLane, getFalH3MaxConcurrent, getFalKlingMaxConcurrent, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { countByteplusSeedanceSlots, countHiggsfieldActive, HIGGSFIELD_SHARED_SLOTS, overflowCreditReturn, seedanceFaceVendor, staffFaceJobsFirst, storedByteplusCreditCost } from '@/lib/ai/seedance-face-route'
@@ -152,8 +152,16 @@ async function sendSeedanceFaceToFal(
   })
 }
 
+/**
+ * ENG-2426: a face upload can take up to its call budget (`PORTRAIT_UPLOAD_CALL_BUDGET_MS`). Past
+ * this point of a drain, rows that still need one wait for the next minute's run, so the
+ * 300 s queue cron always has room to finish the upload it is in.
+ */
+export const DRAIN_FACE_UPLOAD_CUTOFF_MS = 150_000
+
 export async function drainPendingJobs(client: SupabaseClient): Promise<DrainResult> {
   const result: DrainResult = { submitted: 0, failed: 0, skipped: 0 }
+  const drainStarted = Date.now()
 
   // ENG-623: skip the global status=ANY count when the pending FIFO is empty.
   if (!(await hasPendingUnsubmittedJobs(client))) {
@@ -350,6 +358,11 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         && storedOptions.references.length > 0
         && typeof client.rpc === 'function'
       ) {
+        if (Date.now() - drainStarted > DRAIN_FACE_UPLOAD_CUTOFF_MS) {
+          console.log(`[drain] out of time for face uploads, ${row.id} waits for the next run`)
+          result.skipped++
+          continue
+        }
         try {
           const references = storedOptions.references.filter((entry): entry is Seedance2Reference => {
             if (!entry || typeof entry !== 'object') return false
@@ -378,7 +391,25 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             ? await uploadScannedPortraits(client, row.publisher_id, references, scanned.scans, chosen)
             : { rejected: null as string | null, quotaFull: false, rateLimited: false }
           if (registered.rateLimited) {
-            // ENG-2426: write QPM — keep faces already Active; try again on the next cron.
+            // ENG-2426: write QPM — keep faces already Active; try again on the next cron. Like a
+            // full asset pool, the row was never sent, so after 6 hours it fails and is refunded.
+            if (assetPoolWaitExpired(row.created_at)) {
+              const { data: failed } = await client
+                .from('ai_video_generations')
+                .update({ status: 'failed', error_message: FACE_UPLOAD_LIMITED_GAVE_UP_MESSAGE })
+                .eq('id', row.id)
+                .eq('status', 'pending')
+                .is('external_task_id', null)
+                .select('id')
+                .maybeSingle()
+              if (failed) {
+                await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'BytePlus face upload stayed rate-limited')
+                result.failed++
+              } else {
+                result.skipped++
+              }
+              continue
+            }
             if (portraitAccount !== null) {
               await client
                 .from('ai_video_generations')

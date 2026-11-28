@@ -120,7 +120,10 @@ export async function loadRecentRunConcepts(
     })
   }
 
-  return concepts.slice(0, RECENT_CONCEPTS_LIMIT)
+  // Titles first: one story video adds a title, a summary and several beats, so without this the
+  // list would only remember the last episode or two. Stable sort keeps newest-first inside each kind.
+  const rank = (kind: RecentRunConcept['kind']) => (kind === 'title' ? 0 : 1)
+  return [...concepts].sort((a, b) => rank(a.kind) - rank(b.kind)).slice(0, RECENT_CONCEPTS_LIMIT)
 }
 
 /** Format recent concepts as a short block the agent / story runner can avoid. */

@@ -52,6 +52,12 @@ export const maxDuration = 300
 // under the 300s function ceiling (15s reserved for pre/post-flight DB work). Without this, 2+
 // automations due in the same minute sum past 300s and the invocation is hard-killed mid-turn.
 const CRON_TIME_BUDGET_MS = 285_000
+/**
+ * ENG-2397: a story run writes an episode with the text model, copies brand photos and uploads
+ * their faces (up to PORTRAIT_UPLOAD_CALL_BUDGET_MS) before the video starts. It is only claimed
+ * with this much of the cycle left, so it is never cut off after the claim.
+ */
+const STORY_RUN_RESERVE_MS = 150_000
 
 interface AutomationRunSummary {
   automationId: string
@@ -74,11 +80,13 @@ export async function GET(request: NextRequest) {
 
     const cycleStart = Date.now()
     const hasTime = () => Date.now() - cycleStart + DEFAULT_AGENT_TURN_CAPS.maxWallClockMs <= CRON_TIME_BUDGET_MS
+    const hasStoryTime = () => Date.now() - cycleStart + STORY_RUN_RESERVE_MS <= CRON_TIME_BUDGET_MS
 
     // 1. ENG-2243: ad runs that were refused by the "videos at once" limit and are due to try again.
     // First, because they have waited longest.
     const results: AutomationRunSummary[] = await retryWaitingAdAutomations(client, {
       hasTime,
+      hasStoryTime,
       onStarted: (row) => countActualRun(client, row.id, row.run_count),
     })
 
@@ -122,6 +130,12 @@ export async function GET(request: NextRequest) {
           '[AutomationExecute] Time budget reached; deferring remaining due automations to the next tick',
         )
         break
+      }
+      if (takesATurn && output.type === 'story' && !hasStoryTime()) {
+        // Unclaimed, so the next minute's tick runs it; shorter runs after it may still fit.
+        console.log(`[AutomationExecute] Not enough time left for story ${automation.id}; next tick`)
+        results.push({ automationId: automation.id, ok: false, reason: 'deferred_no_time' })
+        continue
       }
 
       // ENG-2377: the owner must still be allowed to make content in this workspace. Read BEFORE the claim:
