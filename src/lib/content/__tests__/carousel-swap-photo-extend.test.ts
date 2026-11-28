@@ -115,10 +115,17 @@ describe('ENG-2459 — a template slide composed again for new words reuses the 
     expect(second.letterbox!.top + second.letterbox!.height).toBeLessThanOrEqual(280)
   })
 
-  it('a refusal at a place that suits the next layout is not asked again: the blur stands', async () => {
+  it('a refused try is never handed on: the next layout is tried at its own place, and with no picture the blur stands', async () => {
     const { fits, extender } = await fitEach(near, 'refuse')
-    expect(extender).toHaveBeenCalledTimes(1)
+    expect(extender).toHaveBeenCalledTimes(2)
     expect(fits.map((fit) => fit.edits)).toEqual([['text_safe_contain_on_blur'], ['text_safe_contain_on_blur']])
+  })
+
+  it('review — a reused place never puts a headline on the photo where its own place kept only body text there', () => {
+    // Photo 200 px. Own place 124: body rows 100-120 do not touch it; at 90 the headline (60-100) would cover 10 px.
+    const rows = [{ y0: 60, y1: 100, title: true }, { y0: 330, y1: 344 }]
+    expect(extensionFitsLayout(200, 90, 124, rows, [])).toBe(false)
+    expect(extensionFitsLayout(200, 90, 124, rows.map((row) => ({ y0: row.y0, y1: row.y1 })), [])).toBe(true)
   })
 
   it('another window size is its own extension', async () => {
@@ -133,8 +140,8 @@ describe('ENG-2459 — a template slide composed again for new words reuses the 
   })
 
   it('extensionFitsLayout — never more of the photo\'s lettering or people under the words; at most a tenth of it more otherwise', () => {
-    const rows = [{ y0: 0, y1: 100, title: true }]
-    // Photo 200 px tall, best placed at 124 (clear). At 90 the words cover 10 px of it, none of its lettering (lower half).
+    const rows = [{ y0: 0, y1: 100 }]
+    // Body words. Photo 200 px tall, best placed at 124 (clear). At 90 the words cover 10 px of it, none of its lettering (lower half).
     const lower = [{ x: 0, y: 0.5, width: 1, height: 0.5 }]
     expect(extensionFitsLayout(200, 90, 124, rows, lower)).toBe(true)
     // Lettering at its top: the words now lie on it.

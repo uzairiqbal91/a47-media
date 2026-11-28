@@ -1319,28 +1319,31 @@ const EXTENSION_REUSE_SLACK = 0.1
 
 /**
  * ENG-2459 — what of a photo shown whole at `top` the slide's words lie over (window px, by rows): its lettering and
- * people (`protect`, normalised to the photo), and the photo as a whole. PURE.
+ * people (`protect`, normalised to the photo), the photo under a headline, eyebrow or second block (`titles`), and the
+ * photo as a whole. PURE.
  */
-function containedPhotoCover(photoHeight: number, top: number, wordRows: ReadonlyArray<ContainedPhotoWordRow>, protect: readonly NormalizedBox[]): { kept: number; photo: number } {
-  const words = mergedRows(wordRows)
-  const overlap = (spans: ReadonlyArray<{ y0: number; y1: number }>) => words.reduce(
+function containedPhotoCover(photoHeight: number, top: number, wordRows: ReadonlyArray<ContainedPhotoWordRow>, protect: readonly NormalizedBox[]): { kept: number; titles: number; photo: number } {
+  const overlap = (rows: ReadonlyArray<{ y0: number; y1: number }>, spans: ReadonlyArray<{ y0: number; y1: number }>) => mergedRows(rows).reduce(
     (sum, row) => sum + spans.reduce((inner, span) => inner + Math.max(0, Math.min(row.y1, span.y1) - Math.max(row.y0, span.y0)), 0),
     0,
   )
+  const photo = [{ y0: top, y1: top + photoHeight }]
   const kept = mergedRows(protect.map((box) => ({ y0: top + box.y * photoHeight, y1: top + (box.y + box.height) * photoHeight })))
-  return { kept: overlap(kept), photo: overlap([{ y0: top, y1: top + photoHeight }]) }
+  return { kept: overlap(wordRows, kept), titles: overlap(wordRows.filter((row) => row.title), photo), photo: overlap(wordRows, photo) }
 }
 
 /**
  * ENG-2459 — an extension made with the photo at `earlierTop` may stand for this layout's place (`top`): the words
- * cover no more of the photo's lettering and people there, and no more of the photo than a tenth of its height beyond
- * what they cover at its own place. PURE.
+ * cover no more of the photo's lettering and people there, a headline no more of the photo (review: the place
+ * `containedPhotoTop` picks keeps titles off first), and the words no more of the photo than a tenth of its height
+ * beyond what they cover at its own place. PURE.
  */
 export function extensionFitsLayout(photoHeight: number, earlierTop: number, top: number, wordRows: ReadonlyArray<ContainedPhotoWordRow>, protect: readonly NormalizedBox[]): boolean {
   if (earlierTop === top) return true
   const then = containedPhotoCover(photoHeight, earlierTop, wordRows, protect)
   const now = containedPhotoCover(photoHeight, top, wordRows, protect)
-  return then.kept <= now.kept && then.photo <= now.photo + Math.max(CONTAINED_PHOTO_WORD_GAP_PX, Math.round(EXTENSION_REUSE_SLACK * photoHeight))
+  return then.kept <= now.kept && then.titles <= now.titles
+    && then.photo <= now.photo + Math.max(CONTAINED_PHOTO_WORD_GAP_PX, Math.round(EXTENSION_REUSE_SLACK * photoHeight))
 }
 
 /**
@@ -1425,17 +1428,16 @@ async function textSafeFit(
     // ENG-2459 (production 98f1c8c1: a template slide's photo was extended for one layout, asked again for the next
     // layout's words at another height, refused there, and the slide shipped on the blur) — a photo already extended
     // in this window size is reused, the photo where that extension put it, when this layout's words stay as clear of
-    // it there (`extensionFitsLayout`). Only otherwise is it extended again, at this layout's own place.
+    // it there (`extensionFitsLayout`). Only otherwise is it extended at this layout's own place: the extender's own
+    // limits hold (3 a render, one answer per place).
     const slot = `${key}:${p.width}x${p.height}:${inner.width}x${inner.height}`
-    const tried = scope.placed.get(slot) ?? []
-    // Every earlier try whose place suits this layout: a picture is reused; a refusal there is not asked again.
-    const suited = tried.filter((earlier) => extensionFitsLayout(inner.height, earlier.top, top, p.wordRows, p.protect))
+    const suited = (scope.placed.get(slot) ?? []).filter((earlier) => extensionFitsLayout(inner.height, earlier.top, top, p.wordRows, p.protect))
     let extension: { picture: Buffer; left: number; top: number } | null = null
     for (const earlier of suited) {
       const picture = await earlier.picture
       if (picture) { extension = { picture, left: earlier.left, top: earlier.top }; break }
     }
-    if (!extension && suited.length === 0) {
+    if (!extension) {
       const picture = (async () => {
         const canvas = await sharp({ create: { width: p.width, height: p.height, channels: 3, background: { r: 128, g: 128, b: 128 } } })
           .composite([{ input: front, left, top }]).jpeg({ quality: 95 }).toBuffer()
