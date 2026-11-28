@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 
-import { deskPick, pickPastedPostPhoto, pickStoryPhoto } from '../styled-photo'
+import { deskPick, pickPastedPostPhoto, pickStoryPhoto, STORY_PHOTO_ID } from '../styled-photo'
 
 const service = (image: string | null) => ({
   from: () => {
@@ -31,7 +31,7 @@ const deskOf = (match: () => Promise<unknown>, found: Array<Record<string, unkno
 
 describe('a photo checked against its story', () => {
   it('takes the matcher\'s own pick (its subject, watermark and threshold gates applied), and says what it shows', async () => {
-    const match = vi.fn(async () => ({ model: 'm', status: 'matched' as const, analyses: [analysis('story', { watermarked: true }), analysis('source-1')], scores: [score('story', 0.9), score('source-1', 0.7)], gateResults: [], assignments: [{ ...score('source-1', 0.7), candidate: {} }] }))
+    const match = vi.fn(async () => ({ model: 'm', status: 'matched' as const, analyses: [analysis(STORY_PHOTO_ID, { watermarked: true }), analysis('source-1')], scores: [score(STORY_PHOTO_ID, 0.9), score('source-1', 0.7)], gateResults: [], assignments: [{ ...score('source-1', 0.7), candidate: {} }] }))
     const picked = await pickStoryPhoto({ service: service('https://dnb.no/top5.jpg'), newsId: 'n1', headline: 'DNB beats forecasts', body: 'Profit rose.', sources, deps: { desk: deskOf(match) as never, resolveSources } })
     expect(picked.photo).toEqual({ url: 'https://reuters.com/photo.jpg', sourceUrl: 'https://reuters.com/x', sourceName: 'Reuters', shows: 'Photo source-1.' })
 
@@ -46,7 +46,7 @@ describe('a photo checked against its story', () => {
   })
 
   it('a "Top 5" thumbnail that scores low leaves the page as text, with the reason', async () => {
-    const match = vi.fn(async () => ({ model: 'm', status: 'matched' as const, analyses: [analysis('story', { visualSummary: 'A "Top 5" graphic with text.' })], scores: [score('story', 0.3)], gateResults: [], assignments: [] }))
+    const match = vi.fn(async () => ({ model: 'm', status: 'matched' as const, analyses: [analysis(STORY_PHOTO_ID, { visualSummary: 'A "Top 5" graphic with text.' })], scores: [score(STORY_PHOTO_ID, 0.3)], gateResults: [], assignments: [] }))
     // (the matcher assigns nothing under its threshold)
     const picked = await pickStoryPhoto({ service: service('https://dnb.no/top5.jpg'), newsId: 'n1', headline: 'DNB beats forecasts', body: '', sources: [], deps: { desk: deskOf(match) as never, resolveSources: vi.fn(async () => []) } })
     expect(picked).toEqual({ photo: null, reason: 'None of the 1 photo found shows this story (the closest: A "Top 5" graphic with text).' })
@@ -62,7 +62,7 @@ describe('a photo checked against its story', () => {
 
 describe('the photo desk searches further when the story\'s own photos do not show it', () => {
   it('a web photo the desk found and its matcher assigned is used, credited to its outlet', async () => {
-    const match = async () => ({ model: 'm', status: 'matched' as const, analyses: [analysis('story'), analysis('web-1')], scores: [score('story', 0.3), score('web-1', 0.8)], gateResults: [], assignments: [{ ...score('web-1', 0.8), candidate: {} }] })
+    const match = async () => ({ model: 'm', status: 'matched' as const, analyses: [analysis(STORY_PHOTO_ID), analysis('web-1')], scores: [score(STORY_PHOTO_ID, 0.3), score('web-1', 0.8)], gateResults: [], assignments: [{ ...score('web-1', 0.8), candidate: {} }] })
     const desk = deskOf(match, [{ id: 'web-1', imageUrl: 'https://gulfnews.com/mubadala.jpg', sourceUrl: 'https://gulfnews.com/a', outlet: 'gulfnews.com' }])
     const picked = await pickStoryPhoto({ service: service('https://x.com/top5.jpg'), newsId: 'n1', headline: 'Mubadala targets $39 billion', body: '', sources: [{ url: 'https://thenationalnews.com/a', source_name: 'The National' }], deps: { desk: desk as never, resolveSources: vi.fn(async () => []) } })
     expect(picked.photo).toMatchObject({ url: 'https://gulfnews.com/mubadala.jpg', sourceName: 'gulfnews.com' })
@@ -87,7 +87,7 @@ describe('review of #1655', () => {
     expect(picked.photo).toBeNull()
   })
   it('only the story\'s own photos when there is no time for a search', async () => {
-    const desk = deskOf(match('story'))
+    const desk = deskOf(match(STORY_PHOTO_ID))
     await pickStoryPhoto({ service: service('https://x.com/a.jpg'), newsId: 'n', headline: 'h', body: '', sources: [], searchOutside: false, deps: { desk: desk as never, resolveSources: vi.fn(async () => []) } })
     expect(desk.mock.calls[0][0]).toMatchObject({ outsideSearch: false })
   })
@@ -164,5 +164,58 @@ describe('ENG-2444 2c review — a reel refuses a violent photo unless its works
     expect((await pick({})).photo).toMatchObject({ url: 'https://ign.example/gta.jpg' })
     expect((await pick({ carouselPhotoViolence: false }, null)).photo).toMatchObject({ url: 'https://ign.example/gta.jpg' })
     expect((await pick({ carouselPhotoViolence: false })).photo).toBeNull()
+  })
+})
+
+describe('ENG-2437 — the story\'s own photo carries its page\'s words, as a carousel\'s does (ENG-2385)', () => {
+  // Production 05ae4797 (carousel): the scraped photo of Rupa Biswas Sen was checked with no page words, so "no page
+  // names her" refused it. Neutral addresses here: only the page's words can name her.
+  const rupa = 'Rupa Biswas Sen'
+  const own = 'https://media.example/2026-11/a1b2c3.jpg'
+  const article = { url: 'https://gulfnews.com/entertainment/a-1.500758707', source_name: 'gulfnews.com', title: `${rupa}'s 44-year-old Bengali disco hit finds global fame in GTA 6` }
+  const portrait = { ...analysis(STORY_PHOTO_ID, { entities: [rupa], depictsIdentifiablePeople: true, prominentPeople: 1 }), textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false }
+  const matched = async () => ({ model: 'm', status: 'matched' as const, analyses: [portrait], scores: [{ ...score(STORY_PHOTO_ID, 0.85), entityMatch: 1, sameEvent: false, rationale: '' }], gateResults: [], assignments: [] })
+  const pick = (source: Partial<typeof article>, resolved: Array<Record<string, unknown>> = []) => {
+    const desk = deskOf(matched)
+    const picked = pickStoryPhoto({
+      service: service(own), newsId: 'n1', headline: `${rupa}'s song is in GTA 6`, body: `The Bengali singer ${rupa} recorded Aaj Shanibar in 1982.`,
+      sources: [source as typeof article], searchOutside: false, deps: { desk: desk as never, resolveSources: vi.fn(async () => resolved) as never },
+    })
+    return { picked, desk }
+  }
+  const storyCandidate = (desk: ReturnType<typeof deskOf>) => (desk.mock.calls[0][0] as unknown as { verifiedCandidates: Array<Record<string, unknown>> }).verifiedCandidates[0]
+
+  it('with the article\'s title, its real photo of her is used, credited to its publisher', async () => {
+    const { picked, desk } = pick(article)
+    expect((await picked).photo).toEqual({ url: own, sourceUrl: article.url, sourceName: 'gulfnews.com', shows: `Photo ${STORY_PHOTO_ID}.` })
+    expect(storyCandidate(desk)).toMatchObject({ id: STORY_PHOTO_ID, imageUrl: own, sourceUrl: article.url, pageText: article.title })
+  })
+
+  it('with the words read off its page when that page\'s photo was resolved', async () => {
+    const words = `She once scolded her son for playing GTA. Now ${rupa}'s song features in GTA 6`
+    const { picked, desk } = pick(article, [{ imageUrl: 'https://gulfnews.com/other.jpg', sourceUrl: article.url, sourceName: 'gulfnews.com', pageText: words }])
+    expect((await picked).photo).toMatchObject({ url: own })
+    expect(storyCandidate(desk)).toMatchObject({ id: STORY_PHOTO_ID, pageText: words })
+  })
+
+  it('without any words naming her it is still refused (what the fix gives it is what lets it through)', async () => {
+    const { picked } = pick({ url: article.url, source_name: 'gulfnews.com' })
+    expect((await picked).photo).toBeNull()
+  })
+})
+
+describe('ENG-2437 review — the scraped photo is the first source that has one, not always the first source', () => {
+  it('takes the page and words of the source whose photo it is', async () => {
+    const own = 'https://cdn.second.example/rupa.jpg'
+    const first = { url: 'https://first.example/a', source_name: 'first.example', title: 'A story about a game' }
+    const second = { url: 'https://second.example/b', source_name: 'second.example', title: 'Rupa Biswas Sen on her 1982 song' }
+    const desk = deskOf(async () => ({ model: 'm', status: 'matched' as const, analyses: [], scores: [], gateResults: [], assignments: [] }))
+    await pickStoryPhoto({
+      service: service(own), newsId: 'n1', headline: 'h', body: '', sources: [first, second], searchOutside: false,
+      deps: { desk: desk as never, resolveSources: vi.fn(async () => [{ imageUrl: own, sourceUrl: second.url, sourceName: 'second.example', pageText: 'Rupa Biswas Sen, singer' }]) as never },
+    })
+    const [story, ...rest] = (desk.mock.calls[0][0] as unknown as { verifiedCandidates: Array<Record<string, unknown>> }).verifiedCandidates
+    expect(story).toMatchObject({ id: STORY_PHOTO_ID, imageUrl: own, sourceUrl: second.url, sourceName: 'second.example', outlet: 'second.example', pageText: 'Rupa Biswas Sen, singer' })
+    expect(rest).toEqual([])
   })
 })

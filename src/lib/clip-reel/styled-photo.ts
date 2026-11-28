@@ -18,13 +18,15 @@ import { assignWithPhotoDesk, type CandidatePhotoMeasurement, type MeasuredCandi
 import { loadCarouselPhotoViolence } from '@/lib/workspace/carousel-photo-violence'
 import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
 import { deriveCarouselSubjectRequirements, PERSON_NAMED_BY_SHORT_NAME, REEL_SOURCE_PHOTO_ID_PREFIX } from '@/lib/content/carousel-subject-requirement'
-import { resolveSourceImageUrls } from '@/lib/content/source-image'
+import { primarySourcePhotoRow, resolveSourceImageUrls } from '@/lib/content/source-image'
 import type { Source } from '@/lib/content/sources'
 
 import type { StyledPhoto } from './styled-request'
 
 /** Photos checked per page at most: the story's own and up to four sources'. */
 const MAX_CANDIDATES = 5
+/** The story's own scraped photo: the reel's own, as its cited sources' photos are. */
+export const STORY_PHOTO_ID = `${REEL_SOURCE_PHOTO_ID_PREFIX}story`
 
 export type PickedPhoto = { photo: StyledPhoto } | { photo: null; reason: string }
 
@@ -111,9 +113,14 @@ export async function pickStoryPhoto(params: {
   const own = (data as { image_scrape_url?: string | null } | null)?.image_scrape_url
   // At most four sources are read (each can take a publisher's full timeout).
   const fromSources = await (params.deps?.resolveSources ?? resolveSourceImageUrls)(params.sources.slice(0, MAX_CANDIDATES - 1), MAX_CANDIDATES - 1).catch(() => [])
+  // The scraped photo is the first cited source's that has one: that source's page when it was read again here.
+  const ownPage = own ? fromSources.find((row) => row.imageUrl === own)?.sourceUrl : undefined
+  const ownSource = params.sources.find((source) => source.url === ownPage) ?? params.sources[0]
   const seen = new Set<string>()
   const candidates: CarouselImageCandidate[] = [
-    ...(own ? [{ id: 'story', imageUrl: own, sourceUrl: params.sources[0]?.url ?? own }] : []),
+    // ENG-2437 — with its page's words (else the article's title), as a carousel's own photo (ENG-2385): without them the
+    // right-person check found no page naming the person and refused the article's own photo of them.
+    ...(own ? [{ ...primarySourcePhotoRow(own, ownSource, fromSources), id: STORY_PHOTO_ID }] : []),
     ...fromSources.map((s, i) => ({ ...s, id: `${REEL_SOURCE_PHOTO_ID_PREFIX}${i + 1}` })),
   ].filter((c) => /^https:\/\//i.test(c.imageUrl) && !seen.has(c.imageUrl) && Boolean(seen.add(c.imageUrl))).slice(0, MAX_CANDIDATES)
   const slide = { position: 1, headline: params.headline, body: params.body }
@@ -151,8 +158,9 @@ export async function pickStoryPhoto(params: {
   if (!chosen) return { photo: null, reason: 'The photo found could not be shown, so this page shows text.' }
   // A web or library photo is credited by its outlet: for Commons and Openverse that is the author
   // and licence their CC terms require ("Artist / Wikimedia Commons, CC BY-SA 4.0"); its `sourceName`
-  // is the page or file title. The story's own photos keep their source's name.
-  const credit = chosen.id.startsWith('web-') ? chosen.outlet || chosen.sourceName : chosen.sourceName || chosen.outlet
+  // is the page or file title. The story's sources' photos keep their source's name; its scraped photo is credited to
+  // its publisher or site, never the headline its name falls back to (ENG-2401).
+  const credit = chosen.id.startsWith('web-') || chosen.id === STORY_PHOTO_ID ? chosen.outlet || chosen.sourceName : chosen.sourceName || chosen.outlet
   return {
     photo: {
       url: chosen.imageUrl,
