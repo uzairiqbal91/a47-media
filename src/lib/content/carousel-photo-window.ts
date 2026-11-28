@@ -1314,6 +1314,38 @@ export function containedPhotoTop(photoHeight: number, windowHeight: number, wor
   }, centred)
 }
 
+/** ENG-2459 — how far a reused extension's photo may lie further under the words than its own best place (share of its height). */
+const EXTENSION_REUSE_SLACK = 0.1
+
+/**
+ * ENG-2459 — what of a photo shown whole at `top` the slide's words lie over (window px, by rows): its lettering and
+ * people (`protect`, normalised to the photo), the photo under a headline, eyebrow or second block (`titles`), and the
+ * photo as a whole. PURE.
+ */
+function containedPhotoCover(photoHeight: number, top: number, wordRows: ReadonlyArray<ContainedPhotoWordRow>, protect: readonly NormalizedBox[]): { kept: number; titles: number; photo: number } {
+  const overlap = (rows: ReadonlyArray<{ y0: number; y1: number }>, spans: ReadonlyArray<{ y0: number; y1: number }>) => mergedRows(rows).reduce(
+    (sum, row) => sum + spans.reduce((inner, span) => inner + Math.max(0, Math.min(row.y1, span.y1) - Math.max(row.y0, span.y0)), 0),
+    0,
+  )
+  const photo = [{ y0: top, y1: top + photoHeight }]
+  const kept = mergedRows(protect.map((box) => ({ y0: top + box.y * photoHeight, y1: top + (box.y + box.height) * photoHeight })))
+  return { kept: overlap(wordRows, kept), titles: overlap(wordRows.filter((row) => row.title), photo), photo: overlap(wordRows, photo) }
+}
+
+/**
+ * ENG-2459 — an extension made with the photo at `earlierTop` may stand for this layout's place (`top`): the words
+ * cover no more of the photo's lettering and people there, a headline no more of the photo (review: the place
+ * `containedPhotoTop` picks keeps titles off first), and the words no more of the photo than a tenth of its height
+ * beyond what they cover at its own place. PURE.
+ */
+export function extensionFitsLayout(photoHeight: number, earlierTop: number, top: number, wordRows: ReadonlyArray<ContainedPhotoWordRow>, protect: readonly NormalizedBox[]): boolean {
+  if (earlierTop === top) return true
+  const then = containedPhotoCover(photoHeight, earlierTop, wordRows, protect)
+  const now = containedPhotoCover(photoHeight, top, wordRows, protect)
+  return then.kept <= now.kept && then.titles <= now.titles
+    && then.photo <= now.photo + Math.max(CONTAINED_PHOTO_WORD_GAP_PX, Math.round(EXTENSION_REUSE_SLACK * photoHeight))
+}
+
 /**
  * ENG-2445 (carousel pictures, phase 3: "extend") — paints past a photo's own edges to fill a window it is shown whole
  * in: `canvas` is the window, the photo at `rect` over flat grey. Returns the window-sized picture with the photo's own
@@ -1327,7 +1359,10 @@ export type PhotoExtender = (params: {
   rect: { left: number; top: number; width: number; height: number }
 }) => Promise<Buffer | null>
 
-const photoExtenderScope = new AsyncLocalStorage<{ extend: PhotoExtender; allowed: Set<string> }>()
+/** ENG-2459 — one try at extending a photo in a window: where the photo lay (window px) and the picture, or null (refused, failed). */
+type ExtensionTry = { left: number; top: number; picture: Promise<Buffer | null> }
+
+const photoExtenderScope = new AsyncLocalStorage<{ extend: PhotoExtender; allowed: Set<string>; placed: Map<string, ExtensionTry[]> }>()
 
 const photoKey = (photo: Buffer) => createHash('sha1').update(photo).digest('hex')
 
@@ -1336,7 +1371,7 @@ const photoKey = (photo: Buffer) => createHash('sha1').update(photo).digest('hex
  * the photos `allowPhotoExtension` names in it only.
  */
 export function withPhotoExtender<T>(extender: PhotoExtender, work: () => Promise<T>): Promise<T> {
-  return photoExtenderScope.run({ extend: extender, allowed: new Set() }, work)
+  return photoExtenderScope.run({ extend: extender, allowed: new Set(), placed: new Map() }, work)
 }
 
 /**
@@ -1388,14 +1423,35 @@ async function textSafeFit(
   // ENG-2445 — with an extender set for this render, the photo's surroundings are painted on past its edges; the
   // photo's own pixels are laid back on top. Any failure keeps the blurred backdrop.
   const scope = photoExtenderScope.getStore()
-  if (scope && p.extend !== false && scope.allowed.has(photoKey(photo))) {
-    const canvas = await sharp({ create: { width: p.width, height: p.height, channels: 3, background: { r: 128, g: 128, b: 128 } } })
-      .composite([{ input: front, left, top }]).jpeg({ quality: 95 }).toBuffer()
-    const extended = await scope.extend({ canvas, photo: front, width: p.width, height: p.height, rect: { left, top, ...inner } }).catch(() => null)
-    if (extended) {
+  const key = scope && p.extend !== false ? photoKey(photo) : undefined
+  if (scope && key && scope.allowed.has(key)) {
+    // ENG-2459 (production 98f1c8c1: a template slide's photo was extended for one layout, asked again for the next
+    // layout's words at another height, refused there, and the slide shipped on the blur) — a photo already extended
+    // in this window size is reused, the photo where that extension put it, when this layout's words stay as clear of
+    // it there (`extensionFitsLayout`). Only otherwise is it extended at this layout's own place: the extender's own
+    // limits hold (3 a render, one answer per place).
+    const slot = `${key}:${p.width}x${p.height}:${inner.width}x${inner.height}`
+    const suited = (scope.placed.get(slot) ?? []).filter((earlier) => extensionFitsLayout(inner.height, earlier.top, top, p.wordRows, p.protect))
+    let extension: { picture: Buffer; left: number; top: number } | null = null
+    for (const earlier of suited) {
+      const picture = await earlier.picture
+      if (picture) { extension = { picture, left: earlier.left, top: earlier.top }; break }
+    }
+    if (!extension) {
+      const picture = (async () => {
+        const canvas = await sharp({ create: { width: p.width, height: p.height, channels: 3, background: { r: 128, g: 128, b: 128 } } })
+          .composite([{ input: front, left, top }]).jpeg({ quality: 95 }).toBuffer()
+        return scope.extend({ canvas, photo: front, width: p.width, height: p.height, rect: { left, top, ...inner } })
+      })().catch(() => null)
+      scope.placed.set(slot, [...(scope.placed.get(slot) ?? []), { left, top, picture }])
+      const made = await picture
+      if (made) extension = { picture: made, left, top }
+    }
+    if (extension) {
       // The extender lays the photo back itself (its edge blended into the extension, never a hard line).
-      const raw = await sharp(extended).resize(p.width, p.height, { fit: 'fill' }).removeAlpha().raw().toBuffer()
-      return { ...placed, raw, edits: ['text_safe_contain_extended'] }
+      const raw = await sharp(extension.picture).resize(p.width, p.height, { fit: 'fill' }).removeAlpha().raw().toBuffer()
+      const at = { left: extension.left, top: extension.top, ...inner }
+      return { ...placed, letterbox: at, photoRect: at, raw, edits: ['text_safe_contain_extended'] }
     }
   }
   const backdrop = await sharp(photo).rotate().resize(p.width, p.height, { fit: 'cover' }).blur(28).modulate({ brightness: 0.7 }).removeAlpha().png().toBuffer()
