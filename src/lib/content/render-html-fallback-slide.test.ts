@@ -671,9 +671,18 @@ describe('composeHtmlFallbackSlide — a photo under a tint is drawn full-bleed 
     expect(cropped.calls.at(-1).background).toBeUndefined()
     expect(cropped.result.photoDropped).toBe(true)
     expect(cropped.result.picture).toBeUndefined()
-    // The cover and the closing card keep ENG-2392's crop; another photo is cropped as before.
-    expect((await run(['text_safe_crop'], { ...product, position: 1, kind: 'cover' } as CarouselRenderSlide)).calls).toHaveLength(1)
-    expect((await run(['text_safe_crop'], { ...product, endCard: true } as CarouselRenderSlide)).calls).toHaveLength(1)
+    // ENG-2468 — the cover and the closing card too: with no room beside the words, no photo (never words on the product).
+    for (const slide of [{ ...product, position: 1, kind: 'cover' }, { ...product, position: 6, kind: 'close', endCard: true }] as CarouselRenderSlide[]) {
+      const edge = await run(['text_safe_crop'], slide)
+      expect(edge.calls[0].background).toBeDefined()
+      expect(edge.calls.at(-1).background).toBeUndefined()
+      expect(edge.result.photoDropped).toBe(true)
+      // With room, the product stays whole beside the words.
+      const kept = await run(['whole_photo_on_ffffff'], slide)
+      expect(kept.calls).toHaveLength(1)
+      expect(kept.result.photoDropped).toBeUndefined()
+    }
+    // Another photo is cropped as before.
     // Review — a picture handed in that is not the saved product photo is drawn as before, never left off.
     composeMock.mockReset()
     composeMock.mockResolvedValue({ composite: png, background: bg, metrics: { photoFit: { edits: ['text_safe_crop'], scale: 1, protected: 0 } } })

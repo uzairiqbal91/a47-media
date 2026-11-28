@@ -5377,13 +5377,14 @@ function inlinePictureOf(slide: Pick<CarouselRenderSlide, 'resolvedImageUrl'>): 
 
 /**
  * The one compose behind both public functions; null only for a size-only compose that found no size, or a `splitCover`
- * one with no room. ENG-2439 (Andre, 27 Nov: words never sit on the product) — on an inside slide drawn with the brand's
- * own product photo that found no free space beside its words (`whole_photo_on_…` not drawn: it would be cropped under
+ * one with no room. ENG-2439 (Andre, 27 Nov: words never sit on the product) — on a slide drawn with the brand's own
+ * product photo that found no free space beside its words (`whole_photo_on_…` not drawn: it would be cropped under
  * them), the same slide is composed again with no picture: its words take the plain page and the photo is not shown
- * (`photoDropped`). The cover and the closing card keep ENG-2392's crop; any other picture is drawn as before.
+ * (`photoDropped`). ENG-2468 (Andre, 28 Nov: "cover and closing too") — the cover and the closing card as well, where
+ * ENG-2392's crop put the words on the product. Any other picture is drawn as before.
  */
 async function composeFallbackSlide(params: FallbackComposeParams): Promise<HtmlFallbackSlideResult | null> {
-  const guarded = params.slide.position !== 1 && !params.slide.endCard && isBrandProductPhotoSlide(params.slide)
+  const guarded = isBrandProductPhotoSlide(params.slide)
     && Boolean(params.slide.resolvedImageUrl) && (!params.picture || Boolean(inlinePictureOf(params.slide)?.equals(params.picture)))
   const withoutPhoto = async () => {
     const { picture: _picture, pictureProtect: _protect, photoProtect: _photoProtect, ...rest } = params
@@ -5553,8 +5554,8 @@ async function composeFallbackSlideOnce(params: FallbackComposeParams): Promise<
       logo,
       referenceLayout: tinted ?? referenceLayout,
       safeArea: slots.safeArea,
-      // ENG-2208 — the photo cropped as the painted slides' pastes crop it. ENG-2392 — the brand's own product photo on the
-      // cover is shown whole instead.
+      // ENG-2208 — the photo cropped as the painted slides' pastes crop it. ENG-2392 / ENG-2439 — the brand's own product
+      // photo is shown whole instead (with no room for it, `composeFallbackSlide` leaves it off).
       ...(background ? { photoFit: { protect: pictureProtect ?? [], ...(wholeProductPhoto ? { whole: true as const } : {}) } } : {}),
       ...(tintScrims ? { underCopyGradient: { scrims: tintScrims } } : {}),
       ...(params.strictLegibility ? { strictLegibility: true } : {}),

@@ -28,7 +28,7 @@ import {
   type FullBleedCopyScrim,
   type ReferenceScrim,
 } from '@/lib/content/carousel-photo-full-bleed'
-import { containedPhotoTop, fitPhotoToWindow, isContainedPhotoFit, type ContainedPhotoWordRow, hexToRgb, PHOTO_PASTE_MAX_UPSCALE, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { fitPhotoToWindow, isContainedPhotoFit, type ContainedPhotoWordRow, hexToRgb, PHOTO_PASTE_MAX_UPSCALE, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { LOGO_HALO_COLOURS, LOGO_PLATE_MIN_CONTRAST, logoHalo, logoHaloPad } from '@/lib/content/logo-halo'
 import { faceWidthScale, hasRtl, hasUndrawableRtl, paragraphLines, textDirection } from '@/lib/content/rtl-text'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
@@ -989,8 +989,9 @@ async function fittedPhotoFor(photo: Buffer, width: number, height: number, prot
   const trial = await cachedPhotoFit(photo, width, height, protect, [], wordRowsOf ? false : undefined)
   const box = trial.letterbox
   if (!box || !wordRowsOf || !isContainedPhotoFit(trial.edits)) return trial
-  const wordRows = wordRowsOf()
-  return cachedPhotoFit(photo, width, height, protect, containedPhotoTop(box.height, height, wordRows) === box.top ? [] : wordRows)
+  // ENG-2459 — the words always go with it (even where the middle is clear of them): an extension made for another
+  // layout is reused only where it keeps these words as clear (`extensionFitsLayout`).
+  return cachedPhotoFit(photo, width, height, protect, wordRowsOf())
 }
 
 /**
