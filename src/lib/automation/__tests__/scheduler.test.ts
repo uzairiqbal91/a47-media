@@ -66,6 +66,21 @@ describe('dueScheduledSlot (ENG-2438)', () => {
     expect(latestScheduledSlot(row, at('2026-03-07T14:30:00Z'))?.toISOString()).toBe('2026-03-07T14:00:00.000Z')
   })
 
+  it('puts a time the clocks skip just after the gap, and a repeated time at its first pass', () => {
+    // 02:30 does not exist in New York on 8 Mar 2026: run at 03:30 EDT (07:30Z), not 01:30 EST.
+    expect(latestScheduledSlot(daily('02:30:00', null, 'America/New_York'), at('2026-03-08T12:00:00Z'))?.toISOString())
+      .toBe('2026-03-08T07:30:00.000Z')
+    // 01:30 happens twice on 1 Nov 2026: the first one, EDT (05:30Z).
+    expect(latestScheduledSlot(daily('01:30:00', null, 'America/New_York'), at('2026-11-01T12:00:00Z'))?.toISOString())
+      .toBe('2026-11-01T05:30:00.000Z')
+  })
+
+  it('does not start a slot that came round before the row was resumed or edited', () => {
+    const row = { ...daily('06:15:00', '2026-11-25T22:15:50Z'), updated_at: '2026-11-26T23:05:00Z' }
+    expect(dueScheduledSlot(row, at('2026-11-26T23:05:30Z'))).toBeNull()
+    expect(dueScheduledSlot({ ...row, updated_at: '2026-11-26T20:00:00Z' }, at('2026-11-26T23:05:30Z'))).not.toBeNull()
+  })
+
   it('falls back to UTC for an unknown time zone', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(dueScheduledSlot(daily('06:00:00', null, 'Not/AZone'), at('2026-11-26T06:00:30Z'))).not.toBeNull()

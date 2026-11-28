@@ -351,7 +351,8 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
         due_at: '2026-11-26T22:15:00.000Z',
         note: 'The scheduled run for 06:15 on 27 Nov (Asia/Kuala_Lumpur) did not start. It was waiting because the brand voice could not be read.',
       })
-      expect(result.schedule_note).toBe(waiting)
+      // Its hour is gone, so the present-tense "waiting" note is not repeated as current.
+      expect(result.schedule_note).toBeUndefined()
     } finally {
       vi.useRealTimers()
     }

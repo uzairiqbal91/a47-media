@@ -60,7 +60,10 @@ function offsetMs(timezone: string, date: Date): number {
   return asUtc - Math.floor(date.getTime() / 1000) * 1000
 }
 
-/** The instant when the wall clock in `timezone` reads this date and time. */
+/**
+ * The instant when the wall clock in `timezone` reads this date and time. On a day the clocks go back
+ * it is the first of the two; in the hour skipped when they go forward, it is just after the gap.
+ */
 function zonedTimeToInstant(
   timezone: string,
   year: number,
@@ -70,10 +73,14 @@ function zonedTimeToInstant(
   minute: number,
 ): Date {
   const guess = Date.UTC(year, month - 1, day, hour, minute)
-  const first = offsetMs(timezone, new Date(guess))
-  const instant = guess - first
-  const second = offsetMs(timezone, new Date(instant))
-  return new Date(second === first ? instant : guess - second)
+  const first = guess - offsetMs(timezone, new Date(guess))
+  const second = guess - offsetMs(timezone, new Date(first))
+  const candidates = [first, second].sort((a, b) => a - b)
+  const exact = candidates.find((instant) => {
+    const p = zonedParts(timezone, new Date(instant))
+    return p.day === day && p.hour === hour && p.minute === minute
+  })
+  return new Date(exact ?? candidates[candidates.length - 1])
 }
 
 function parseScheduleTime(value: string | null | undefined): { hour: number; minute: number } | null {
@@ -115,47 +122,49 @@ export function latestScheduledSlot(automation: ScheduleFields, cutoff: Date): D
   return null
 }
 
+type SlotState = ScheduleFields & {
+  last_run_at?: string | null
+  updated_at?: string | null
+  created_at?: string | null
+}
+
+/**
+ * A slot counts only if the row was already set up when it came round, and nothing has run since.
+ * A row created, edited, paused or resumed after the slot waits for the next one, so resuming at
+ * 07:05 does not start the 06:15 run (an ad or story would charge for it).
+ */
+function slotStillOpen(automation: SlotState, slot: Date): boolean {
+  const lastRun = automation.last_run_at ? Date.parse(automation.last_run_at) : NaN
+  if (Number.isFinite(lastRun) && lastRun >= slot.getTime()) return false
+  const changedAt = Date.parse(automation.updated_at || automation.created_at || '')
+  if (Number.isFinite(changedAt) && changedAt >= slot.getTime()) return false
+  return true
+}
+
 /**
  * ENG-2438: the slot this daily or weekly row is due for now, or null.
  *
  * Due while the slot's window is open and nothing has run since the slot began. Before ENG-2438 a
  * row was skipped if it had run in the last 23 hours, so a Run now at 09:00 UTC silently cancelled
  * that evening's 22:15 UTC slot (Proof & Crumb, Lick & Purr, Hush Patch on 27 Nov). A run before the
- * slot no longer counts. A run after it began (the cron's own claim, or Run now) does.
+ * slot no longer counts: Run now is an extra run. A run after it began (the cron's claim, or Run now) does.
  */
-export function dueScheduledSlot(
-  automation: ScheduleFields & { last_run_at?: string | null },
-  now: Date,
-): Date | null {
+export function dueScheduledSlot(automation: SlotState, now: Date): Date | null {
   const slot = latestScheduledSlot(automation, now)
   if (!slot) return null
   if (now.getTime() - slot.getTime() >= SCHEDULED_SLOT_WINDOW_MS) return null
-  const lastRun = automation.last_run_at ? Date.parse(automation.last_run_at) : NaN
-  if (Number.isFinite(lastRun) && lastRun >= slot.getTime()) return null
-  return slot
+  return slotStillOpen(automation, slot) ? slot : null
 }
 
 /**
  * ENG-2438: the latest slot whose window closed with nothing run since it began, or null.
  * A slot from before the row was last changed (created, edited, paused or resumed) is not counted.
  */
-export function missedScheduledSlot(
-  automation: ScheduleFields & {
-    last_run_at?: string | null
-    status?: string | null
-    updated_at?: string | null
-    created_at?: string | null
-  },
-  now: Date,
-): Date | null {
+export function missedScheduledSlot(automation: SlotState & { status?: string | null }, now: Date): Date | null {
   if (automation.status !== 'active') return null
   const slot = latestScheduledSlot(automation, new Date(now.getTime() - SCHEDULED_SLOT_WINDOW_MS))
   if (!slot) return null
-  const lastRun = automation.last_run_at ? Date.parse(automation.last_run_at) : NaN
-  if (Number.isFinite(lastRun) && lastRun >= slot.getTime()) return null
-  const changedAt = Date.parse(automation.updated_at || automation.created_at || '')
-  if (Number.isFinite(changedAt) && changedAt >= slot.getTime()) return null
-  return slot
+  return slotStillOpen(automation, slot) ? slot : null
 }
 
 /** "06:15 on 27 Nov (Asia/Kuala_Lumpur)": a time in the automation's own time zone. */
