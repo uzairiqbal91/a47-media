@@ -191,11 +191,17 @@ describe('ENG-2437 — the story\'s own photo carries its page\'s words, as a ca
     expect(storyCandidate(desk)).toMatchObject({ id: STORY_PHOTO_ID, imageUrl: own, sourceUrl: article.url, pageText: article.title })
   })
 
-  it('with the words read off its page when that page\'s photo was resolved', async () => {
+  it('with the words read off its page when that page, read again, still shows this photo', async () => {
     const words = `She once scolded her son for playing GTA. Now ${rupa}'s song features in GTA 6`
-    const { picked, desk } = pick(article, [{ imageUrl: 'https://gulfnews.com/other.jpg', sourceUrl: article.url, sourceName: 'gulfnews.com', pageText: words }])
+    const { picked, desk } = pick(article, [{ imageUrl: own, sourceUrl: article.url, sourceName: 'gulfnews.com', pageText: words }])
     expect((await picked).photo).toMatchObject({ url: own })
     expect(storyCandidate(desk)).toMatchObject({ id: STORY_PHOTO_ID, pageText: words })
+  })
+
+  it('review — never another photo\'s words (its alt text describes that photo), and never the headline as its name', async () => {
+    const { picked, desk } = pick({ url: article.url, title: article.title }, [{ imageUrl: 'https://gulfnews.com/other.jpg', sourceUrl: article.url, pageText: `${rupa} at the 1982 recording` }])
+    await picked
+    expect(storyCandidate(desk)).toMatchObject({ pageText: article.title, sourceName: 'gulfnews.com', outlet: 'gulfnews.com' })
   })
 
   it('without any words naming her it is still refused (what the fix gives it is what lets it through)', async () => {
@@ -217,5 +223,16 @@ describe('ENG-2437 review — the scraped photo is the first source that has one
     const [story, ...rest] = (desk.mock.calls[0][0] as unknown as { verifiedCandidates: Array<Record<string, unknown>> }).verifiedCandidates
     expect(story).toMatchObject({ id: STORY_PHOTO_ID, imageUrl: own, sourceUrl: second.url, sourceName: 'second.example', outlet: 'second.example', pageText: 'Rupa Biswas Sen, singer' })
     expect(rest).toEqual([])
+  })
+})
+
+describe('ENG-2437 review — a story photo with no cited source gets no name', () => {
+  it('neither its image host nor anything else, as before', async () => {
+    const desk = deskOf(async () => ({ model: 'm', status: 'matched' as const, analyses: [], scores: [], gateResults: [], assignments: [] }))
+    await pickStoryPhoto({ service: service('https://static.toiimg.com/photo/123.jpg'), newsId: 'n1', headline: 'h', body: '', sources: [], searchOutside: false, deps: { desk: desk as never, resolveSources: vi.fn(async () => []) } })
+    const [story] = (desk.mock.calls[0][0] as unknown as { verifiedCandidates: Array<Record<string, unknown>> }).verifiedCandidates
+    expect(story).toMatchObject({ id: STORY_PHOTO_ID, sourceUrl: 'https://static.toiimg.com/photo/123.jpg' })
+    expect(story.sourceName).toBeUndefined()
+    expect(story.pageText).toBeUndefined()
   })
 })
