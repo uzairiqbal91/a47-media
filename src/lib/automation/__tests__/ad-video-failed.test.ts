@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { adAutomationUsageDedupeKey } from '@/lib/usage/workspace-billing'
+import { adAutomationUsageDedupeKey, automationUsageDedupeKeys } from '@/lib/usage/workspace-billing'
 import {
   adFailureBellMessage,
   adFailurePlainLine,
@@ -15,7 +15,8 @@ const STAMP = '2026-11-22T12:07:00.123Z'
 const KEY = `ad-auto.${AUTO}.${STAMP}.0123456789abcdef`
 const COPYRIGHT = 'output audio may be related to copyright restrictions'
 
-function client() {
+function client(claimKey: string = KEY) {
+  const reversedKeys: unknown[] = []
   const bells: Array<Record<string, unknown>> = []
   const notes: string[] = []
   let reversed = false
@@ -45,7 +46,7 @@ function client() {
         return { data: { media_request_id: REQUEST }, error: null }
       }
       if (table === 'media_generation_requests') {
-        return { data: { idempotency_key: KEY }, error: null }
+        return { data: { idempotency_key: claimKey }, error: null }
       }
       if (table === 'workspace_usage_events' && op === 'update') {
         if (reversed) return { data: [], error: null }
@@ -60,6 +61,7 @@ function client() {
       eq() { return builder },
       contains() { return builder },
       is() { return builder },
+      in(_column: string, values: unknown[]) { reversedKeys.push(values); return builder },
       limit() { return builder },
       update(next: Record<string, unknown>) { op = 'update'; payload = next; return builder },
       insert(next: Record<string, unknown>) { op = 'insert'; payload = next; return finish() },
@@ -70,7 +72,7 @@ function client() {
     }
     return builder
   }
-  return { client: { from } as never, bells, notes, reversals: () => reversals }
+  return { client: { from } as never, bells, notes, reversals: () => reversals, reversedKeys }
 }
 
 describe('ad automation video failure', () => {
@@ -85,6 +87,24 @@ describe('ad automation video failure', () => {
     expect(adAutomationUsageDedupeKey(KEY)).toBe(`ad-auto.${AUTO}.${STAMP}`)
     expect(adAutomationUsageDedupeKey(`${KEY}:1`)).toBe(`ad-auto.${AUTO}.${STAMP}`)
     expect(adAutomationUsageDedupeKey('make-ad.abcdef')).toBeNull()
+  })
+
+  it('ENG-2470: a story run key is its own ledger key (a stamp ending in :00 is tried both ways)', () => {
+    const story = `story-auto.${AUTO}.${STAMP}`
+    expect(automationUsageDedupeKeys(story)).toEqual([story])
+    expect(automationUsageDedupeKeys(`${story}:0`)).toEqual([`${story}:0`, story])
+    expect(automationUsageDedupeKeys(KEY)).toEqual([`ad-auto.${AUTO}.${STAMP}`])
+    expect(automationUsageDedupeKeys('story-auto.not-a-uuid.x')).toEqual([])
+    expect(automationUsageDedupeKeys('make-ad.abcdef')).toEqual([])
+    expect(automationUsageDedupeKeys(null)).toEqual([])
+  })
+
+  it('ENG-2470: a failed A47-paid story video reverses its record by the story key', async () => {
+    const story = `story-auto.${AUTO}.${STAMP}`
+    const db = client(story)
+    await noteAdAutomationVideoFailed(db.client, { generationId: GEN, errorMessage: COPYRIGHT })
+    expect(db.reversals()).toBe(1)
+    expect(db.reversedKeys).toEqual([[story]])
   })
 
   it('writes one bell and reverses the ledger once', async () => {

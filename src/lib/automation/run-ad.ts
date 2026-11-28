@@ -380,6 +380,9 @@ export async function executeAdAutomation(
 
   const reel = input.fields.mode === 'reel'
   const instruction = input.fields.instruction?.trim()
+  // ENG-2470 (Andre, 28 Nov): on an A47-paid workspace A47 only pays. The video starts with `a47Pays`
+  // (the route re-reads staff, keeps the claim and stores credit_cost 0), so nothing comes off the owner.
+  const a47Pays = input.billing?.paidBy === 'a47'
   let started: Awaited<ReturnType<typeof makeAd>>
   try {
     started = await run(input.publisherId, {
@@ -399,7 +402,7 @@ export async function executeAdAutomation(
       // automation's owner, the person who saved it as a Reel (create and update check the same person).
       ...(reel ? { lookupActor: () => mcpToolActorForPublisher(input.ownerUserId, service) } : {}),
       ...deps.makeAdDeps,
-    })
+    }, ...(a47Pays ? [{ a47Pays: true }] as const : [] as const))
   } catch (error) {
     const message = 'This ad did not run. The ad could not be started. Nothing was posted.'
     console.error('[automation] ad run failed', error instanceof Error ? error.message : 'unknown')
@@ -441,9 +444,9 @@ export async function executeAdAutomation(
   }
 
   // ENG-2082: A47-paid runs are recorded on workspace_usage_events (paid_by: a47). chargeTo is
-  // forced null so this write never double-deducts — make_ad already moved money when a charge
-  // account existed; when chargeTo was null, chargeWorkspaceUsage only records (ENG-1144).
-  if (input.billing?.paidBy === 'a47') {
+  // forced null so this write never deducts: since ENG-2470 make_ad started the video with `a47Pays`,
+  // so nobody's usage moved; this record is A47's cost.
+  if (a47Pays && input.billing) {
     const charge = deps.chargeUsage ?? chargeWorkspaceUsage
     await charge(service, {
       billing: { ...input.billing, chargeTo: null },

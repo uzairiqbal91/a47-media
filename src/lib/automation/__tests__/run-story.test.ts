@@ -268,6 +268,80 @@ describe('executeStoryAutomation', () => {
   })
 })
 
+describe('executeStoryAutomation — who pays (ENG-2470)', () => {
+  function billing(paidBy: 'a47' | 'client') {
+    return {
+      workspaceId: WS,
+      paidBy,
+      a47Reason: paidBy === 'a47' ? 'test_workspace' as const : null,
+      billingPublisherId: paidBy === 'a47' ? null : PUBLISHER,
+      chargeTo: paidBy === 'a47' ? null : PUBLISHER,
+      actorUserId: OWNER,
+      actorIsStaff: true,
+      actorHasUnlimitedUsage: false,
+    }
+  }
+
+  async function run(paidBy: 'a47' | 'client') {
+    const startVideo = vi.fn(async () => ({
+      text: 'ok',
+      item: { id: GEN, type: 'video' as const, status: 'processing' as const, title: 'story' },
+    }))
+    const chargeUsage = vi.fn(async () => ({ status: 'ok' as const, paidBy, a47Reason: null, chargedTo: null, cents: 0, alreadyCharged: false, usageRef: null }))
+    const result = await executeStoryAutomation(client().value, {
+      automationId: AUTO,
+      ownerUserId: OWNER,
+      workspaceId: WS,
+      name: 'Tiny Crew',
+      publisherId: paidBy === 'a47' ? OWNER : PUBLISHER,
+      claimedAt: CLAIMED,
+      fields: baseFields,
+      billing: billing(paidBy),
+    }, {
+      startVideo,
+      chargeUsage,
+      chooseBrand: async () => ({ ok: true, workspaceId: WS, name: 'Wick & Key' }),
+      countActive: async () => 0,
+      listPhotos: async () => ({
+        note: '',
+        brandPhotos: [{ assetId: 'photo-1', title: 'Reed', previewUrl: 'https://cdn.example/reed.png', usable: true }],
+        brandPhotoCount: 1,
+        fromWebsiteOrSocial: 0,
+        chosenStyleSet: null,
+        styleSets: [],
+      }),
+      saveImage: async () => ({ ok: true as const, id: PHOTO }),
+      loadConcepts: async () => [],
+      inventEpisode: async () => sampleEpisode,
+      loadVoice: async () => null,
+      readInstruction: async () => ({ ok: false as const, reason: 'none' }),
+      file: async () => undefined,
+      writePostCaption: async () => ({ saved: true as const }),
+    })
+    return { result, startVideo, chargeUsage }
+  }
+
+  it('on an A47-paid workspace starts the video with a47Pays (nothing off the owner) and keeps only A47\'s record', async () => {
+    const { result, startVideo, chargeUsage } = await run('a47')
+    expect(result).toEqual({ ok: true, generationId: GEN })
+    expect((startVideo.mock.calls[0] as unknown as unknown[])[2]).toEqual({ a47Pays: true })
+    expect(chargeUsage).toHaveBeenCalledTimes(1)
+    expect(chargeUsage).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      billing: expect.objectContaining({ paidBy: 'a47', chargeTo: null }),
+      kind: 'media',
+      cents: 450,
+      dedupeKey: `story-auto.${AUTO}.${CLAIMED}`,
+    }))
+  })
+
+  it('on a client-paid workspace charges the client through the start and writes no A47 record', async () => {
+    const { startVideo, chargeUsage } = await run('client')
+    expect((startVideo.mock.calls[0] as unknown as unknown[])[0]).toBe(PUBLISHER)
+    expect((startVideo.mock.calls[0] as unknown as unknown[])[2]).toBeUndefined()
+    expect(chargeUsage).not.toHaveBeenCalled()
+  })
+})
+
 describe('story caption + character helpers', () => {
   it('drops generic brand photo titles', () => {
     expect(characterNamesFromPhotoTitles([

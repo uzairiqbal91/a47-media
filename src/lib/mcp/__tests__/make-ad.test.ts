@@ -165,6 +165,19 @@ describe('make_ad quote and confirmation', () => {
     expect(withImage.usageCents).toBe(ready.inputs[0]?.confirmedUsageCents)
   })
 
+  it('ENG-2470: only our own server option (never tool input) starts the video with a47Pays', async () => {
+    const startOne = vi.fn(async (_publisherId: string, _input: McpVideoStartInput, _extra?: Record<string, unknown>) => ({
+      text: 'started',
+      item: { id: '00000000-0000-4000-8000-000000000001', type: 'video' as const, status: 'processing', title: 'Cedar soap' },
+    }))
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps(startOne))
+    const cents = centsFrom(quoted.text ?? '')
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, a47Pays: true } as never, deps(startOne))
+    expect(startOne.mock.calls[0]?.[2]).toBeUndefined()
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, idempotencyKey: 'a47-key' }, deps(startOne), { a47Pays: true })
+    expect(startOne.mock.calls[1]?.[2]).toEqual({ a47Pays: true })
+  })
+
   it('does not start until the quoted cents come back, then starts the set into the library', async () => {
     const startOne = vi.fn(async (_publisherId: string, input: McpVideoStartInput) => ({
       text: 'started',
