@@ -115,7 +115,17 @@ function fromRow(row: ApprovalRow): ApprovalRecord {
   }
 }
 
-type DraftScan = { posts: ReadyPost[]; pending: number; skipped: number; busy: number }
+type DraftScan = { posts: ReadyPost[]; pending: number; skipped: number; busy: number; blocked?: number }
+
+/**
+ * ENG-2226 (Andre, 28 Nov): an ad whose latest automatic check failed claims agree ("50% off" on screen,
+ * the full price said) is blocked until a person fixes it. It never shows as ready and post_it refuses it.
+ */
+export function claimsBlockedResult(result: unknown): boolean {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return false
+  const failed = (result as { failed?: unknown }).failed
+  return Array.isArray(failed) && failed.includes('claims')
+}
 
 /** ENG-2231 / ENG-2385 — which of the preview's person lines a piece's slide checks ask for. */
 export function postItPersonChecks(codes: readonly string[] | undefined): Pick<ReadyPost, 'personLikeness' | 'personPortrait' | 'personShortName' | 'personPagePortrait'> {
@@ -454,6 +464,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     const ids = rows.map((row) => String(row.id))
     const busy = await instagramBusy(ids, 'creator_video_social_posts', 'generation_id')
     const scores = new Map<string, number | null>()
+    const blockedIds = new Set<string>()
     for (let index = 0; index < ids.length; index += ID_CHUNK) {
       const chunk = ids.slice(index, index + ID_CHUNK)
       const { data: checks, error: checkError } = await service
@@ -463,17 +474,24 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       if (checkError && !missingTable(checkError)) throw new Error(checkError.message)
       for (const row of checks ?? []) {
         const item = row as { generation_id?: string; result?: unknown }
-        if (item.generation_id) scores.set(item.generation_id, scoreFromCheckPayload(item.result))
+        if (!item.generation_id) continue
+        scores.set(item.generation_id, scoreFromCheckPayload(item.result))
+        if (claimsBlockedResult(item.result)) blockedIds.add(item.generation_id)
       }
     }
     const captions = await adPostCaptions(service, rows.map((row) => ({ id: String(row.id), options: row.options })))
     const posts: ReadyPost[] = []
     let skipped = 0
     let held = 0
+    let blocked = 0
     for (const row of rows) {
       const id = String(row.id)
       if (skip.has(`ad_video:${id}`)) {
         skipped += 1
+        continue
+      }
+      if (blockedIds.has(id)) {
+        blocked += 1
         continue
       }
       if (busy.has(id)) {
@@ -509,7 +527,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         version: postItContentVersion({ kind: 'ad_video', id, caption, mediaUrls }),
       })
     }
-    return { posts, pending: 0, skipped, busy: held }
+    return { posts, pending: 0, skipped, busy: held, blocked }
   }
 
   async function writeOutcome(id: string, settled: PostItSettle, text: string): Promise<ApprovalRecord> {
@@ -731,6 +749,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
           automationPending: drafts.pending,
           skipped: drafts.skipped + ads.skipped,
           busy: drafts.busy + ads.busy,
+          blocked: ads.blocked ?? 0,
           qualifying: qualifying.length,
         }),
       }

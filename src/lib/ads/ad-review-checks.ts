@@ -59,8 +59,8 @@ export type AnyCheckId = AdCheckId | ReelCheckId
  *     decides. On-plan also asks whether each planned shot ends the way the plan says. The Reel
  *     question is still version 8's.
  * 13: claims agree added to the ad question (ENG-2226): every price, discount, number and promise the
- *     ad states, on screen or spoken, and each pair that disagrees. It warns while `CLAIMS_FAILS` is
- *     off. The Reel question is still version 8's.
+ *     ad states, on screen or spoken, and each pair that disagrees. A conflict fails the ad while
+ *     `CLAIMS_FAILS` is on (since 28 Nov; it warned before). The Reel question is still version 8's.
  */
 export const AD_CHECK_VERSION = 13
 
@@ -133,11 +133,12 @@ export const ON_PLAN_FAILS = true
 export const PROOF_FAILS = true
 
 /**
- * Off (ENG-2226): two of the ad's own claims that disagree ("50% off" on screen, the full price said)
- * warn instead of failing the ad until a staging run on ads with a known wrong price proves the check.
- * Set to true to fail.
+ * On (Andre, 28 Nov, ENG-2226): two of the ad's own claims that disagree ("50% off" on screen, the full
+ * price said) fail the ad. The ad is blocked and held for a person (`PERSON_CHECKS`), never remade
+ * with paid credits: the wrong price comes from the brief or the plan, and a remake would say it again.
+ * It warned first; Ken's 27 Nov known-answer run flagged exactly the wrong-price ad. Set to false to warn.
  */
-export const CLAIMS_FAILS = false
+export const CLAIMS_FAILS = true
 
 /*
  * ENG-2037, Reel mode only. Off (Ken, 11 Nov: warn first): each new Reel check warns instead of

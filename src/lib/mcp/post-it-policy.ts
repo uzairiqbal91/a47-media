@@ -532,9 +532,12 @@ export function readyQueueSummary(input: {
   automationPending: number
   skipped: number
   busy: number
+  /** ENG-2226: ads whose check found claims that disagree, held for a person. */
+  blocked?: number
   qualifying: number
 }): string {
-  const total = input.qualifying + input.skipped + input.busy
+  const blocked = input.blocked ?? 0
+  const total = input.qualifying + input.skipped + input.busy + blocked
   const parts = [`showing ${input.shown} of ${total}`]
   const hiddenCap = Math.max(0, input.qualifying - input.shown)
   if (hiddenCap > 0) {
@@ -542,6 +545,9 @@ export function readyQueueSummary(input: {
   }
   if (input.skipped > 0) parts.push(`${input.skipped} hidden because they were skipped`)
   if (input.busy > 0) parts.push(`${input.busy} hidden because they are already queued or posted`)
+  if (blocked > 0) {
+    parts.push(`${blocked} ${blocked === 1 ? 'ad' : 'ads'} held because the ad check found claims that disagree (a person fixes the price or promise first)`)
+  }
   const hiddenOther = Math.max(0, input.pendingReview - input.automationPending)
   if (hiddenOther > 0) {
     parts.push(`${hiddenOther} hidden because they are not automation drafts or completed ads`)

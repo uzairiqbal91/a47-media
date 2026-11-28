@@ -16,8 +16,9 @@
  * (`ad-review-proof.ts`): a "sticky test" that ends with the product resting on an upturned palm fails.
  * Proof shots get full-size first and last frames in the same call, and every proof shot is flagged
  * for a person. On-plan also asks whether each planned shot ends the way the plan says.
- * Since ENG-2226, claims agree lists the ad's prices, discounts, numbers and promises and warns when two
- * of them disagree (`ad-review-claims.ts`). It never judges whether a claim is true.
+ * Since ENG-2226, claims agree lists the ad's prices, discounts, numbers and promises and fails the ad
+ * when two of them disagree (`ad-review-claims.ts`; it warned until 28 Nov). It never judges whether a
+ * claim is true, and a missing answer is never a fail.
  * Visual quality (AI-video mistakes) also gets close-together frames ("motion sheets",
  * `ad-review-frames.ts`) in the same call, because the model looks at about one frame a second.
  * Sound is measured too (ENG-1960): a file with no audio track is told so, and any reason that still
@@ -56,7 +57,6 @@ import {
   AD_CHECK_LABELS,
   AD_CHECK_VERSION,
   CAPTION_MATCH_FAILS,
-  CLAIMS_FAILS,
   COMMENT_KEYWORD_FAILS,
   LOOP_FAILS,
   PACING_FAILS,
@@ -1342,7 +1342,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
       on_plan: params.plan ? skipped : ON_PLAN_NO_PLAN,
       native: { pass: true, status: 'skipped', reason: skipped.reason },
       proof: proofShots.length ? skipped : proofCheck(undefined, []),
-      claims: CLAIMS_FAILS ? skipped : { pass: true, status: 'skipped', reason: skipped.reason },
+      claims: { pass: true, status: 'skipped', reason: skipped.reason },
     }
     if (!params.brand.hasSavedLook) checks.brand = uncheckedBrand(params.brand.name)
     return {
@@ -1389,8 +1389,9 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     native: reply ? nativeCheck(reply.native) : { pass: true, status: 'skipped', reason: unjudged.reason },
     // ENG-2379 — facts from the model, the verdict from code. No proof shot: skipped, as before.
     proof: reply || proofShots.length === 0 ? proofCheck(reply?.proof, proofShots) : unjudged,
-    // ENG-2226 — warn-only today, so with no answer it is left out, never failed.
-    claims: reply ? claimsCheck(reply.claims, hasAudio) : CLAIMS_FAILS ? unjudged : { pass: true, status: 'skipped', reason: unjudged.reason },
+    // ENG-2226 — only a listed conflict fails the ad (it is then held for a person). With no answer it
+    // is left out, never failed: a model error must not read as a wrong price.
+    claims: reply ? claimsCheck(reply.claims, hasAudio) : { pass: true, status: 'skipped', reason: unjudged.reason },
   }
   for (const id of judgement.heardOnSilent) {
     // Visual quality never fails the ad on its own setting; an untrusted answer is left out instead.
