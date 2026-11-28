@@ -94,32 +94,80 @@ export async function productPhotoFits(bytes: Uint8Array): Promise<boolean> {
   return withinPixelCap(bytes)
 }
 
-export async function saveProductReference(publisherId: string, imageUrl: string): Promise<Saved> {
+/**
+ * Copies one product/brand photo into this publisher's image library so Seedance can take it
+ * as a reference.
+ *
+ * ENG-2426: pass `stableKey` (e.g. brand_kit_assets.id) to reuse the same library row and
+ * storage path across retries. Without it, every call still makes a new id (ad product photos).
+ */
+export async function saveProductReference(
+  publisherId: string,
+  imageUrl: string,
+  options?: { stableKey?: string },
+): Promise<Saved> {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(publisherId)) {
     return { ok: false, message: PRODUCT_IMAGE_SAVE_ERROR }
+  }
+  const stableKey = options?.stableKey?.trim()
+  if (stableKey && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(stableKey)) {
+    return { ok: false, message: PRODUCT_IMAGE_SAVE_ERROR }
+  }
+  const service = await createServiceClient()
+  if (stableKey) {
+    const pathPrefix = `${publisherId}/product-references/brand-${stableKey}.`
+    const { data: existing, error: existingError } = await service
+      .from('ai_image_generations')
+      .select('id, storage_path')
+      .eq('publisher_id', publisherId)
+      .eq('source', 'mcp-brand-story-photo')
+      .like('storage_path', `${pathPrefix}%`)
+      .eq('status', 'completed')
+      // A photo the person deleted from their library is never reused (resolve refuses it).
+      .is('deleted_at', null)
+      .limit(1)
+      .maybeSingle()
+    if (existingError) return { ok: false, message: PRODUCT_IMAGE_SAVE_ERROR }
+    if (existing && typeof existing.id === 'string') return { ok: true, id: existing.id }
   }
   const photo = await downloadPhoto(imageUrl)
   if (!photo) return { ok: false, message: PRODUCT_IMAGE_SAVE_ERROR }
   const id = randomUUID()
-  const storagePath = `${publisherId}/product-references/${id}.${photo.ext}`
-  const service = await createServiceClient()
+  const storagePath = stableKey
+    ? `${publisherId}/product-references/brand-${stableKey}.${photo.ext}`
+    : `${publisherId}/product-references/${id}.${photo.ext}`
   const uploaded = await service.storage.from(AI_IMAGE_BUCKET).upload(storagePath, photo.bytes, {
     contentType: photo.mime,
-    upsert: false,
+    upsert: Boolean(stableKey),
   })
   if (uploaded.error) return { ok: false, message: PRODUCT_IMAGE_SAVE_ERROR }
   const inserted = await service.from('ai_image_generations').insert({
     id,
     publisher_id: publisherId,
-    prompt: 'Product photo',
+    prompt: stableKey ? 'Brand story photo' : 'Product photo',
     model: SEEDREAM_MODEL,
     size: '1:1',
     status: 'completed',
-    source: 'mcp-product-photo',
+    source: stableKey ? 'mcp-brand-story-photo' : 'mcp-product-photo',
     storage_path: storagePath,
   })
   if (inserted.error) {
-    await service.storage.from(AI_IMAGE_BUCKET).remove([storagePath])
+    // A parallel retry may have inserted the stable path first — reuse that row.
+    if (stableKey) {
+      const { data: raced } = await service
+        .from('ai_image_generations')
+        .select('id')
+        .eq('publisher_id', publisherId)
+        .eq('source', 'mcp-brand-story-photo')
+        .like('storage_path', `${publisherId}/product-references/brand-${stableKey}.%`)
+        .eq('status', 'completed')
+        .is('deleted_at', null)
+        .limit(1)
+        .maybeSingle()
+      if (raced && typeof raced.id === 'string') return { ok: true, id: raced.id }
+    } else {
+      await service.storage.from(AI_IMAGE_BUCKET).remove([storagePath])
+    }
     return { ok: false, message: PRODUCT_IMAGE_SAVE_ERROR }
   }
   return { ok: true, id }

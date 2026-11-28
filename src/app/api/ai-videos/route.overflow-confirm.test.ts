@@ -208,7 +208,7 @@ describe('POST /api/ai-videos Seedance overflow confirm', () => {
   // ENG-1688: production CreateAsset answered QuotaSharedPoolExceeded and every face video got
   // a 500 "Could not check the face library". No asset room is "BytePlus is full" too.
   it('offers the overflow price, charges nothing and frees the slot when BytePlus has no asset room', async () => {
-    vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: true })
+    vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: true, rateLimited: false })
     const { client, rpcs, inserts } = clientFor('byteplus')
     mockCreateServiceClient.mockResolvedValue(client)
 
@@ -227,7 +227,7 @@ describe('POST /api/ai-videos Seedance overflow confirm', () => {
   })
 
   it('sends the confirmed press to the overflow vendor when BytePlus still has no asset room', async () => {
-    vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: true })
+    vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: true, rateLimited: false })
     const { client, rpcs, inserts } = clientFor('byteplus')
     mockCreateServiceClient.mockResolvedValue(client)
 

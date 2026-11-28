@@ -3,12 +3,17 @@
  * A post run is one unpublished feed draft that waits for approval. An ad run is one make_ad video
  * (Seedance 2.5, 9:16, 15s unless a length is saved) saved to the library.
  * Nothing is posted to a platform.
+ *
+ * Client components must import labels from `output-type-labels.ts` — this file pulls MCP/video
+ * quote code that imports `server-only` modules.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
+  AD_DURATION_DEFAULT,
   AD_DURATION_MAX,
   AD_DURATION_MIN,
+  AD_RATIO,
   findAdTemplate,
   type AdMode,
 } from '@/lib/ads/ad-templates'
@@ -20,40 +25,49 @@ import {
   resolveMakeAdRequest,
 } from '@/lib/ads/ads-from-product-link'
 import { libraryCheckPath } from '@/lib/mcp/library-check-path'
+import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
+import { prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
 import { CHAT_MESSAGE_TYPICAL_CENTS, formatUsageDollars, PIECE_MAX_QUOTE_CENTS } from '@/lib/usage/prices'
 import { workspaceLibraryPieceHref } from '@/components/workspace/open-piece-param'
+import {
+  adModeOf,
+  AUTOMATION_QUERY_PARAM,
+  sameAdFields,
+  sameStoryFields,
+  type AdAutomationFields,
+  type AutomationOutput,
+  type AutomationOutputType,
+  type StoryAutomationFields,
+} from '@/lib/automation/output-type-labels'
 
-/** An automation post is saved waiting for a person. It is not approved and it is not posted. */
-export const AUTOMATION_POST_REVIEW_STATUS = 'pending_review' as const
-
-export const AUTOMATION_OUTPUT_TYPES = ['post', 'ad'] as const
-export type AutomationOutputType = (typeof AUTOMATION_OUTPUT_TYPES)[number]
-
-export const AUTOMATION_QUERY_PARAM = 'automation'
+export {
+  activateDialogTitle,
+  adModeOf,
+  AUTOMATION_OUTPUT_TYPES,
+  AUTOMATION_POST_REVIEW_STATUS,
+  AUTOMATION_QUERY_PARAM,
+  makesLabel,
+  readAutomationOutput,
+  runNowDialogTitle,
+  sameAdFields,
+  sameStoryFields,
+} from '@/lib/automation/output-type-labels'
+export type {
+  AdAutomationFields,
+  AutomationOutput,
+  AutomationOutputType,
+  StoryAutomationFields,
+} from '@/lib/automation/output-type-labels'
 
 const URL_MAX = 2000
 
-export type AdAutomationFields = {
-  productUrl: string
-  template: string | null
-  style: string | null
-  durationSec: number | null
-  /**
-   * ENG-2158: `reel` makes make_ad's organic Reel (no offer or shop line, ends on a send line). Saved as
-   * `selection_criteria.ad_mode`, so no column. Missing reads as `ad`, so every older row is unchanged.
-   */
-  mode?: AdMode
-}
-
-export type AutomationOutput =
-  | { type: 'post' }
-  | ({
-      type: 'ad'
-      confirmedRunCents: number | null
-      lastResultId: string | null
-      /** ENG-2158: the saved instruction (`selection_criteria.instruction`). make_ad follows it on every run. */
-      instruction?: string | null
-    } & AdAutomationFields)
+/** Same Seedance call `executeStoryAutomation` / startVideo uses (ENG-2420). */
+export const STORY_VIDEO_MODEL = 'seedance-2-5' as const
+export const STORY_VIDEO_RESOLUTION = '720p' as const
+export const STORY_VIDEO_RATIO = AD_RATIO
+export const STORY_VIDEO_GENERATE_AUDIO = true as const
+export const STORY_VIDEO_NEGATIVE_PROMPT =
+  'product packaging, shop link, buy now, talking-head UGC, static pose, frozen characters'
 
 export type AdAutomationQuote = {
   ok: true
@@ -78,15 +92,6 @@ type Row = {
   [key: string]: unknown
 }
 
-function criteriaOf(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-}
-
-/** ENG-2158: only `reel` is a Reel. Anything else, or nothing, is an ad. */
-function adModeOf(value: unknown): AdMode {
-  return value === 'reel' ? 'reel' : 'ad'
-}
-
 function text(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -109,38 +114,25 @@ function optionalId(value: unknown, kind: 'template' | 'style'): { ok: true; id:
   return { ok: true, id: style.id }
 }
 
-/** A missing or unknown type is a post, so a row from before this column still makes a draft. */
-export function readAutomationOutput(row: object | null | undefined): AutomationOutput {
-  const record = row as Row | null | undefined
-  if (record?.output_type !== 'ad') return { type: 'post' }
-  const cents = record.confirmed_run_cents
-  const criteria = criteriaOf(record.selection_criteria)
+/**
+ * Exact startVideo option fields for a story run (model, duration, ratio, resolution, audio).
+ * Quote and run must share this so confirmed_run_cents matches (ENG-2420).
+ */
+export function storyVideoStartOptions(durationSec?: number | null): Pick<
+  McpVideoStartInput,
+  'model' | 'duration' | 'ratio' | 'resolution' | 'generateAudio' | 'negativePrompt'
+> {
+  const duration = typeof durationSec === 'number' && Number.isInteger(durationSec) && durationSec > 0
+    ? durationSec
+    : AD_DURATION_DEFAULT
   return {
-    type: 'ad',
-    productUrl: text(record.ad_product_url) ?? '',
-    template: text(record.ad_template),
-    style: text(record.ad_style),
-    durationSec: typeof record.ad_duration_sec === 'number' && Number.isInteger(record.ad_duration_sec)
-      ? record.ad_duration_sec
-      : null,
-    mode: adModeOf(criteria.ad_mode),
-    confirmedRunCents: typeof cents === 'number' && Number.isInteger(cents) ? cents : null,
-    lastResultId: text(record.last_result_id),
-    instruction: text(criteria.instruction),
+    model: STORY_VIDEO_MODEL,
+    duration,
+    ratio: STORY_VIDEO_RATIO,
+    resolution: STORY_VIDEO_RESOLUTION,
+    generateAudio: STORY_VIDEO_GENERATE_AUDIO,
+    negativePrompt: STORY_VIDEO_NEGATIVE_PROMPT,
   }
-}
-
-export function sameAdFields(left: AdAutomationFields, right: AdAutomationFields): boolean {
-  return left.productUrl === right.productUrl
-    && left.template === right.template
-    && left.style === right.style
-    && left.durationSec === right.durationSec
-    && adModeOf(left.mode) === adModeOf(right.mode)
-}
-
-export function makesLabel(output: AutomationOutput): string {
-  if (output.type !== 'ad') return 'Makes a post'
-  return output.mode === 'reel' ? 'Makes a Reel' : 'Makes an ad'
 }
 
 /**
@@ -231,14 +223,44 @@ export function outputFromBody(
   let type: AutomationOutputType
   if (requestedType === undefined || requestedType === null || requestedType === '') {
     type = current?.type ?? 'post'
-  } else if (requestedType === 'post' || requestedType === 'ad') {
+  } else if (requestedType === 'post' || requestedType === 'ad' || requestedType === 'story') {
     type = requestedType
   } else {
-    return { ok: false, error: 'Output must be post or ad.' }
+    return { ok: false, error: 'Output must be post, ad, or story.' }
   }
 
   if (type === 'post') {
-    return { ok: true, output: { type: 'post' }, changed: current?.type === 'ad' }
+    // Missing current means the default is already post, so create bodies are unchanged.
+    return { ok: true, output: { type: 'post' }, changed: (current?.type ?? 'post') !== 'post' }
+  }
+
+  if (type === 'story') {
+    const saved = current?.type === 'story' ? current : null
+    const templateField = provided(body, ['template', 'ad_template'])
+    const template = optionalId(templateField.present ? templateField.value : saved?.template, 'template')
+    const styleField = provided(body, ['style', 'ad_style'])
+    const style = optionalId(styleField.present ? styleField.value : saved?.style, 'style')
+    const durationField = provided(body, ['duration_sec', 'ad_duration_sec'])
+    const duration = durationField.present && typeof durationField.value === 'number'
+      ? durationField.value
+      : saved?.durationSec ?? null
+    if (!template.ok) return { ok: false, error: template.error }
+    if (!style.ok) return { ok: false, error: style.error }
+    if (duration !== null && (duration < AD_DURATION_MIN || duration > AD_DURATION_MAX)) {
+      return { ok: false, error: `Duration must be ${AD_DURATION_MIN}–${AD_DURATION_MAX} seconds.` }
+    }
+    const output: Extract<AutomationOutput, { type: 'story' }> = {
+      type: 'story',
+      template: template.id,
+      style: style.id,
+      durationSec: duration,
+      confirmedRunCents: current?.type === 'story' ? current.confirmedRunCents : null,
+      lastResultId: current?.type === 'story' ? current.lastResultId : null,
+      ...(current?.type === 'story' && current.instruction !== undefined ? { instruction: current.instruction } : {}),
+    }
+    const previous: StoryAutomationFields | null = current?.type === 'story' ? current : null
+    const changed = !previous || !sameStoryFields(previous, output)
+    return { ok: true, output, changed }
   }
 
   const saved = current?.type === 'ad' ? current : null
@@ -298,6 +320,7 @@ export function quotePostAutomation(): { pieceQuoteCents: number; typicalTurnCen
 /**
  * The per-run price `make_ad` would quote for these choices. One ad, the saved length or 15 seconds.
  * ENG-2158: a Reel is quoted as make_ad plans it, 15 to 20 seconds, so the run's live price matches.
+ * Story videos use {@link quoteStoryAutomation} (same prepareMcpVideoQuote inputs as startVideo).
  */
 export function quoteAdAutomation(fields: {
   template?: string | null
@@ -326,13 +349,38 @@ export function quoteAdAutomation(fields: {
   if (!planned.ok) return { ok: false, error: planned.error }
   const quote = quoteAdPlans(planned.plans)
   if (!quote.ok) return { ok: false, error: quote.message }
+  const noun = reel ? 'Reel' : 'ad'
   return {
     ok: true,
     usageCents: quote.usageCents,
     usageDollars: quote.usageDollars,
-    line: `This ${reel ? 'Reel' : 'ad'} uses ${quote.usageDollars} each run. Say yes to continue.`,
+    line: `This ${noun} uses ${quote.usageDollars} each run. Say yes to continue.`,
     durationSec: duration,
     noun: reel ? 'Reel' : 'ad',
+  }
+}
+
+/**
+ * ENG-2420: story run price from the same prepareMcpVideoQuote path startVideo uses
+ * (seedance-2-5, 9:16, 720p, audio on, saved duration or 15s). Image reference count does not
+ * change the Seedance hold tier; the run still attaches brand photos at start time.
+ */
+export function quoteStoryAutomation(fields: {
+  durationSec?: number | null
+}): AdAutomationQuote | { ok: false; error: string } {
+  const options = storyVideoStartOptions(fields.durationSec)
+  const quote = prepareMcpVideoQuote({
+    prompt: 'Story video',
+    ...options,
+  }, {})
+  if (!quote.ok) return { ok: false, error: quote.message }
+  return {
+    ok: true,
+    usageCents: quote.usageCents,
+    usageDollars: quote.usageDollars,
+    line: `This story video uses ${quote.usageDollars} each run. Say yes to continue.`,
+    durationSec: options.duration!,
+    noun: 'Reel',
   }
 }
 
@@ -396,6 +444,7 @@ export function resultUrlFor(workspaceId: string, output: AutomationOutput, draf
     case 'post':
       return draftId ? postResultUrl(workspaceId, draftId) : null
     case 'ad':
+    case 'story':
       return output.lastResultId ? adResultUrl(output.lastResultId) : null
     default: {
       const _exhaustive: never = output

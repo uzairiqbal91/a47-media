@@ -27,7 +27,11 @@
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
-import { categoryForModality, type ContentModality } from '@/lib/content/format-intent'
+import {
+  categoryForModality,
+  presetSpecNameForMediaModality,
+  type ContentModality,
+} from '@/lib/content/format-intent'
 import type { Source } from '@/lib/content/sources'
 import type { ContentClass } from '@/lib/content/content-class'
 import { withNoReaderFacingTextRecord } from '@/lib/content/slop/record'
@@ -181,9 +185,29 @@ export async function resolveRunAnchors(
   serviceClient: SupabaseClient,
   workspaceId: string,
   modality: ContentModality,
+  /** ENG-2423: when set for video/carousel, prefer the named duration/slide preset over alphabetical first. */
+  hints?: { seconds?: number; slides?: number },
 ): Promise<LensPin & { formatSpecId: string | null }> {
-  const [lensPin, spec] = await Promise.all([
+  const preferNamed = modality !== 'text'
+    && ((typeof hints?.seconds === 'number' && hints.seconds > 0)
+      || (typeof hints?.slides === 'number' && hints.slides > 0))
+  const namedPreset = preferNamed
+    ? presetSpecNameForMediaModality(modality, {
+      ...(typeof hints?.seconds === 'number' ? { seconds: hints.seconds } : {}),
+      ...(typeof hints?.slides === 'number' ? { slides: hints.slides } : {}),
+    })
+    : null
+
+  const [lensPin, named, anySpec] = await Promise.all([
     resolveLensPin(serviceClient, workspaceId),
+    namedPreset
+      ? serviceClient
+        .from('format_specs')
+        .select('id')
+        .eq('is_active', true)
+        .eq('spec_name', namedPreset)
+        .maybeSingle()
+      : Promise.resolve({ data: null as { id?: string } | null, error: null }),
     serviceClient
       .from('format_specs')
       .select('id')
@@ -193,8 +217,9 @@ export async function resolveRunAnchors(
       .limit(1)
       .maybeSingle(),
   ])
-  const formatSpecId = ((spec.data ?? null) as { id?: string } | null)?.id ?? null
-  return { ...lensPin, formatSpecId }
+  const namedId = ((named.data ?? null) as { id?: string } | null)?.id ?? null
+  const anyId = ((anySpec.data ?? null) as { id?: string } | null)?.id ?? null
+  return { ...lensPin, formatSpecId: namedId ?? anyId }
 }
 
 /**
@@ -221,8 +246,10 @@ export async function linkGenerationToWorkspace(params: {
   contentClass?: ContentClass | null
   /** ENG-404 U3 (R3) — the resolved language for this piece; omitted leaves the column NULL. */
   language?: string | null
+  /** ENG-2423: clip length so the feed card's format_spec matches (e.g. 15s → "30-second video"). */
+  durationSeconds?: number
 }): Promise<LinkGenerationResult> {
-  const { serviceClient, workspaceId, actorUserId, generationRef, modality, conversationId, title, sources, researchDerived, contentClass, language } = params
+  const { serviceClient, workspaceId, actorUserId, generationRef, modality, conversationId, title, sources, researchDerived, contentClass, language, durationSeconds } = params
   const genId = generationRef.id
 
   // 1. Stamp the workspace id on the generation row (idempotent, best-effort). A stamp miss leaves
@@ -265,7 +292,12 @@ export async function linkGenerationToWorkspace(params: {
   //    its metadata (R40 still holds — no draft is ever pinned; there is simply no voice). Only a
   //    missing format spec still refuses, because `runs.format_spec_id` has no meaningful absence.
   //    Contrast `createStoryboardFeedItem` below: PRE-SPEND, so it refuses instead.
-  const anchors = await resolveRunAnchors(serviceClient, workspaceId, modality)
+  const anchors = await resolveRunAnchors(
+    serviceClient,
+    workspaceId,
+    modality,
+    typeof durationSeconds === 'number' && durationSeconds > 0 ? { seconds: durationSeconds } : undefined,
+  )
   if (!anchors.formatSpecId) {
     return { linked: false, reason: 'no active video format spec' }
   }

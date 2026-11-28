@@ -26,6 +26,7 @@ import { GuidedQuestionFlow } from '@/components/workspace/GuidedQuestionFlow'
 import { Segmented } from '@/components/creation/segmented'
 import type { AutomationWithRelations } from '@/types/database'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
+import { isVariety } from '@/lib/automation/variety'
 import { AD_DURATION_DEFAULT, AD_TEMPLATES } from '@/lib/ads/ad-templates'
 import { AD_STYLES } from '@/lib/ads/ad-styles'
 
@@ -60,7 +61,7 @@ const MAX_INSTRUCTION_LENGTH = 10000
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 type ScheduleType = 'hourly' | 'daily' | 'weekly'
-type OutputType = 'post' | 'ad'
+type OutputType = 'post' | 'ad' | 'story'
 
 const VIDEO_TEMPLATES = AD_TEMPLATES.filter((template) => template.id !== 'image')
 const LENGTHS = ['6', '15', '30'] as const
@@ -110,6 +111,8 @@ export function WorkspaceAutomationCreateDialog({
   const [timezone, setTimezone] = useState(detectTimezone())
   /** ENG-1359 — "Evergreen beat": older dated sources allowed, and the piece is background, never news. */
   const [evergreenBeat, setEvergreenBeat] = useState(false)
+  /** ENG-2396 — "Variety": generate a fresh idea/episode each run instead of repeating the same concept. */
+  const [variety, setVariety] = useState(false)
   const [outputType, setOutputType] = useState<OutputType>('post')
   const [productUrl, setProductUrl] = useState('')
   const [template, setTemplate] = useState('')
@@ -144,7 +147,8 @@ export function WorkspaceAutomationCreateDialog({
       setScheduleDays(automation.schedule_days?.length ? automation.schedule_days : [1, 2, 3, 4, 5])
       setTimezone(automation.timezone ?? detectTimezone())
       setEvergreenBeat(isEvergreenBeat(automation.selection_criteria))
-      setOutputType(automation.output_type === 'ad' ? 'ad' : 'post')
+      setVariety(isVariety(automation.selection_criteria))
+      setOutputType(automation.output_type === 'story' ? 'story' : automation.output_type === 'ad' ? 'ad' : 'post')
       setProductUrl(automation.ad_product_url ?? '')
       setTemplate(automation.ad_template ?? '')
       setStyle(automation.ad_style ?? '')
@@ -157,6 +161,7 @@ export function WorkspaceAutomationCreateDialog({
       setScheduleDays([1, 2, 3, 4, 5])
       setTimezone(detectTimezone())
       setEvergreenBeat(false)
+      setVariety(false)
       setOutputType('post')
       setProductUrl('')
       setTemplate('')
@@ -173,7 +178,7 @@ export function WorkspaceAutomationCreateDialog({
   }, [open, automation?.id])
 
   useEffect(() => {
-    if (!open || outputType !== 'ad') {
+    if (!open || (outputType !== 'ad' && outputType !== 'story')) {
       setPriceLine(null)
       setPriceError(null)
       return
@@ -183,6 +188,7 @@ export function WorkspaceAutomationCreateDialog({
     if (template) params.set('template', template)
     if (style) params.set('style', style)
     if (durationSec) params.set('duration_sec', durationSec)
+    if (outputType === 'story') params.set('story', '1')
     setPriceLine(null)
     fetch(`/api/automations/ad-quote?${params.toString()}`, { signal: controller.signal })
       .then(async (res) => {
@@ -214,7 +220,7 @@ export function WorkspaceAutomationCreateDialog({
       setInstructionError('An instruction is required — tell the agent what to make each run.')
       return
     }
-    if (outputType === 'ad' && !priceLine) {
+    if ((outputType === 'ad' || outputType === 'story') && !priceLine) {
       setError(priceError || 'The price is still loading.')
       return
     }
@@ -236,16 +242,24 @@ export function WorkspaceAutomationCreateDialog({
         timezone,
       }
 
-      const outputFields = outputType === 'ad'
+      const outputFields = outputType === 'story'
         ? {
-            output_type: 'ad' as const,
-            product_url: productUrl.trim(),
+            output_type: 'story' as const,
             template: template || null,
             style: style || null,
             duration_sec: durationSec ? Number(durationSec) : null,
             confirm_spend: true,
           }
-        : { output_type: 'post' as const }
+        : outputType === 'ad'
+          ? {
+              output_type: 'ad' as const,
+              product_url: productUrl.trim(),
+              template: template || null,
+              style: style || null,
+              duration_sec: durationSec ? Number(durationSec) : null,
+              confirm_spend: true,
+            }
+          : { output_type: 'post' as const }
       const res = isEdit
         ? await fetch(`/api/automations/${automation!.id}`, {
             method: 'PATCH',
@@ -255,6 +269,7 @@ export function WorkspaceAutomationCreateDialog({
               selection_criteria: {
                 ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
                 ...(outputType === 'post' && evergreenBeat ? { evergreen_beat: true } : {}),
+                ...(outputType === 'story' || variety ? { variety: true } : {}),
               },
               ...schedule,
               ...outputFields,
@@ -267,6 +282,7 @@ export function WorkspaceAutomationCreateDialog({
               name: name.trim() || 'Untitled automation',
               ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
               ...(outputType === 'post' && evergreenBeat ? { evergreen_beat: true } : {}),
+              ...(outputType === 'story' || variety ? { variety: true } : {}),
               ...schedule,
               client_workspace_id: workspaceId,
               ...outputFields,
@@ -299,11 +315,13 @@ export function WorkspaceAutomationCreateDialog({
             {isEdit ? 'Edit automation' : 'New automation'}
           </DialogTitle>
           <DialogDescription className="font-sans text-muted-foreground">
-            {outputType === 'ad'
-              ? 'Each run makes one video from a product page, or from the brand website when the product link is left empty, and saves it in the library. Nothing is posted.'
-              : mode === 'guided'
-                ? 'Answer a few questions and we\u2019ll write the instruction. You can edit it before it saves.'
-                : 'The agent runs your instruction on schedule, against this client\u2019s own brand, and drops one draft into the feed for review.'}
+            {outputType === 'story'
+              ? 'Each run finds a fresh story concept from your instruction and creates a character-driven video using the brand\u2019s characters, voices, and photos. Nothing is posted.'
+              : outputType === 'ad'
+                ? 'Each run makes one video from a product page, or from the brand website when the product link is left empty, and saves it in the library. Nothing is posted.'
+                : mode === 'guided'
+                  ? 'Answer a few questions and we\u2019ll write the instruction. You can edit it before it saves.'
+                  : 'The agent runs your instruction on schedule, against this client\u2019s own brand, and drops one draft into the feed for review.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -311,11 +329,17 @@ export function WorkspaceAutomationCreateDialog({
           <Label>What it makes</Label>
           <Segmented
             label="What it makes"
-            options={[{ value: 'post', label: 'Post' }, { value: 'ad', label: 'Ad' }]}
+            options={[
+              { value: 'post', label: 'Post' },
+              { value: 'ad', label: 'Ad' },
+              { value: 'story', label: 'Story video' },
+            ]}
             value={outputType}
             onChange={(value) => {
               setOutputType(value)
-              if (value === 'ad') setMode('form')
+              if (value === 'ad' || value === 'story') setMode('form')
+              // Story videos have variety on by default
+              if (value === 'story' && !automation) setVariety(true)
             }}
           />
         </div>
@@ -359,12 +383,18 @@ export function WorkspaceAutomationCreateDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="auto-instruction">{outputType === 'ad' ? 'Instruction (optional)' : 'Instruction'}</Label>
+            <Label htmlFor="auto-instruction">
+              {outputType === 'story' ? 'Series theme' : outputType === 'ad' ? 'Instruction (optional)' : 'Instruction'}
+            </Label>
             <Textarea
               id="auto-instruction"
               value={instruction}
               onChange={(e) => { setInstruction(e.target.value); if (instructionError) setInstructionError(null) }}
-              placeholder="e.g. Write a short daily news roundup of the top 3 stories in our beat, in our house voice, as a text post ready to review."
+              placeholder={
+                outputType === 'story'
+                  ? 'e.g. Daily character adventures from this brand\u2019s world — fresh episode each run, soft share line at the end'
+                  : 'e.g. Write a short daily news roundup of the top 3 stories in our beat, in our house voice, as a text post ready to review.'
+              }
               minRows={5}
               maxRows={14}
               expandLabel="Edit instructions"
@@ -375,7 +405,11 @@ export function WorkspaceAutomationCreateDialog({
               {instructionError ? (
                 <p className="text-xs text-destructive">{instructionError}</p>
               ) : (
-                <p className="text-xs text-muted-foreground">The client&apos;s brand voice is applied automatically.</p>
+                <p className="text-xs text-muted-foreground">
+                  {outputType === 'story'
+                    ? 'Sets the series theme. Each run finds a fresh story concept.'
+                    : 'The client\u2019s brand voice is applied automatically.'}
+                </p>
               )}
               <span className="text-xs text-muted-foreground tabular-nums">
                 {instruction.trim().length}/{MAX_INSTRUCTION_LENGTH.toLocaleString()}
@@ -383,36 +417,38 @@ export function WorkspaceAutomationCreateDialog({
             </div>
           </div>
 
-          {outputType === 'ad' && (
+          {(outputType === 'ad' || outputType === 'story') && (
             <div className="space-y-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="auto-product">Product link</Label>
-                <Input
-                  id="auto-product"
-                  value={productUrl}
-                  onChange={(e) => setProductUrl(e.target.value)}
-                  placeholder="https://example.com/product"
-                  inputMode="url"
-                />
-                <p className="text-xs text-muted-foreground">
-                  A product page is best. Leave this empty to use the brand website. If the brand has neither, it is not saved and nothing is charged.
-                </p>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
+              {outputType === 'ad' && (
                 <div className="space-y-1.5">
-                  <Label htmlFor="auto-template">Template</Label>
-                  <Select value={template || 'default'} onValueChange={(value) => setTemplate(value === 'default' ? '' : value)}>
-                    <SelectTrigger id="auto-template">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="theme-creator theme-a47">
-                      <SelectItem value="default">Smart default</SelectItem>
-                      {VIDEO_TEMPLATES.map((item) => (
-                        <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <Label htmlFor="auto-product">Product link</Label>
+                  <Input
+                    id="auto-product"
+                    value={productUrl}
+                    onChange={(e) => setProductUrl(e.target.value)}
+                    placeholder="https://example.com/product"
+                    inputMode="url"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    A product page is best. Leave this empty to use the brand website. If the brand has neither, it is not saved and nothing is charged.
+                  </p>
                 </div>
+              )}
+              <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="auto-template">{outputType === 'story' ? 'Template (optional)' : 'Template'}</Label>
+                <Select value={template || 'default'} onValueChange={(value) => setTemplate(value === 'default' ? '' : value)}>
+                  <SelectTrigger id="auto-template">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="theme-creator theme-a47">
+                    <SelectItem value="default">Smart default</SelectItem>
+                    {VIDEO_TEMPLATES.map((item) => (
+                      <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="auto-style">Style</Label>
                   <Select value={style || 'default'} onValueChange={(value) => setStyle(value === 'default' ? '' : value)}>
@@ -448,18 +484,41 @@ export function WorkspaceAutomationCreateDialog({
             </div>
           )}
 
-          {outputType === 'post' && (
-          <div className="flex items-start justify-between gap-4 rounded-md border border-border p-3">
-            <div className="space-y-1">
-              <Label htmlFor="auto-evergreen">Evergreen beat (not daily news)</Label>
-              <p className="text-xs text-muted-foreground">
-                On: each run may use sources from the past year, and the piece is written as background or an
-                explainer, never as today&apos;s news. Off: only this week&apos;s news.
-              </p>
-            </div>
-            <Switch id="auto-evergreen" checked={evergreenBeat} onCheckedChange={setEvergreenBeat} />
+          <div className="space-y-3">
+            {outputType === 'post' && (
+              <div className="flex items-start justify-between gap-4 rounded-md border border-border p-3">
+                <div className="space-y-1">
+                  <Label htmlFor="auto-evergreen">Evergreen beat (not daily news)</Label>
+                  <p className="text-xs text-muted-foreground">
+                    On: each run may use sources from the past year, and the piece is written as background or an
+                    explainer, never as today&apos;s news. Off: only this week&apos;s news.
+                  </p>
+                </div>
+                <Switch id="auto-evergreen" checked={evergreenBeat} onCheckedChange={setEvergreenBeat} />
+              </div>
+            )}
+
+            {outputType !== 'story' && (
+              <div className="flex items-start justify-between gap-4 rounded-md border border-border p-3">
+                <div className="space-y-1">
+                  <Label htmlFor="auto-variety">Variety (fresh idea each run)</Label>
+                  <p className="text-xs text-muted-foreground">
+                    On: generate a fresh idea or episode concept on each run, taking recent runs into account to avoid
+                    repetition. Off: repeat the same concept each run.
+                  </p>
+                </div>
+                <Switch id="auto-variety" checked={variety} onCheckedChange={setVariety} />
+              </div>
+            )}
+
+            {outputType === 'story' && (
+              <div className="rounded-md border border-border bg-muted/30 p-3">
+                <p className="text-sm text-muted-foreground">
+                  <strong>Story videos</strong> automatically generate a fresh concept on each run. The series theme you provide above guides each episode.
+                </p>
+              </div>
+            )}
           </div>
-          )}
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
@@ -552,7 +611,7 @@ export function WorkspaceAutomationCreateDialog({
             <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
               Cancel
             </Button>
-            <Button onClick={handleSubmit} disabled={submitting || (outputType === 'ad' && !priceLine)}>
+            <Button onClick={handleSubmit} disabled={submitting || ((outputType === 'ad' || outputType === 'story') && !priceLine)}>
               {submitting ? (
                 <><Loader2 className="w-4 h-4 mr-2 animate-spin" />{isEdit ? 'Saving…' : 'Creating…'}</>
               ) : (

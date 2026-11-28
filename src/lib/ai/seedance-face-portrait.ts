@@ -12,7 +12,7 @@ import {
   prepareStaffSeedanceReferences,
   registerOwnedVirtualPortrait,
 } from '@/lib/ai/byteplus-library'
-import { arkAssetQuotaFull } from '@/lib/ai/byteplus-openapi'
+import { arkAssetQuotaFull, arkAssetWriteRateLimited } from '@/lib/ai/byteplus-openapi'
 import { detectReferenceFaces } from '@/lib/ai/mask-reference-faces'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 
@@ -143,6 +143,9 @@ export const ASSET_POOL_RETRY_MS = 10 * 60 * 1000
 export const ASSET_POOL_GIVE_UP_MS = 6 * 60 * 60 * 1000
 export const ASSET_POOL_GAVE_UP_MESSAGE = 'BytePlus had no room for the face picture for 6 hours. Your usage was returned.'
 
+/** ENG-2426: the face upload stayed rate-limited (or out of time) for the same 6-hour wait. Never sent, so it is refunded. */
+export const FACE_UPLOAD_LIMITED_GAVE_UP_MESSAGE = 'BytePlus could not take the face picture for 6 hours. Your usage was returned.'
+
 /** Options for a video sent back to the queue to wait for asset room: the portrait check runs again later. */
 export function waitForAssetPool(options: Record<string, unknown>, now = Date.now()): Record<string, unknown> {
   return {
@@ -161,31 +164,73 @@ export function assetPoolWaitExpired(createdAt: unknown, now = Date.now()): bool
 
 type CreatedPortrait = { id: string; assetId: string | null; updatedAt?: string }
 
+/** Space CreateAsset calls so a 3–4 face story does not burn the write QPM in one burst (ENG-2426). */
+export const CREATE_ASSET_GAP_MS = 2_000
+
+/**
+ * ENG-2426: one call's whole face upload (CreateAsset retries + Active polls, every file) stays
+ * inside this, so a 4-face video never runs a 300 s route or the queue drain out of time. Files
+ * still left are deferred to the queue like a write-QPM limit.
+ */
+export const PORTRAIT_UPLOAD_CALL_BUDGET_MS = 75_000
+
 /**
  * Register each file in order. When BytePlus has no asset room left (ENG-1688), the
  * portraits this call already created are deleted again and `quotaFull` is returned, so the
  * caller can offer the overflow vendor or wait without leaving an unused asset behind.
+ *
+ * ENG-2426: write QPM (`QuotaWriteQPMExceeded`) is retryable inside CreateAsset; if it still
+ * fails, `rateLimited` is returned and already-Active portraits are kept for the next drain.
  */
 async function registerAll(
   client: SupabaseClient,
   publisherId: string,
   files: { url: string; assetType: 'image' | 'video' }[],
   accountIndex: number,
-): Promise<{ rejected: boolean; quotaFull: boolean }> {
+  options: { sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+): Promise<{ rejected: boolean; quotaFull: boolean; rateLimited: boolean }> {
+  const sleep = options.sleep ?? ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)))
+  const now = options.now ?? Date.now
+  const deadline = now() + PORTRAIT_UPLOAD_CALL_BUDGET_MS
   const created: CreatedPortrait[] = []
-  for (const file of files) {
+  let createdThisCall = 0
+  for (let index = 0; index < files.length; index += 1) {
+    const file = files[index]
+    if (index > 0 && now() >= deadline) {
+      console.warn('[seedance-face] face upload out of time; deferring remaining portraits', {
+        publisherId,
+        accountIndex,
+        done: index,
+        remaining: files.length - index,
+      })
+      return { rejected: false, quotaFull: false, rateLimited: true }
+    }
+    if (createdThisCall > 0) await sleep(CREATE_ASSET_GAP_MS)
     let saved: Awaited<ReturnType<typeof registerOwnedVirtualPortrait>>
     try {
-      saved = await registerOwnedVirtualPortrait(client, publisherId, file.url, file.assetType, accountIndex)
+      saved = await registerOwnedVirtualPortrait(client, publisherId, file.url, file.assetType, accountIndex, { deadline })
     } catch (err) {
+      if (arkAssetWriteRateLimited(err)) {
+        console.warn('[seedance-face] CreateAsset rate-limited after retries; deferring remaining portraits', {
+          publisherId,
+          accountIndex,
+          done: created.length,
+          remaining: files.length - index,
+          path: file.url.slice(0, 120),
+        })
+        return { rejected: false, quotaFull: false, rateLimited: true }
+      }
       if (!arkAssetQuotaFull(err)) throw err
       await discardCreatedPortraits(client, publisherId, created, accountIndex)
-      return { rejected: false, quotaFull: true }
+      return { rejected: false, quotaFull: true, rateLimited: false }
     }
-    if (saved.rejected) return { rejected: true, quotaFull: false }
-    if (!saved.reused) created.push({ id: saved.id, assetId: saved.assetId, updatedAt: saved.updatedAt })
+    if (saved.rejected) return { rejected: true, quotaFull: false, rateLimited: false }
+    if (!saved.reused) {
+      createdThisCall += 1
+      created.push({ id: saved.id, assetId: saved.assetId, updatedAt: saved.updatedAt })
+    }
   }
-  return { rejected: false, quotaFull: false }
+  return { rejected: false, quotaFull: false, rateLimited: false }
 }
 
 /** Upload portraits already marked by a scan. The video account is chosen before this runs. */
@@ -195,7 +240,7 @@ export async function uploadScannedPortraits(
   references: Seedance2Reference[],
   scans: ReferenceFaceScan[],
   accountIndex: number,
-): Promise<{ rejected: string | null; quotaFull: boolean }> {
+): Promise<{ rejected: string | null; quotaFull: boolean; rateLimited: boolean }> {
   const candidates = references.filter(reference =>
     seedanceReferenceCarriesLikeness(reference) && !isBytePlusAssetUri(reference.url))
   const files = scans.flatMap(scan => {
@@ -204,11 +249,21 @@ export async function uploadScannedPortraits(
     if (!reference) return []
     return [{ url: reference.url, assetType: reference.type === 'video' ? 'video' as const : 'image' as const }]
   })
+  console.info('[seedance-face] uploading scanned portraits', {
+    publisherId,
+    accountIndex,
+    count: files.length,
+    paths: files.map(file => file.url.replace(/\?.*$/, '').slice(-80)),
+  })
   const outcome = await registerAll(client, publisherId, files, accountIndex)
   if (outcome.rejected) {
-    return { rejected: 'BytePlus did not accept that virtual portrait. Use a different image.', quotaFull: false }
+    return {
+      rejected: 'BytePlus did not accept that virtual portrait. Use a different image.',
+      quotaFull: false,
+      rateLimited: false,
+    }
   }
-  return { rejected: null, quotaFull: outcome.quotaFull }
+  return { rejected: null, quotaFull: outcome.quotaFull, rateLimited: outcome.rateLimited }
 }
 
 function storedReferences(options: Record<string, unknown>): Seedance2Reference[] {

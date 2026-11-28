@@ -147,14 +147,31 @@ export function decideScanSave(input: {
   return 'waiting'
 }
 
+const GROUP_LIST_PAGE_SIZE = 100
+const GROUP_LIST_MAX_PAGES = 20
+
+/**
+ * All AIGC asset groups for these credentials.
+ * ENG-2426: page through the list — a single PageSize:20 cut off live virtual-portrait
+ * groups on busy accounts, so ensureVirtualPortraitGroup thought they were missing and
+ * tried CreateAssetGroup (duplicate name) or rebound to the wrong id.
+ */
 export async function listAigcAssetGroups(credentials?: ArkCredentials): Promise<{ id: string; name: string }[]> {
-  const result = await callArk<{ Items?: { Id?: string; Name?: string }[] }>('ListAssetGroups', {
-    Filter: { GroupType: 'AIGC' },
-    PageNumber: 1,
-    PageSize: 20,
-    ProjectName: 'default',
-  }, credentials)
-  return (result?.Items ?? []).flatMap(item => (item.Id ? [{ id: item.Id, name: item.Name || '' }] : []))
+  const groups: { id: string; name: string }[] = []
+  for (let page = 1; page <= GROUP_LIST_MAX_PAGES; page += 1) {
+    const result = await callArk<{ Items?: { Id?: string; Name?: string }[] }>('ListAssetGroups', {
+      Filter: { GroupType: 'AIGC' },
+      PageNumber: page,
+      PageSize: GROUP_LIST_PAGE_SIZE,
+      ProjectName: 'default',
+    }, credentials)
+    const items = result?.Items ?? []
+    for (const item of items) {
+      if (item.Id) groups.push({ id: item.Id, name: item.Name || '' })
+    }
+    if (items.length < GROUP_LIST_PAGE_SIZE) break
+  }
+  return groups
 }
 
 export async function createAigcAssetGroup(name: string, credentials?: ArkCredentials): Promise<string> {
@@ -233,20 +250,71 @@ export function arkAssetQuotaFull(err: unknown): boolean {
   return false
 }
 
+/**
+ * ENG-2426: CreateAsset write-per-minute throttle (seen as `QuotaWriteQPMExceeded`).
+ * Retryable — not "BytePlus is full" (asset room) and not a bad photo.
+ */
+export function arkAssetWriteRateLimited(err: unknown): boolean {
+  if (!(err instanceof BytePlusArkError)) return false
+  return /QuotaWriteQPMExceeded|WriteQPM|RateLimit|TooManyRequests|Throttl/i.test(`${err.code} ${err.message}`)
+    || err.code === '429'
+    || /rate limit exceeded|please retry later/i.test(err.message)
+}
+
+export const CREATE_ARK_ASSET_RETRY_BUDGET_MS = 45_000
+export const CREATE_ARK_ASSET_RETRY_INITIAL_MS = 5_000
+export const CREATE_ARK_ASSET_RETRY_MAX_MS = 20_000
+
+/** CreateAsset with backoff while BytePlus write QPM is exceeded. */
 export async function createArkAsset(
   groupId: string,
   url: string,
   assetType: 'Image' | 'Video' | 'Audio',
   credentials?: ArkCredentials,
+  options: {
+    budgetMs?: number
+    now?: () => number
+    sleep?: (ms: number) => Promise<void>
+  } = {},
 ): Promise<string> {
-  const result = await callArk<{ Id?: string }>('CreateAsset', {
-    GroupId: groupId,
-    URL: url,
-    AssetType: assetType,
-    ProjectName: 'default',
-  }, credentials)
-  if (!result?.Id) throw new BytePlusArkError('MissingAsset', 'BytePlus did not return an asset id')
-  return result.Id
+  const budgetMs = options.budgetMs ?? CREATE_ARK_ASSET_RETRY_BUDGET_MS
+  const now = options.now ?? Date.now
+  const sleep = options.sleep ?? ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)))
+  const deadline = now() + budgetMs
+  let delay = CREATE_ARK_ASSET_RETRY_INITIAL_MS
+  let attempt = 0
+  while (true) {
+    attempt += 1
+    try {
+      const result = await callArk<{ Id?: string }>('CreateAsset', {
+        GroupId: groupId,
+        URL: url,
+        AssetType: assetType,
+        ProjectName: 'default',
+      }, credentials)
+      if (!result?.Id) throw new BytePlusArkError('MissingAsset', 'BytePlus did not return an asset id')
+      return result.Id
+    } catch (err) {
+      if (!arkAssetWriteRateLimited(err)) throw err
+      const remaining = deadline - now()
+      if (remaining <= 0) {
+        console.warn('[byteplus] CreateAsset still rate-limited after retry budget', {
+          attempt,
+          budgetMs,
+          code: err instanceof BytePlusArkError ? err.code : undefined,
+        })
+        throw err
+      }
+      const wait = Math.min(delay, remaining)
+      console.info('[byteplus] CreateAsset rate-limited; backing off', {
+        attempt,
+        waitMs: wait,
+        code: err instanceof BytePlusArkError ? err.code : undefined,
+      })
+      await sleep(wait)
+      delay = Math.min(Math.round(delay * 2), CREATE_ARK_ASSET_RETRY_MAX_MS)
+    }
+  }
 }
 
 export async function getArkAssetStatus(assetId: string, credentials?: ArkCredentials): Promise<'processing' | 'active' | 'failed'> {

@@ -124,6 +124,7 @@ function serviceClient() {
             in: () => chain,
             not: () => chain,
             gte: () => chain,
+            limit: () => chain,
             lt: () => Promise.resolve({ data: state.staleRows }),
             single: () => Promise.resolve({ data: null }),
             maybeSingle: () => Promise.resolve({ data: null, error: null }),
