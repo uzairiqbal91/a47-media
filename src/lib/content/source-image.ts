@@ -325,6 +325,8 @@ export interface ResolvedSourceImage {
   keptPagePortrait?: true
   /** ENG-2402 — and its page named the person only by a short form of their name: still held for a person's check. */
   keptShortName?: true
+  /** ENG-2459 — and it is a runner-up the reviewer swapped in (a found photo): it may be extended like a first choice. */
+  keptSwap?: true
 }
 
 /**

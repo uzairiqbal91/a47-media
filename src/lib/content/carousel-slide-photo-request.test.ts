@@ -106,7 +106,7 @@ describe('photoNoteFollowed (ENG-2061)', () => {
 describe('ENG-2447 — a swap reads the runner-up from the selected render only', () => {
   const metadata = { slides: [{ position: 2, photo_desk: { outcome: 'placed', runner_ups: [{ candidate_id: 'c1', image_url: 'https://img.example/1.jpg', source_url: 'https://news.example/1', credit: 'Photo: news.example', score: 0.8 }] } }] }
   it('a runner-up the render kept for that slide becomes a keep_photo; anything else is refused', () => {
-    expect(slideRunnerUp(metadata, 2, 'c1')).toEqual({ kind: 'keep_photo', imageUrl: 'https://img.example/1.jpg', sourceUrl: 'https://news.example/1', credit: 'Photo: news.example' })
+    expect(slideRunnerUp(metadata, 2, 'c1')).toEqual({ kind: 'keep_photo', imageUrl: 'https://img.example/1.jpg', sourceUrl: 'https://news.example/1', credit: 'Photo: news.example', swapped: true })
     expect(slideRunnerUp(metadata, 3, 'c1')).toBeNull()
     expect(slideRunnerUp(metadata, 2, 'c2')).toBeNull()
     expect(slideRunnerUp({ slides: [{ position: 2, photo_desk: { runner_ups: [{ candidate_id: 'c1', image_url: 'http://plain.example/x.jpg', source_url: 'https://x' }] } }] }, 2, 'c1')).toBeNull()

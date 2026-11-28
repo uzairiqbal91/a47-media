@@ -2231,7 +2231,8 @@ async function likenessRefusedPicture(
   }
 }
 
-async function resolveRealAsset(
+/** Exported for tests (ENG-2459). */
+export async function resolveRealAsset(
   assignment: CarouselImageAssignment,
   matcherModel: string,
   matcherUnavailable = false,
@@ -2299,6 +2300,9 @@ async function resolveOperatorAsset(
   }
   // ENG-1500 — a kept web photo is still the web photo it was: its credit goes in the caption.
   const kept = assignment.candidate.kept === true
+  // ENG-2459 — a runner-up the reviewer swapped in is a found photo like a first choice: it may be extended past its
+  // edges too (no label, as ENG-2445). The operator's own upload never is.
+  if (kept && assignment.candidate.keptSwap === true) allowPhotoExtension(png)
   return {
     resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
     asset: {
@@ -2677,7 +2681,7 @@ export async function loadHtmlCarouselContext(
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
         // ENG-1500 — the slide's own earlier photo, for its new words: placed again as it was.
         if (request.kind === 'keep_photo') {
-          return [{ position, row: { imageUrl: request.imageUrl, sourceUrl: request.sourceUrl, sourceName: request.credit ?? 'Photo', kept: true as const, ...(request.portrait ? { keptPortrait: true as const } : {}), ...(request.pagePortrait ? { keptPagePortrait: true as const } : {}), ...(request.shortName ? { keptShortName: true as const } : {}) } }]
+          return [{ position, row: { imageUrl: request.imageUrl, sourceUrl: request.sourceUrl, sourceName: request.credit ?? 'Photo', kept: true as const, ...(request.portrait ? { keptPortrait: true as const } : {}), ...(request.pagePortrait ? { keptPagePortrait: true as const } : {}), ...(request.shortName ? { keptShortName: true as const } : {}), ...(request.swapped ? { keptSwap: true as const } : {}) } }]
         }
         if (request.kind !== 'operator_photo') return []
         const [row] = await signOperatorPhotos(sanitizeAdHocReferencePaths([request.ref], workspaceId), serviceClient)
@@ -3974,7 +3978,9 @@ export async function loadHtmlCarouselContext(
         taken: new Set([...onSlides, ...takenPhotos]),
         // Review of #2887 — never a still of the deck's video (its signed address expires within the hour) nor a copy the
         // fix round mended (swapped in as is, it would lose its "cleaned" note).
+        // ENG-2459 — nor the brand's product photo: a swap may be extended, and its product is never redrawn by AI.
         excluded: (candidateId) => isOperatorPhotoCandidate({ id: candidateId }) || candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX)
+          || candidateId === BRAND_PRODUCT_CANDIDATE_ID
           || Boolean(realImageCandidates.find((entry) => entry.id === candidateId)?.photoFix),
       }).flatMap((candidateId) => {
         const candidate = realImageCandidates.find((entry) => entry.id === candidateId)
