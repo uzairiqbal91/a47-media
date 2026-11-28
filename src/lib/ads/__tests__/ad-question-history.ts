@@ -5,13 +5,27 @@
  */
 import { createHash } from 'node:crypto'
 
-import { AD_REVIEW_SYSTEM, NATIVE_RULE, ON_PLAN_RULE, PRODUCT_MATCH_RULE, PROOF_RULE, SHOT_ENDS_RULE } from '../ad-review'
+import { AD_REVIEW_SYSTEM, CLAIMS_RULE, NATIVE_RULE, ON_PLAN_RULE, PRODUCT_MATCH_RULE, PROOF_RULE, SHOT_ENDS_RULE } from '../ad-review'
 
 export const fingerprint = (question: string) => createHash('sha256').update(question).digest('hex').slice(0, 12)
 
-/** Version 11's ad question (ENG-2262): today's without proof and on-plan's end states (ENG-2379). */
-export function adQuestionV11(question: string = AD_REVIEW_SYSTEM): string {
+/** Version 12's ad question (ENG-2379): today's without claims agree (ENG-2226). */
+export function adQuestionV12(question: string = AD_REVIEW_SYSTEM): string {
   return question
+    .replace(`${CLAIMS_RULE}\n`, '')
+    .replace('Judge fourteen things.', 'Judge thirteen things.')
+    .replace(/"claims":\{"claims":\[\{[^\]]*\}\],"conflicts":\[\]\},/, '')
+}
+
+/**
+ * Version 12's fingerprint (ENG-2379): the ad question before claims agree (ENG-2226 gap 2). It includes
+ * the step-order line in the visual rule (ENG-2226 gap 1), which shipped as version 12 (`e8f7185a59d6` without it).
+ */
+export const AD_QUESTION_V12_HASH = 'ea298948fbf6'
+
+/** Version 11's ad question (ENG-2262): version 12's without proof and on-plan's end states (ENG-2379). */
+export function adQuestionV11(question: string = AD_REVIEW_SYSTEM): string {
+  return adQuestionV12(question)
     .replace(`${SHOT_ENDS_RULE}\n`, '')
     .replace(`${PROOF_RULE}\n`, '')
     .replace('Judge thirteen things.', 'Judge twelve things.')

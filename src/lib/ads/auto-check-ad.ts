@@ -27,7 +27,7 @@
  * - Caption accuracy (warn-only today): the words or timing on screen are wrong; a person looks.
  * - Hook, call to action, brand: the ENG-2049 remake (the fix is written into the plan's prompt).
  * - Offer: the brief. Length: the length asked for. Both flagged for a person.
- * - Payoff, audio, visual, feels native: warnings only, a person decides. Nothing automatic.
+ * - Payoff, audio, visual, feels native, claims agree: warnings only, a person decides. Nothing automatic.
  * Every check run keeps its failed checks and what was done (`StoredAutoResult.failed` / `action`), and
  * a fail that repeats on 3 ads of one staff brand is proposed as a brand ad lesson (`proposeLessons`).
  *
@@ -125,6 +125,8 @@ export const FIX_ROUTES: Readonly<Record<AdCheckId, FixRoute>> = {
   native: 'person',
   // ENG-2379: a remake would make another AI proof shot. A person replaces it with real footage.
   proof: 'person',
+  // ENG-2226: two claims that disagree come from the brief or the plan, not the video. A person looks.
+  claims: 'person',
 }
 
 /** What was done about a check run's fails. */
@@ -134,10 +136,11 @@ export type FailAction = 'reburn' | 'remake' | 'flagged' | 'delivered'
  * ENG-2260: checks a person looks at before a re-burn or a remake. A remake keeps the same product
  * photo and only adds words to the prompt. ENG-2261: on-plan too. A missing hook line or a broken ban
  * may need the plan changed, not the video. ENG-2379: proof too: a remake is another AI demonstration,
- * and only real footage fixes it. Any fail here flags the ad, so it never counts as a video
+ * and only real footage fixes it. ENG-2226: claims agree too (warn-only today): a wrong price
+ * is fixed in the brief or the plan, and a remake would say it again. Any fail here flags the ad, so it never counts as a video
  * fail and never starts a re-burn or a paid remake.
  */
-export const PERSON_CHECKS: readonly AdCheckId[] = ['product_match', 'on_plan', 'proof']
+export const PERSON_CHECKS: readonly AdCheckId[] = ['product_match', 'on_plan', 'proof', 'claims']
 
 const WAIT_RETRY_MS = 60 * 1000
 const ERROR_RETRY_MS = 5 * 60 * 1000
