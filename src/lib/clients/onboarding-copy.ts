@@ -48,6 +48,16 @@ export const LEGACY_CONSTRAINTS_FOLLOW_UP =
  * so naming the brand and its state leaks nothing to a stranger, who still gets the generic refusal.
  */
 export const mcpWorkspaceLockedRefusal = (name: string) =>
-  `${name} is still being set up, so this tool cannot use it yet. Its voice has to be set up and approved first: ` +
-  'call set_up_brand_voice with its workspaceId to finish it (a brand made in Mission Control is finished there). ' +
-  'list_workspaces shows what is still missing. Nothing was charged.'
+  `${quotedBrandName(name)} is still being set up, so this tool cannot use it yet. Its brand voice has to be set up ` +
+  'and approved first: call set_up_brand_voice with its workspaceId to finish it (a brand made in Mission Control ' +
+  'is finished in Mission Control). Nothing was charged.'
+
+/**
+ * The brand name is chosen by the brand's owner and read by someone else's model, so it is quoted, kept on
+ * one line and capped: it can never pass as tool guidance or push the next step out of a cut-short reply.
+ */
+function quotedBrandName(name: string): string {
+  const flat = String(name ?? '').replace(/[\u0000-\u001f\u007f"“”]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const short = flat.length > 80 ? `${flat.slice(0, 79).trimEnd()}…` : flat
+  return short ? `"${short}"` : 'This brand'
+}

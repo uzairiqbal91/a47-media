@@ -21,7 +21,7 @@ import {
   type WorkspaceActorResult,
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { mcpWorkspaceLockedRefusal, WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
+import { workspaceRefusalMessage } from '@/lib/workspace/workspace-refusal'
 import { canUserGenerate } from '@/lib/workspace/mc-capabilities'
 import { assertToolEnabled, ToolNotEnabledError } from './tool-policy'
 import { getAgentToolRegistration } from './tool-registry'
@@ -874,20 +874,12 @@ export interface AgentToolContext {
   surface?: 'mcp'
 }
 
-/**
- * ENG-2450 — what a refused workspace check says. `not_found` and `not_authorized` stay one sentence so a
- * stranger cannot tell a missing workspace from someone else's. `not_onboarded` is reached only by an actor
- * who may use the workspace, so it says what is left to do instead of reading as a permissions bug.
- */
+/** ENG-2450 — what a refused workspace check says (`workspaceRefusalMessage`). */
 function workspaceRefusal(
   actor: Exclude<WorkspaceActorResult, { ok: true }>,
   context?: AgentToolContext,
 ): string {
-  if (actor.reason === 'infra_error') return 'Workspace access check failed. Try again.'
-  if (actor.reason === 'not_onboarded') {
-    return context?.surface === 'mcp' ? mcpWorkspaceLockedRefusal(actor.workspace.name) : WORKSPACE_LOCKED_REFUSAL
-  }
-  return 'Workspace not found or access denied.'
+  return workspaceRefusalMessage(actor, context?.surface)
 }
 
 // `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
