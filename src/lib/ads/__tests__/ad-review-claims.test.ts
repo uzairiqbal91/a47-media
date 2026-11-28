@@ -209,7 +209,7 @@ describe('reviewAdVideo with claims agree', () => {
     expect(missing.result.overall).toBe('pass')
   })
 
-  it('is not checked, like the other checks that fail, when the model gives no usable answer', async () => {
+  it('is left out, never failed, when the model gives no usable answer', async () => {
     const callModel = vi.fn().mockResolvedValue(completion('not json'))
     const result = await reviewAdVideo({
       videoPath: video,
@@ -219,8 +219,7 @@ describe('reviewAdVideo with claims agree', () => {
       probeFile: async () => ({ durationSeconds: 12, isVideo: true, hasAudio: true }),
       motionSheets: async () => null,
     })
-    expect(result.checks.claims).toMatchObject({ pass: false })
-    expect(result.checks.claims.reason).toMatch(/^Not checked:/)
-    expect(result.checks.claims.status).toBeUndefined()
+    expect(result.checks.claims).toMatchObject({ pass: true, status: 'skipped' })
+    expect(failingChecks(result)).not.toContain('claims')
   })
 })
