@@ -5,6 +5,7 @@ import { failedAdGenerationNote } from '@/lib/automation/ad-video-failed'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { isVariety } from '@/lib/automation/variety'
+import { missedSlotNote, slotNoteOf } from '@/lib/automation/slot-note'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { ownerMayRun } from '@/lib/automation/owner-may-run'
 import { runWorkspaceAgentTurn, type AgentTurnOutcome } from '@/lib/automation/agent-runner'
@@ -1313,6 +1314,10 @@ export type AutomationRunView = AutomationSummary & {
   } | null
   /** ENG-2094: set when a post run finished without saving a draft, so "completed" is never read as success. */
   note?: string
+  /** ENG-2438: the last scheduled slot that never started, and why when the cron said. */
+  missed_run?: { due_at: string; note: string }
+  /** ENG-2438: why the current or last scheduled run is waiting or started late. */
+  schedule_note?: string
 }
 
 /** ENG-2094: what get_automation_result says for a post run that finished with nothing saved. */
@@ -1403,9 +1408,13 @@ export async function readAutomationResult(input: {
     )
     : undefined
   const note = failedNote ?? noDraftReason
+  const missedRun = missedSlotNote(automation as Parameters<typeof missedSlotNote>[0])
+  const scheduleNote = slotNoteOf(typeof automation.last_run_note === 'string' ? automation.last_run_note : null)
   const result: AutomationRunView = {
     ...automationSummary(automation),
     ...(note ? { note } : {}),
+    ...(missedRun ? { missed_run: missedRun } : {}),
+    ...(scheduleNote ? { schedule_note: scheduleNote } : {}),
     result_url: failedNote ? null : resultUrlFor(input.workspaceId, output, draftId),
     task: taskRow?.id
       ? {

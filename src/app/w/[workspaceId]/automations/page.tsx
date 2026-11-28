@@ -338,7 +338,9 @@ export default function WorkspaceAutomationsPage() {
                 saves it in the library. A story video automation invents a fresh episode from the series
                 theme each run, using that brand&apos;s photos and voice, and saves it in the library.
                 If a video fails, the card says why and the usage comes back. Run now on an ad or story
-                video asks you to confirm the price before it starts. Nothing is posted on its own.
+                video asks you to confirm the price before it starts. Run now is an extra run: the
+                scheduled run still happens at its time. If a scheduled run is held up, the card says
+                why. Nothing is posted on its own.
               </p>
             </div>
           </div>
