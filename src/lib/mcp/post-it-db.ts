@@ -150,14 +150,16 @@ function adScore(reading: AdCheckReading | undefined): Pick<ReadyPost, 'aiScore'
  * ENG-2466 — each ad's newest check, and (ENG-2226) the ads held for claims that disagree.
  * The result sits under `data` in both stores, so the old top-level read always found nothing:
  * - `ad_auto_checks`: one row per ORIGINAL ad. Every run is kept in `results`, each naming the file it read
- *   (`generationId`: the ad, or a remake on the row's `current_generation_id`), so each file gets its own.
- * - `check_ad_quotes`: a person's check_ad run (`clip_id` is the ad's id; a `#reel` key is a Reel check, not this).
- * A table that is not there yet, or a row nobody can read, is no check. The claims hold reads the row's latest
- * result, as before.
+ *   (`generationId`: the ad, or a remake on the row's `current_generation_id`), so each file gets its own
+ *   check, and the claims hold is each file's own latest automatic run (a remake no longer decides it for the
+ *   original, and a remake that failed claims is held too).
+ * - `check_ad_quotes`: a person's check_ad run (`clip_id` is the ad's id; a `#reel` key is a Reel check, not
+ *   this). It only advises, so a failed read of it is logged and is no check. A failed `ad_auto_checks` read
+ *   still throws: the claims hold cannot be skipped.
  */
 async function adChecks(service: SupabaseClient, ids: string[]): Promise<{ readings: Map<string, AdCheckReading>; blockedIds: Set<string> }> {
   const readings = new Map<string, AdCheckReading>()
-  const blockedIds = new Set<string>()
+  const latestAuto = new Map<string, { at: number; blocked: boolean }>()
   const keep = (id: string, reading: AdCheckReading | null) => {
     const newer = newerAdCheck(readings.get(id), reading)
     if (newer) readings.set(id, newer)
@@ -171,28 +173,37 @@ async function adChecks(service: SupabaseClient, ids: string[]): Promise<{ readi
       service.from('check_ad_quotes').select('clip_id, clip_path, result_text, created_at')
         .in('clip_id', chunk).eq('clip_kind', 'media').eq('state', 'done'),
     ])
-    for (const read of [originals, remade, manual]) {
+    for (const read of [originals, remade]) {
       if (read.error && !missingTable(read.error)) throw new Error(read.error.message)
     }
+    if (manual.error && !missingTable(manual.error)) console.error('[post-it] check_ad results read failed', manual.error.message)
     for (const row of [...(originals.data ?? []), ...(remade.data ?? [])]) {
       const item = row as { generation_id?: string; result?: unknown; results?: unknown }
       if (!item.generation_id) continue
-      if (wanted.has(item.generation_id) && claimsBlockedResult(item.result)) blockedIds.add(item.generation_id)
+      // Oldest first, the row's latest result last, so a later run wins a tie.
       const runs = [...(Array.isArray(item.results) ? item.results : []), item.result]
       for (const run of runs) {
         const stored = run as { generationId?: unknown; checkedAt?: unknown } | null
         if (!stored || typeof stored !== 'object') continue
         const file = typeof stored.generationId === 'string' ? stored.generationId : item.generation_id
-        if (wanted.has(file)) keep(file, adCheckReading(stored, stored.checkedAt))
+        if (!wanted.has(file)) continue
+        const reading = adCheckReading(stored, stored.checkedAt)
+        keep(file, reading)
+        const at = reading?.checkedAt ?? 0
+        const before = latestAuto.get(file)
+        if (!before || at >= before.at) latestAuto.set(file, { at, blocked: claimsBlockedResult(stored) })
       }
     }
-    for (const row of manual.data ?? []) {
-      const item = row as { clip_id?: string; clip_path?: unknown; result_text?: unknown; created_at?: unknown }
-      if (!item.clip_id || !wanted.has(item.clip_id)) continue
-      if (typeof item.clip_path === 'string' && item.clip_path.endsWith('#reel')) continue
-      keep(item.clip_id, adCheckReading(item.result_text, item.created_at))
+    if (!manual.error) {
+      for (const row of manual.data ?? []) {
+        const item = row as { clip_id?: string; clip_path?: unknown; result_text?: unknown; created_at?: unknown }
+        if (!item.clip_id || !wanted.has(item.clip_id)) continue
+        if (typeof item.clip_path === 'string' && item.clip_path.endsWith('#reel')) continue
+        keep(item.clip_id, adCheckReading(item.result_text, item.created_at))
+      }
     }
   }
+  const blockedIds = new Set([...latestAuto].filter(([, latest]) => latest.blocked).map(([id]) => id))
   return { readings, blockedIds }
 }
 

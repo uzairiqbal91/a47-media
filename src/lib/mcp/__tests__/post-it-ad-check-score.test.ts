@@ -5,11 +5,11 @@
  * check_ad result under `data`, so every ad said "not checked yet". It now reads `data`, from the automatic
  * check (`ad_auto_checks`) and from a person's check_ad run (`check_ad_quotes`), whichever is newer.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fakeDb, type Row } from '@/lib/social/__tests__/brand-image-fake-db'
 
 import { createPostItStore } from '@/lib/mcp/post-it-db'
-import { adCheckReading, POST_IT_SCORE_UNCHECKED, postItPreviewText } from '@/lib/mcp/post-it-policy'
+import { adCheckReading, newerAdCheck, POST_IT_SCORE_UNCHECKED, postItPreviewText } from '@/lib/mcp/post-it-policy'
 
 const BRAND = '11111111-1111-4111-8111-111111111111'
 const PASSED = '44444444-4444-4444-8444-444444444444'
@@ -108,6 +108,43 @@ describe('post_it shows an ad video\'s real AI check (ENG-2466)', () => {
     const byId = new Map(queue.posts.map((post) => [post.id, post]))
     expect(byId.get(PASSED)).toMatchObject({ aiScore: 0 })
     expect(byId.get(REMAKE)).toMatchObject({ aiScore: 100 })
+  })
+
+  it('holds each file by its own latest automatic check for claims (ENG-2226), the original and a remake alike', async () => {
+    const originalClaims = { text: 'Fail.', data: data('fail', [['claims agree', 'fail']]), generationId: PASSED, attempt: 0, checkedAt: '2026-11-28T10:05:00.000Z', failed: ['claims'] }
+    const remakeClaims = { text: 'Fail.', data: data('fail', [['claims agree', 'fail']]), generationId: REMAKE, attempt: 1, checkedAt: '2026-11-28T10:30:00.000Z', failed: ['claims'] }
+    const remakePass = { text: 'Pass.', data: data('pass', []), generationId: REMAKE, attempt: 1, checkedAt: '2026-11-28T10:30:00.000Z' }
+    const ads = [ad(PASSED, '2026-11-28T10:00:00.000Z'), ad(REMAKE, '2026-11-28T10:20:00.000Z')]
+    const both = await store({ ads, ad_auto_checks: [{ generation_id: PASSED, current_generation_id: REMAKE, result: remakeClaims, results: [originalClaims, remakeClaims] }] }).readyPosts(BRAND)
+    expect(both.posts.map((post) => post.id)).toEqual([])
+    // The remake passing never releases the original, whose own check failed claims.
+    const released = await store({ ads, ad_auto_checks: [{ generation_id: PASSED, current_generation_id: REMAKE, result: remakePass, results: [originalClaims, remakePass] }] }).readyPosts(BRAND)
+    expect(released.posts.map((post) => post.id)).toEqual([REMAKE])
+  })
+
+  it('treats a failed read of check_ad runs as no check, and still lists the ads', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const base = fakeDb({
+      client_workspaces: [{ id: BRAND, name: 'Lumen Dew' }],
+      ai_video_generations: [ad(PASSED, '2026-11-28T10:00:00.000Z')],
+      ad_auto_checks: [auto(PASSED, { text: 'Pass.', data: data('pass', []), generationId: PASSED, attempt: 0, checkedAt: '2026-11-28T10:05:00.000Z' })],
+    }).client
+    const failing: Record<string, unknown> = {
+      select: () => failing,
+      in: () => failing,
+      eq: () => failing,
+      then: (resolve: (value: unknown) => unknown) => resolve({ data: null, error: { message: 'statement timeout', code: '57014' } }),
+    }
+    const client = { ...base, from: (name: string) => (name === 'check_ad_quotes' ? failing : base.from(name)) }
+    const queue = await createPostItStore(client as never).readyPosts(BRAND)
+    expect(queue.posts).toMatchObject([{ id: PASSED, aiScore: 100 }])
+    quiet.mockRestore()
+  })
+
+  it('keeps the later of two runs with the same time', () => {
+    const fail = adCheckReading({ data: data('fail', []) }, null)
+    const pass = adCheckReading({ data: data('pass', []) }, null)
+    expect(newerAdCheck(fail, pass)).toBe(pass)
   })
 
   it('reads both stored shapes and nothing else', () => {

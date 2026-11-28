@@ -129,11 +129,11 @@ export function adCheckReading(stored: unknown, checkedAt: unknown): AdCheckRead
   return { score: 100, note: `The ad check passed with ${count}: ${warned.join(', ')}.`, checkedAt: when }
 }
 
-/** ENG-2466 — the newer of two readings (a person's check_ad run, the automatic check). */
+/** ENG-2466 — the newer of two readings (a person's check_ad run, the automatic check). On a tie, the later one read. */
 export function newerAdCheck(a: AdCheckReading | null | undefined, b: AdCheckReading | null | undefined): AdCheckReading | null {
   if (!a) return b ?? null
   if (!b) return a
-  return b.checkedAt > a.checkedAt ? b : a
+  return b.checkedAt >= a.checkedAt ? b : a
 }
 
 export function postItFailed(reason: string): string {
