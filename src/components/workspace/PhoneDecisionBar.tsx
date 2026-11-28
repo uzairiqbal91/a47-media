@@ -28,7 +28,7 @@ import type { SaveFirst } from './caption-editor'
  *
  * ─── Why `fixed`, and not the last flex child it started as ───
  *
- * In flow, the bar's position depended on every ancestor's padding — and `<main>` carries
+ * In flow, the bar's position depended on every ancestor's padding — and the page column carries
  * `mobile-nav-clearance`, whose `+ 1rem` shrank the panel and left the bar hovering a visible strip
  * above the tab bar. `position: fixed` at rung 4 decouples it from that chain entirely, which is
  * what `above-mobile-nav-flush` was written for in the first place; it was declared, documented in

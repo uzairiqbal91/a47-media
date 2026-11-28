@@ -339,7 +339,7 @@ export function RoutineSetupFlow({
   }, [context, draft, wasReset, workspaceId])
 
   // ENG-439 U13 — gated on `isResolved`, not `isPhone`: `isPhone` reads false for the first client
-  // render. A desktop-only SPACER rather than `null`, because `<main>` carries `empty:hidden` and
+  // render. A desktop-only SPACER rather than `null`, because the page column carries `empty:hidden` and
   // returning nothing collapses the whole column for a desktop viewer until the effect lands.
   if (!viewport.isResolved) return <div className="hidden lg:block min-h-[40vh]" aria-hidden />
 

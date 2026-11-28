@@ -217,7 +217,7 @@ describe('the client-gated routes stay walled AFTER their data loads', () => {
   })
 
   it('neither returns a bare null while the viewport is still unresolved', () => {
-    // `<main>` carries `empty:hidden`. A gate that returns nothing during the unresolved pass
+    // The page column carries `empty:hidden`. A gate that returns nothing during the unresolved pass
     // collapses the column and ships a blank body to a desktop viewer until the effect lands.
     for (const path of [
       'src/app/w/[workspaceId]/automations/page.tsx',

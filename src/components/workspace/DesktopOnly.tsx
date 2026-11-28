@@ -39,9 +39,9 @@ export function DesktopOnly({
 }) {
   const { isPhone, isResolved } = useViewport()
 
-  // A desktop-only spacer, not `null`: `<main>` carries `empty:hidden`, so returning nothing during
+  // A desktop-only spacer, not `null`: the workspace page column carries `empty:hidden`, so returning nothing during
   // the unresolved pass collapses the whole column and ships a blank body to a desktop viewer until
-  // the effect lands. The spacer keeps `<main>` non-empty without mounting the wide surface.
+  // the effect lands. The spacer keeps the column non-empty without mounting the wide surface.
   if (!isResolved) return <div className="hidden lg:block min-h-[40vh]" aria-hidden />
   if (isPhone) {
     return (

@@ -87,7 +87,7 @@ export default function WorkspaceConfigPage() {
   // for the first client render, which is long enough to mount the wide surface this keeps off a
   // phone. The overflow control already marks this route "Desktop" before it is tapped; this is
   // what the tap lands on.
-  // A desktop-only spacer, not `null` — the same reason `DesktopOnly` uses one: `<main>` carries
+  // A desktop-only spacer, not `null` — the same reason `DesktopOnly` uses one: the page column carries
   // `empty:hidden`, so returning nothing during the unresolved pass collapses the whole column and
   // ships a blank body to a desktop viewer until the effect lands.
   if (!viewport.isResolved) return <div className="hidden lg:block min-h-[40vh]" aria-hidden />
