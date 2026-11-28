@@ -64,4 +64,13 @@ describe('ENG-2459 — a runner-up swapped in is extended like a first-choice ph
     expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/1.jpg', sourceUrl: 'https://x' } })).not.toHaveProperty('swapped')
     expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/1.jpg', sourceUrl: 'https://x', swapped: 'yes' } })).not.toHaveProperty('swapped')
   })
+
+  it('review — a render made before the runners-up left them out may offer the brand\'s product photo, a video still or the operator\'s own: swapped as is, never extended', () => {
+    for (const id of ['brand-product-photo', 'video-still-3', 'operator-photo-1']) {
+      const metadata = { slides: [{ position: 2, photo_desk: { runner_ups: [{ candidate_id: id, image_url: 'https://img.example/1.jpg', source_url: 'https://news.example/1' }] } }] }
+      const swap = slideRunnerUp(metadata, 2, id)
+      expect(swap).toMatchObject({ kind: 'keep_photo' })
+      expect(swap).not.toHaveProperty('swapped')
+    }
+  })
 })

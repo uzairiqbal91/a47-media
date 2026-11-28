@@ -3040,7 +3040,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // `carousel_copy` keeps the writer's words; the slide shows these (as a template slide's `drawn_copy`): the
         // template's own fit when it changed them, else the deck's shortened headline.
         ...(result.drawnCopy ? { drawn_copy: result.drawnCopy } : shortened ? { drawn_copy: { headline: shortened.headline, ...(shortened.highlightPhrase ? { highlightPhrase: shortened.highlightPhrase } : {}) } } : {}),
-        content_asset: contentAssetRecord(slide),
+        // ENG-2439 review — a picture the template left off (a product photo with no room beside the words) is not shown.
+        content_asset: result.photoDropped ? { ...contentAssetRecord(slide), rendered: false } : contentAssetRecord(slide),
         ...(picture.slide.asset?.assetType === 'ai_fallback' && picture.slide.asset.imageRegister === 'photographic' ? { picture_register: 'photographic' } : {}),
         ...(picture.rescued ? { rescue_picture: picture.rescued } : {}),
         ...(metrics ? { colors_used: metrics.colorsUsed, fonts_used: metrics.fontsUsed } : {}),

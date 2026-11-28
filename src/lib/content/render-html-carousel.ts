@@ -5364,20 +5364,27 @@ interface FallbackComposeParams {
   splitCover?: boolean
 }
 
-/** The one compose behind both public functions; null only for a size-only compose that found no size, or a `splitCover` one with no room. */
 /** ENG-2439 — the slide's picture is the brand's own saved product photo (not a picture drawn from it). PURE. */
 function isBrandProductPhotoSlide(slide: Pick<CarouselRenderSlide, 'asset'>): boolean {
   return slide.asset?.reasonCode === 'brand_product_photo' && Boolean(slide.asset.brandProduct)
 }
 
+/** ENG-2439 — the bytes of a picture carried inline on the slide (`data:` URL), else undefined. PURE. */
+function inlinePictureOf(slide: Pick<CarouselRenderSlide, 'resolvedImageUrl'>): Buffer | undefined {
+  const url = slide.resolvedImageUrl
+  return url?.startsWith('data:') ? Buffer.from(url.slice(url.indexOf(',') + 1), 'base64') : undefined
+}
+
 /**
- * ENG-2439 (Andre, 27 Nov: words never sit on the product) — the template slide, and on a slide after the cover whose
- * brand product photo found no free space beside its words (`whole_photo_on_…` not drawn: it would be cropped under
- * them), the same slide composed again with no picture: its words take the plain page and the photo is not shown
- * (`photoDropped`). The cover keeps ENG-2392's crop.
+ * The one compose behind both public functions; null only for a size-only compose that found no size, or a `splitCover`
+ * one with no room. ENG-2439 (Andre, 27 Nov: words never sit on the product) — on an inside slide drawn with the brand's
+ * own product photo that found no free space beside its words (`whole_photo_on_…` not drawn: it would be cropped under
+ * them), the same slide is composed again with no picture: its words take the plain page and the photo is not shown
+ * (`photoDropped`). The cover and the closing card keep ENG-2392's crop; any other picture is drawn as before.
  */
 async function composeFallbackSlide(params: FallbackComposeParams): Promise<HtmlFallbackSlideResult | null> {
-  const guarded = params.slide.position !== 1 && isBrandProductPhotoSlide(params.slide) && Boolean(params.slide.resolvedImageUrl)
+  const guarded = params.slide.position !== 1 && !params.slide.endCard && isBrandProductPhotoSlide(params.slide)
+    && Boolean(params.slide.resolvedImageUrl) && (!params.picture || Boolean(inlinePictureOf(params.slide)?.equals(params.picture)))
   const withoutPhoto = async () => {
     const { picture: _picture, pictureProtect: _protect, photoProtect: _photoProtect, ...rest } = params
     const plain = await composeFallbackSlideOnce({ ...rest, slide: { ...params.slide, resolvedImageUrl: undefined } })
@@ -5410,7 +5417,7 @@ async function composeFallbackSlideOnce(params: FallbackComposeParams): Promise<
   })
   let background: Buffer | undefined = params.picture
   const bgUrl = slide.resolvedImageUrl
-  const inlineUrl = bgUrl?.startsWith('data:') ? Buffer.from(bgUrl.slice(bgUrl.indexOf(',') + 1), 'base64') : undefined
+  const inlineUrl = inlinePictureOf(slide)
   if (bgUrl && !background) {
     if (inlineUrl) {
       background = inlineUrl

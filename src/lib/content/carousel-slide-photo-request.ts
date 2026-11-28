@@ -16,6 +16,8 @@
 import type { PhotoDeskRecord } from '@/lib/content/carousel-photo-desk'
 import { slideListLabel } from '@/lib/content/carousel-qa-snapshot'
 import { photoRefusalPhrase } from '@/lib/content/piece-review-sources'
+import { BRAND_PRODUCT_CANDIDATE_ID } from '@/lib/content/brand-product-pictures'
+import { OPERATOR_PHOTO_ID_PREFIX, SOURCE_VIDEO_STILL_ID_PREFIX } from '@/lib/content/carousel-subject-requirement'
 
 export type SlidePhotoRequest =
   | { kind: 'operator_photo'; ref: string }
@@ -219,7 +221,10 @@ export function slideRunnerUp(renderMetadata: unknown, position: number, candida
   if (!Array.isArray(runnerUps)) return null
   const found = runnerUps.find((entry) => (entry as { candidate_id?: unknown } | null)?.candidate_id === candidateId) as { image_url?: unknown; source_url?: unknown; credit?: unknown } | undefined
   if (!found || typeof found.image_url !== 'string' || typeof found.source_url !== 'string' || !/^https:\/\//.test(found.image_url)) return null
-  return { kind: 'keep_photo', imageUrl: found.image_url, sourceUrl: found.source_url, ...(typeof found.credit === 'string' && found.credit ? { credit: found.credit } : {}), swapped: true }
+  // ENG-2459 review — only a found or cited photo may be extended: never the brand's product photo, a still of the deck's
+  // video or the operator's own, which a render made before the runners-up left them out may still offer.
+  const extendable = candidateId !== BRAND_PRODUCT_CANDIDATE_ID && !candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX) && !candidateId.startsWith(OPERATOR_PHOTO_ID_PREFIX)
+  return { kind: 'keep_photo', imageUrl: found.image_url, sourceUrl: found.source_url, ...(typeof found.credit === 'string' && found.credit ? { credit: found.credit } : {}), ...(extendable ? { swapped: true as const } : {}) }
 }
 
 /**

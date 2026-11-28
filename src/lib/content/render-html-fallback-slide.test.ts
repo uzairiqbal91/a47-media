@@ -671,8 +671,15 @@ describe('composeHtmlFallbackSlide — a photo under a tint is drawn full-bleed 
     expect(cropped.calls.at(-1).background).toBeUndefined()
     expect(cropped.result.photoDropped).toBe(true)
     expect(cropped.result.picture).toBeUndefined()
-    // The cover keeps ENG-2392's crop; another photo is cropped as before.
+    // The cover and the closing card keep ENG-2392's crop; another photo is cropped as before.
     expect((await run(['text_safe_crop'], { ...product, position: 1, kind: 'cover' } as CarouselRenderSlide)).calls).toHaveLength(1)
+    expect((await run(['text_safe_crop'], { ...product, endCard: true } as CarouselRenderSlide)).calls).toHaveLength(1)
+    // Review — a picture handed in that is not the saved product photo is drawn as before, never left off.
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: { photoFit: { edits: ['text_safe_crop'], scale: 1, protected: 0 } } })
+    const other = await composeHtmlFallbackSlide({ context: contextFor(true), slide: product, picture: Buffer.from('another picture') })
+    expect(composeMock.mock.calls).toHaveLength(1)
+    expect(other.photoDropped).toBeUndefined()
     expect((await run(['text_safe_crop'], photoSlide)).calls).toHaveLength(1)
   })
 
