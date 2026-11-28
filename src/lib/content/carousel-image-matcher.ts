@@ -110,7 +110,14 @@ export interface CarouselImageAnalysis {
   candidateId: string
   visualSummary: string
   subjects: string[]
+  /** Names read or recognised in the frame, less those read only off an object in it ({@link objectText}). */
   entities: string[]
+  /**
+   * ENG-2471 — names the matcher read only as words printed on an object in the scene (an album cover, a poster, a sign, a
+   * shirt), left out of `entities`: they say nothing of who is in the frame. Staging, 28 Nov: "RUPA" on the record Rupa
+   * Biswas Sen holds was read as another person's name. Absent when none.
+   */
+  objectText?: string[]
   /** Whether the frame shows a recognizable individual at all — the subject gate's first question. */
   depictsIdentifiablePeople: boolean
   /**
@@ -300,6 +307,8 @@ const candidateRowSchema = z.object({
   visual_summary: cutText(600),
   subjects: nameList,
   entities: nameList,
+  // ENG-2471 — omitted, null or unreadable is none: an older reply shape keeps today's behaviour.
+  object_text: z.array(z.string()).nullish().catch(undefined).transform((names) => (names ?? []).slice(0, 12).map((name) => name.slice(0, 100))),
   // Defaulted, not required: a model that omits the field must not invalidate the whole response
   // and take every photo down with it. `true` is the fail-closed default — it keeps the identity
   // gate switched ON for a frame we cannot characterize, where `false` would wave it through.
@@ -419,6 +428,10 @@ Return ONLY JSON matching the requested schema.
   passer-by or an audience. 0 when the frame shows no such person.
 - entities: names you can actually READ or RECOGNIZE in the frame — captions, signage, chyrons, a
   known face. Leave empty rather than guessing a name that merely fits the story.
+- object_text: of the names in entities, those you read ONLY as words printed on an object in the
+  scene — an album, record or book cover, a poster or flyer, a sign or banner, a shirt, cap or jersey,
+  a mug, a product or its box — not a caption, chyron or name tag saying who a person shown is. Never
+  a name you also recognise as the face of someone shown. Empty when none.
 - same_event: true only when the image plausibly depicts the exact event described, not merely the topic.
 - place_mismatch: true when the frame RECOGNISABLY shows a different city, country or landmark than
   the one this slide (or the story the slides tell) is set in — Big Ben or a London street behind a
@@ -516,6 +529,23 @@ function portraitSourceOf(candidate: CarouselImageCandidate, slideText: string, 
   const text = ownSourceText(candidate)
   // ENG-2444 — `anyTime`: a slide naming no event, where an earlier portrait of the person is no other occasion's photo.
   return { text, anotherOccasion: !candidate.id.startsWith(VERIFIED_SOURCE_IMAGE_ID_PREFIX) && sourceIsAnotherOccasion(text, slideText, new Date().getUTCFullYear(), anyTime) }
+}
+
+/** A name as compared with another reading: case, accents, spaces and punctuation aside. */
+const nameKey = (name: string) => name.normalize('NFKD').toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+
+/**
+ * ENG-2471 — a frame's readings for the identity checks: the names read off it, less those the matcher read only as words on
+ * an object in it (`object_text`: an album cover, a poster, a sign, a shirt), kept apart. A name on an object is no evidence
+ * of who is shown, either way: never another person (staging, 28 Nov: "RUPA" on the record Rupa Biswas Sen holds), nor
+ * the slide's. A face the matcher recognises stays in `entities`, so a photo of someone else is still refused. PURE.
+ */
+export function readingsOf(entities: string[], objectText: string[] = []): { entities: string[]; objectText?: string[] } {
+  const onObjects = new Set(objectText.map(nameKey).filter(Boolean))
+  if (onObjects.size === 0) return { entities }
+  const kept = entities.filter((name) => !onObjects.has(nameKey(name)))
+  const dropped = entities.filter((name) => onObjects.has(nameKey(name)))
+  return { entities: kept, ...(dropped.length > 0 ? { objectText: dropped } : {}) }
 }
 
 /** A candidate's own words: its page's, its name, its file and page addresses. */
@@ -881,7 +911,7 @@ Candidate provenance:
 ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({ candidate_index, ...provenanceForMatcher(candidate) })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"collage":false,"violence":false,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"object_text":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"collage":false,"violence":false,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
@@ -929,7 +959,7 @@ Return:
         candidateId: candidate.id,
         visualSummary: row.visual_summary,
         subjects: row.subjects,
-        entities: row.entities,
+        ...readingsOf(row.entities, row.object_text),
         depictsIdentifiablePeople: row.depicts_identifiable_people,
         ...(typeof row.prominent_people === 'number' && row.prominent_people >= 0 ? { prominentPeople: Math.round(row.prominent_people) } : {}),
         textDensity: row.text_density,
