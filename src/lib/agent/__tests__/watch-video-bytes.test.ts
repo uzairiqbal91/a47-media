@@ -141,6 +141,8 @@ describe('the dead-pin fallback', () => {
     'OpenRouter Video API error: 404 - {"error":{"message":"No allowed providers are available for the selected model."}}',
     'OpenRouter Video API error: 404 - {"error":{"message":"No endpoints found for google/gemini-3.8-flash."}}',
     'Video API error 400: google/gemini-9.9-flash is not a valid model ID',
+    // ENG-2467 — what the OpenRouter client really throws today (it keeps no provider text).
+    'Failed Video API after 1 attempts. OpenRouter Video API error: 403 (the model cannot be served)',
   ])('recognises %s', (msg) => {
     expect(isDeadModelPinError(msg)).toBe(true)
   })
@@ -150,6 +152,7 @@ describe('the dead-pin fallback', () => {
     'OpenRouter Video API error: 413 - Request body exceeds the provider maximum size',
     'OpenRouter Video API error: 400 - Cannot fetch content from the provided URL.',
     'The operation was aborted due to timeout',
+    'Failed Video API after 1 attempts. OpenRouter Video API error: 404',
   ])('does NOT treat %s as a dead pin', (msg) => {
     expect(isDeadModelPinError(msg)).toBe(false)
   })

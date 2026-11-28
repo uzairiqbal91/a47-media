@@ -48,9 +48,13 @@ export const GEMINI_VIDEO_MODEL = 'google/gemini-4-argon'
 // (Ken, 27 Nov, 8 videos × those 3 jobs through the real code): no failures, as with Argon, tighter
 // edges, the same speed, ~45% cheaper once Argon's price doubles on 1 Dec. It wrote English headlines
 // on a Malay video, so the storyboard now names the video's language (`videoLanguageRule`).
-// Watching (`watch_video`), ad checks, style learning and long YouTube cuts stay on Argon above.
+// ENG-2467 (Andre, 28 Nov) — a carousel, highlight reel or trailer cut from a LONG YouTube video's
+// transcript (`pickTalkMoments`) runs on Hydrogen too; its words follow the operator's own words, or
+// the video's language when they gave none (`talkLanguageRule`).
+// Watching (`watch_video`), ad checks, style learning, reel template reading, the one-moment YouTube
+// pick and the YouTube quote bank stay on Argon above.
 // Gemini 4 Neon is banned on our OpenRouter organisation (403), so it is not an option. Should
-// Hydrogen lose its provider the same way, both cuts ask Argon instead (`isDeadModelPinError`).
+// Hydrogen lose its provider the same way, every cut asks Argon instead (`isDeadModelPinError`).
 export const GEMINI_VIDEO_CUT_MODEL = 'google/gemini-4-hydrogen'
 // Used ONLY when OpenRouter reports the pinned model has no provider ("No allowed providers" /
 // "No endpoints found") — the dead-pin failure class that took `gemini-2.0-flash-001` down
@@ -200,6 +204,30 @@ class SafeOpenRouterError extends Error {
   ) {
     super(message)
     this.name = 'SafeOpenRouterError'
+  }
+}
+
+/**
+ * ENG-2467 — the fixed words an error carries when OpenRouter says the MODEL cannot be served: no
+ * provider (404 "No allowed providers" / "No endpoints found"), banned on our organisation (403, as
+ * Gemini 4 Neon) or not a model (400). The provider's own text is never kept (it is untrusted), so
+ * without these words no caller could tell a dead pin from any other 4xx, and every fallback to
+ * another model (`isDeadModelPinError`) stayed silent (probed 28 Nov: the error read only
+ * "OpenRouter API error: 403").
+ */
+export const DEAD_MODEL_PIN_NOTE = 'the model cannot be served'
+const DEAD_MODEL_PIN_BODY = /No allowed providers|No endpoints found|is not a valid model ID|Model \S{1,120} is banned/i
+
+/** " (the model cannot be served)" when the provider's error text says so, else nothing. PURE. */
+export function deadModelPinSuffix(providerText: unknown): string {
+  return typeof providerText === 'string' && DEAD_MODEL_PIN_BODY.test(providerText.slice(0, 4_000)) ? ` (${DEAD_MODEL_PIN_NOTE})` : ''
+}
+
+async function errorBodyText(response: Response): Promise<string> {
+  try {
+    return typeof response.text === 'function' ? (await response.text()).slice(0, 4_000) : ''
+  } catch {
+    return ''
   }
 }
 
@@ -407,7 +435,7 @@ async function callOpenRouterBaseDetailed(
 
       if (!response.ok) {
         const err = new SafeOpenRouterError(
-          `OpenRouter ${label} error: ${response.status}`,
+          `OpenRouter ${label} error: ${response.status}${deadModelPinSuffix(await errorBodyText(response))}`,
           'http_error',
           response.status,
         )
@@ -432,7 +460,7 @@ async function callOpenRouterBaseDetailed(
             ? ' (upstream provider temporarily unavailable — try again)'
             : ''
         const error = new SafeOpenRouterError(
-          `OpenRouter ${label} error${errCode === null ? '' : `: ${errCode}`}${userHint}`,
+          `OpenRouter ${label} error${errCode === null ? '' : `: ${errCode}`}${userHint}${deadModelPinSuffix(typeof data.error === 'object' ? data.error.message : data.error)}`,
           'provider_error',
           errCode,
         )

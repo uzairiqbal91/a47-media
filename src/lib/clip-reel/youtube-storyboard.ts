@@ -13,8 +13,9 @@
 import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { GEMINI_VIDEO_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
+import { GEMINI_VIDEO_CUT_MODEL, GEMINI_VIDEO_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { isDeadModelPinError } from '@/lib/agent/watch-video'
 import type { TranscriptLine } from '@/lib/ingest/youtube-moment'
 
 import { fitHighlights, highlightBudgetSeconds, highlightMomentAskSeconds, highlightMomentMaxSeconds, highlightShape, HIGHLIGHT_EDGE_SECONDS, type HighlightAsk, type HighlightShape } from './highlight-reel'
@@ -203,6 +204,18 @@ const brandRules = (p: { focus?: string; avoid?: readonly string[] }) => [
   p.avoid?.length ? `Never pick a moment about these topics (the brand stays off them): ${p.avoid.join('; ')}.` : '',
 ].filter(Boolean)
 
+/**
+ * ENG-2467 — the language a long video's slides are written in. These cuts are made for the operator
+ * from the transcript, so their words follow the operator's own words (ENG-1326); with none of theirs
+ * to go by, the language spoken in the video (as a short video's cut, ENG-2464), never English by
+ * default. Hydrogen, unlike Argon, wrote English headlines on a Malay video when it was not told. PURE.
+ */
+export function talkLanguageRule(what: string, hasOperatorWords: boolean): string {
+  return hasOperatorWords
+    ? `Write ${what} in the language of the operator's own words ("What the operator asked for").`
+    : `Write ${what} in the language spoken in the video (its transcript's language). Never translate into English or any other language: a Malay talk gets Malay words, an English talk English.`
+}
+
 export function shortlistSystem(): string {
   return [
     'You read one part of a long video\'s transcript (a talk, an interview, a podcast, a keynote) for a news brand\'s Instagram video carousel.',
@@ -213,7 +226,7 @@ export function shortlistSystem(): string {
   ].join('\n')
 }
 
-export function finalSystem(slides: number): string {
+export function finalSystem(slides: number, hasOperatorWords = true): string {
   return [
     'You are the editor of a news brand\'s Instagram video carousel cut from ONE long video (a talk, an interview, a podcast, a keynote). You read its transcript.',
     `Pick exactly ${slides} moments that, in order, tell one coherent story, and ${YOUTUBE_SPARE_MOMENTS} spare moments that could stand in for any slide.`,
@@ -229,15 +242,16 @@ export function finalSystem(slides: number): string {
     `- headline: at most ${HEADLINE_MAX} characters, the point this moment makes;`,
     `- body: at most ${BODY_MAX} characters, plain and factual, only what is said in the video. Never a number, name or claim that is not said;`,
     '- shows: one short line of what the moment says.',
-    'The headlines read in order must make sense as one story without the video. Write them in the language the operator wrote in.',
+    'The headlines read in order must make sense as one story without the video.',
+    talkLanguageRule('every headline, body and "shows" line', hasOperatorWords),
     '',
     'Reply with JSON only: {"cover": {"start", "end", "quote", "headline", "body", "shows"}, "slides": [{...}], "spares": [{...}]}',
   ].join('\n')
 }
 
 /** ENG-1341 (Andre, 16 Oct) — a highlight reel: the strongest moments of the whole video, any topic, inside its limit. */
-export function highlightSystem(limit: number, shape: HighlightShape = highlightShape({ maxSeconds: limit })): string {
-  if (shape.momentMax) return trailerSystem(shape)
+export function highlightSystem(limit: number, shape: HighlightShape = highlightShape({ maxSeconds: limit }), hasOperatorWords = true): string {
+  if (shape.momentMax) return trailerSystem(shape, hasOperatorWords)
   const budget = highlightBudgetSeconds(limit, HIGHLIGHT_EDGE_SECONDS)
   return [
     'You are the editor of a news brand\'s Instagram highlight reel cut from ONE long video (a talk, an interview, a podcast, a keynote, an event). You read its transcript.',
@@ -252,7 +266,8 @@ export function highlightSystem(limit: number, shape: HighlightShape = highlight
     'Write for the whole reel:',
     `- headline: at most ${HEADLINE_MAX} characters, what the video is and its strongest point;`,
     `- body: at most ${BODY_MAX} characters, plain and factual, only what is said in the video. Never a number, name or claim that is not said.`,
-    'For each moment and spare: "shows", one short line of what it says. Write in the language the operator wrote in.',
+    'For each moment and spare: "shows", one short line of what it says.',
+    talkLanguageRule('the headline, the body and every "shows" line', hasOperatorWords),
     '',
     'Reply with JSON only: {"headline": "...", "body": "...", "moments": [{"start", "end", "quote", "shows"}], "spares": [{...}]}',
   ].join('\n')
@@ -262,7 +277,7 @@ export function highlightSystem(limit: number, shape: HighlightShape = highlight
  * ENG-1835 — a trailer of ONE long video: 6–8 quick cuts that build hype, from across the whole episode,
  * each a phrase that lands even cut short, played in the order said under music, then the end card.
  */
-export function trailerSystem(shape: HighlightShape): string {
+export function trailerSystem(shape: HighlightShape, hasOperatorWords = true): string {
   const budget = highlightBudgetSeconds(shape.cutsSeconds, talkEdgeSeconds(shape), shape)
   return [
     'You are the editor of a news brand\'s Instagram TRAILER (a teaser) for ONE long video (a podcast, an interview, a talk). You read its transcript.',
@@ -277,7 +292,8 @@ export function trailerSystem(shape: HighlightShape): string {
     'Write for the whole trailer:',
     `- headline: at most ${HEADLINE_MAX} characters, what the episode is and why to watch it;`,
     `- body: at most ${BODY_MAX} characters, plain and factual, only what is said in the video. Never a number, name or claim that is not said.`,
-    'For each moment and spare: "shows", one short line of what it says. Write in the language the operator wrote in.',
+    'For each moment and spare: "shows", one short line of what it says.',
+    talkLanguageRule('the headline, the body and every "shows" line', hasOperatorWords),
     '',
     'Reply with JSON only: {"headline": "...", "body": "...", "moments": [{"start", "end", "quote", "shows"}], "spares": [{...}]}',
   ].join('\n')
@@ -302,18 +318,28 @@ export async function pickTalkMoments(params: {
   call?: Call
 }): Promise<{ moments: TalkMoment[]; spares: TalkMoment[]; words?: { headline: string; body: string } } | { failed: string }> {
   const call = params.call ?? callOpenRouterWithFinishReason
+  // ENG-2467 — cut on Hydrogen (as a short video's cut, ENG-2464); should OpenRouter stop serving it
+  // (no provider, as happened to Neon on our organisation), every ask from then on goes to Argon, and
+  // the ask that met it is asked again of Argon once.
+  let model = GEMINI_VIDEO_CUT_MODEL
   const ask = async (system: string, user: string, maxTokens: number): Promise<unknown | null> => {
+    const asked = model
     try {
       const completion = await call(system, user, {
-        model: GEMINI_VIDEO_MODEL, temperature: 0.2, maxTokens, responseFormat: { type: 'json_object' }, reasoning: { effort: 'low' },
+        model: asked, temperature: 0.2, maxTokens, responseFormat: { type: 'json_object' }, reasoning: { effort: 'low' },
         timeout: Math.max(10_000, Math.min(90_000, params.timeLeft() - 20_000)), maxRetries: 1, tag: YOUTUBE_STORYBOARD_TAG, workspaceId: params.workspaceId,
       })
       const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: LEDGER_OPERATION, completion }).catch(() => ({ recorded: false }))
       params.costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
       return completion.finishReason === 'stop' ? parseAIResponse(completion.content) : null
-    } catch {
+    } catch (error) {
       // A call that failed may still have been billed: its cost is unknown, never zero.
       params.costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })
+      if (asked !== GEMINI_VIDEO_MODEL && isDeadModelPinError(error instanceof Error ? error.message : String(error))) {
+        if (model === asked) console.warn(`[youtube-storyboard] ${asked} has no provider; asking ${GEMINI_VIDEO_MODEL} instead`)
+        model = GEMINI_VIDEO_MODEL
+        return ask(system, user, maxTokens)
+      }
       return null
     }
   }
@@ -334,7 +360,9 @@ export async function pickTalkMoments(params: {
     reading = params.lines.filter((l) => picked.some((m) => l.end > m.startSeconds - 15 && l.start < m.endSeconds + 15))
   }
 
-  if (highlight) return pickHighlights(ask, context, params.lines, reading, parts.length > 1, highlight.maxSeconds, params.timeLeft, highlightShape(highlight))
+  // ENG-2467 — the slides' words follow the operator's own words; with none, the video's language.
+  const hasOperatorWords = Boolean(params.focus?.trim())
+  if (highlight) return pickHighlights(ask, context, params.lines, reading, parts.length > 1, highlight.maxSeconds, params.timeLeft, highlightShape(highlight), hasOperatorWords)
   const user = [
     context,
     `The video is ${Math.round(transcriptSeconds(params.lines))} seconds long. Cut it into ${params.slides} slides and ${YOUTUBE_SPARE_MOMENTS} spares.`,
@@ -345,7 +373,7 @@ export async function pickTalkMoments(params: {
   let correction = ''
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt > 0 && params.timeLeft() < 60_000) break
-    const reply = await ask(finalSystem(params.slides), correction ? `${user}\n\n${correction}` : user, 6_000)
+    const reply = await ask(finalSystem(params.slides, hasOperatorWords), correction ? `${user}\n\n${correction}` : user, 6_000)
     const got = reply ? readTalkMoments(reply, params.lines, params.slides) : { moments: [], spares: [] }
     if (got.moments.length > best.moments.length) best = got
     // The full count first; one short is accepted only once the re-ask is used (as the one-video storyboard).
@@ -366,6 +394,7 @@ async function pickHighlights(
   limit: number,
   timeLeft: () => number,
   shape: HighlightShape = highlightShape({ maxSeconds: limit }),
+  hasOperatorWords = true,
 ): Promise<{ moments: TalkMoment[]; spares: TalkMoment[]; words: { headline: string; body: string } } | { failed: string }> {
   const edge = talkEdgeSeconds(shape)
   const what = shape.momentMax ? 'a trailer' : 'a highlight reel'
@@ -379,7 +408,7 @@ async function pickHighlights(
   let correction = ''
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt > 0 && timeLeft() < 60_000) break
-    const reply = await ask(highlightSystem(limit, shape), correction ? `${user}\n\n${correction}` : user, 4_000)
+    const reply = await ask(highlightSystem(limit, shape, hasOperatorWords), correction ? `${user}\n\n${correction}` : user, 4_000)
     const got = reply ? readTalkHighlights(reply, lines, limit, shape) : best
     if (got.moments.length > best.moments.length) best = got
     if (best.moments.length >= shape.min) return best
