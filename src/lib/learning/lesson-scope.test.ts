@@ -21,6 +21,7 @@ import {
   loadWorkspaceLessons,
 } from './lessons'
 import { loadOpenLessons, saveLesson } from './propose-rule'
+import { lessonsInForce } from '@/lib/ads/ad-review-plan'
 import type { WorkspaceLesson } from './types'
 
 const WS = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -184,5 +185,13 @@ describe('adPlanLessonsFor', () => {
 
   it('returns nothing for a brand with no ad lessons', () => {
     expect(adPlanLessonsFor([])).toEqual({ texts: [], ids: [], bans: [] })
+  })
+
+  it('gives the ad checker the ad lessons and bans, not the general ones (ENG-2264)', async () => {
+    const { client } = rulesTable(rows)
+    const inForce = await lessonsInForce(client, WS)
+    expect(inForce.lessons).toEqual(['Open the ad on the product, not on a face.', 'No emoji in ad captions.'])
+    expect(inForce.lessons).not.toContain('Keep carousel headlines under eight words.')
+    expect(inForce.bans.length).toBe(1)
   })
 })
