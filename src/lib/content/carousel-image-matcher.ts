@@ -19,6 +19,7 @@ import {
   isPortraitPlacement,
   NAMED_PERSON_PAGE_PORTRAIT,
   NAMED_PERSON_PORTRAIT,
+  NAME_ONLY_ON_OBJECT_IN_FRAME,
   PAGE_NAMES_PERSON_IN_PART,
   pageAndReadingName,
   pagePortraitPersonFor,
@@ -111,6 +112,12 @@ export interface CarouselImageAnalysis {
   visualSummary: string
   subjects: string[]
   entities: string[]
+  /**
+   * ENG-2471 — of `entities`, the names the matcher read only as words printed on an object in the scene (an album cover,
+   * a poster, a sign, a shirt), which alone never make the frame "a different person" (the subject gate). Staging, 28 Nov:
+   * the title "Disco Jazz" on the record Rupa Biswas Sen holds. Absent when none.
+   */
+  objectText?: string[]
   /** Whether the frame shows a recognizable individual at all — the subject gate's first question. */
   depictsIdentifiablePeople: boolean
   /**
@@ -300,6 +307,8 @@ const candidateRowSchema = z.object({
   visual_summary: cutText(600),
   subjects: nameList,
   entities: nameList,
+  // ENG-2471 — omitted, null or unreadable is none: an older reply shape keeps today's behaviour.
+  object_text: z.array(z.string()).nullish().catch(undefined).transform((names) => (names ?? []).slice(0, 12).map((name) => name.slice(0, 100))),
   // Defaulted, not required: a model that omits the field must not invalidate the whole response
   // and take every photo down with it. `true` is the fail-closed default — it keeps the identity
   // gate switched ON for a frame we cannot characterize, where `false` would wave it through.
@@ -419,6 +428,11 @@ Return ONLY JSON matching the requested schema.
   passer-by or an audience. 0 when the frame shows no such person.
 - entities: names you can actually READ or RECOGNIZE in the frame — captions, signage, chyrons, a
   known face. Leave empty rather than guessing a name that merely fits the story.
+- object_text: of the names in entities, those you read ONLY as words printed on an object in the
+  scene — an album, record or book cover, a poster or flyer, a sign or banner, a shirt, cap or jersey,
+  a mug, a product or its box — not a caption, chyron or name tag saying who a person shown is. Copy
+  each exactly as you wrote it in entities. Never a name you also recognise as the face of someone
+  shown. Empty when none.
 - same_event: true only when the image plausibly depicts the exact event described, not merely the topic.
 - place_mismatch: true when the frame RECOGNISABLY shows a different city, country or landmark than
   the one this slide (or the story the slides tell) is set in — Big Ben or a London street behind a
@@ -516,6 +530,26 @@ function portraitSourceOf(candidate: CarouselImageCandidate, slideText: string, 
   const text = ownSourceText(candidate)
   // ENG-2444 — `anyTime`: a slide naming no event, where an earlier portrait of the person is no other occasion's photo.
   return { text, anotherOccasion: !candidate.id.startsWith(VERIFIED_SOURCE_IMAGE_ID_PREFIX) && sourceIsAnotherOccasion(text, slideText, new Date().getUTCFullYear(), anyTime) }
+}
+
+/** A name as compared with another reading: case, spacing, punctuation and Latin accents aside (an Indic vowel sign stays). */
+const nameKey = (name: string) => name.normalize('NFKD').replace(/(\p{Script=Latin})\p{Mn}+/gu, '$1').normalize('NFC')
+  .toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean).join(' ')
+
+/**
+ * ENG-2471 — the names read off a frame that the matcher says it read only as words printed on an object in it
+ * (`object_text`: an album cover, a poster, a sign, a shirt): each a name of `entities` whose words stand together in one
+ * `object_text` entry, whole ("Disco Jazz" in "RUPA — DISCO JAZZ"). Safe however it reads: the subject gate refuses
+ * such a frame either way, and bars it from the deck's other slides, so a face's name inside a banner's words changes
+ * only the reason recorded. An `object_text` name it did not list among its readings is nothing. PURE.
+ */
+export function objectTextOf(entities: string[], objectText: string[] = []): string[] {
+  const printed = objectText.map(nameKey).filter(Boolean).map((key) => ` ${key} `)
+  if (printed.length === 0) return []
+  return entities.filter((name) => {
+    const key = nameKey(name)
+    return key !== '' && printed.some((text) => text.includes(` ${key} `))
+  })
 }
 
 /** A candidate's own words: its page's, its name, its file and page addresses. */
@@ -881,7 +915,7 @@ Candidate provenance:
 ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({ candidate_index, ...provenanceForMatcher(candidate) })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"collage":false,"violence":false,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"object_text":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"collage":false,"violence":false,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
@@ -925,11 +959,13 @@ Return:
       // A company's own logo prints its own name: that is the subject, not a watermark (any other
       // printed outlet or agency mark, and the model's own flag, still refuse).
       const ownAny = ownMaterial && !row.unsafe && row.slide_scores.some((s) => s.own_material === true)
+      const objectText = objectTextOf(row.entities, row.object_text)
       const analysis: CarouselImageAnalysis = {
         candidateId: candidate.id,
         visualSummary: row.visual_summary,
         subjects: row.subjects,
         entities: row.entities,
+        ...(objectText.length > 0 ? { objectText } : {}),
         depictsIdentifiablePeople: row.depicts_identifiable_people,
         ...(typeof row.prominent_people === 'number' && row.prominent_people >= 0 ? { prominentPeople: Math.round(row.prominent_people) } : {}),
         textDensity: row.text_density,
@@ -1078,6 +1114,7 @@ function gateAndAssign(
         analysis: analysis
           ? {
               entities: analysis.entities,
+              ...(analysis.objectText ? { objectText: analysis.objectText } : {}),
               subjects: analysis.subjects,
               depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
               prominentPeople: analysis.prominentPeople,
@@ -1360,7 +1397,7 @@ export async function settlePagePortraits(params: {
    * face it is comes from its own source naming the person in full, asked in `secondFor`.
    */
   // Review — never a photo any slide's gate found shows someone else (the desk's carousel-wide person check).
-  const someoneElse = new Set(gateResults.filter((gate) => gate.reasonCodes.includes('depicts_different_person_than_named')).map((gate) => gate.candidateId))
+  const someoneElse = new Set(gateResults.filter((gate) => ['depicts_different_person_than_named', NAME_ONLY_ON_OBJECT_IN_FRAME].some((code) => gate.reasonCodes.includes(code))).map((gate) => gate.candidateId))
   const mayConfirm = (position: number, candidateId: string): boolean => {
     if (someoneElse.has(candidateId)) return false
     if (isOpen(position, candidateId)) return true
