@@ -70,15 +70,15 @@ describe('share_links', () => {
     expect(await turnOn(alice, { video: bobsVideo })).toMatchObject({ outcome: 'not_found', link_id: null })
     const direct = await asRole('service_role', null, (db) => db.query(
       'INSERT INTO share_links (owner_id, video_id, code) VALUES ($1, $2, $3)', [alice, bobsVideo, code()],
-    ).then(() => null, (e) => pgErrorCode(e)))
-    expect(direct).toBe('42501')
+    ).then(() => null, (e) => `${pgErrorCode(e)} ${(e as Error).message}`))
+    expect(direct).toBe('42501 share link owner is not the video\'s owner')
 
     const alicesVideo = await seedVideo(alice)
     const on = await turnOn(alice, { video: alicesVideo })
     const moved = await asRole('service_role', null, (db) => db.query(
       'UPDATE share_links SET video_id = $2 WHERE id = $1', [on.link_id, bobsVideo],
-    ).then(() => null, (e) => pgErrorCode(e)))
-    expect(moved).toBe('42501')
+    ).then(() => null, (e) => `${pgErrorCode(e)} ${(e as Error).message}`))
+    expect(moved).toBe('42501 share link owner is not the video\'s owner')
   })
 
   it('one live link per creation; off then on gives a new code and the old row stays off', async () => {
@@ -101,6 +101,14 @@ describe('share_links', () => {
       'INSERT INTO share_links (owner_id, video_id, code) VALUES ($1, $2, $3)', [owner, video, code()],
     ).then(() => null, (e) => pgErrorCode(e)))
     expect(duplicate).toBe('23505')
+  })
+
+  it('a link staff took down cannot be turned back on by the owner', async () => {
+    const owner = await asAdmin((db) => seedUser(db))
+    const video = await seedVideo(owner)
+    const on = await turnOn(owner, { video })
+    await asAdmin((db) => db.query(`UPDATE share_links SET disabled_at = now(), disabled_reason = 'staff' WHERE id = $1`, [on.link_id]))
+    expect(await turnOn(owner, { video })).toMatchObject({ outcome: 'blocked', link_id: null })
   })
 
   it('a deleted picture cannot be shared', async () => {

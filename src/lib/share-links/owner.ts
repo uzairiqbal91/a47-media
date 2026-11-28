@@ -23,14 +23,18 @@ export function shareTargetFrom(input: { videoId?: unknown; imageId?: unknown })
 const noun = (kind: ShareTarget['kind']) => (kind === 'video' ? 'video' : 'image')
 
 /** What the owner sees when a link cannot be turned on (Fish's signed copy, ENG-1203). */
-export function shareRefusalMessage(reason: 'limit' | 'not_ready' | 'not_in_storage', kind: ShareTarget['kind']): string {
+export type ShareRefusal = 'limit' | 'not_ready' | 'not_in_storage' | 'blocked'
+
+export function shareRefusalMessage(reason: ShareRefusal, kind: ShareTarget['kind']): string {
   if (reason === 'limit') {
     // Andre, 28 Nov: v1 has no "Link on" filter yet, so the message says how to turn one off.
     return `You have ${SHARE_LINK_LIMIT} live links, the most at once. Turn one off to share this ${noun(kind)}: ` +
       'open a video or image you shared, choose Share link, and switch off “Anyone with the link”.'
   }
   if (reason === 'not_ready') return `You can share this ${noun(kind)} once it's finished.`
-  return `This older ${noun(kind)} can't be shared by link. Download it to share the file.`
+  if (reason === 'blocked') return `This ${noun(kind)} can't be shared by link.`
+  // Fish's copy said "older": TOS can also hold a new video, so it is left out.
+  return `This ${noun(kind)} can't be shared by link. Download it to share the file.`
 }
 
 export type ShareLinkView = { id: string; code: string; path: string; createdAt: string }
@@ -38,7 +42,7 @@ export type ShareLinkView = { id: string; code: string; path: string; createdAt:
 export type TurnOnResult =
   | { status: 'on'; link: ShareLinkView; created: boolean }
   | { status: 'not_found' }
-  | { status: 'refused'; reason: 'limit' | 'not_ready' | 'not_in_storage'; message: string }
+  | { status: 'refused'; reason: ShareRefusal; message: string }
 
 /**
  * Turn the link of one of the owner's creations on. `ownerId` is the signed-in person, never a
@@ -63,7 +67,9 @@ export async function turnShareLinkOn(service: SupabaseClient, ownerId: string, 
     | undefined
   if (!row) throw new Error('share_link_turn_on returned nothing')
   if (row.outcome === 'not_found') return { status: 'not_found' }
-  if (row.outcome === 'limit') return { status: 'refused', reason: 'limit', message: shareRefusalMessage('limit', target.kind) }
+  if (row.outcome === 'limit' || row.outcome === 'blocked') {
+    return { status: 'refused', reason: row.outcome, message: shareRefusalMessage(row.outcome, target.kind) }
+  }
   if ((row.outcome === 'created' || row.outcome === 'existing') && row.link_id && row.link_code && row.link_created_at) {
     return {
       status: 'on',
@@ -104,31 +110,42 @@ async function shareableNow(
   return imageObjectPathForSign(data) ? 'ok' : 'not_in_storage'
 }
 
-/** The live link of one creation (null when off) and how many live links the owner has. */
+/**
+ * The live link of one creation (null when off) and how many live links the owner has, counted as
+ * `share_link_turn_on` counts them: not expired, and not on a deleted picture.
+ */
 export async function readShareState(
   service: SupabaseClient,
   ownerId: string,
   target: ShareTarget,
   now: Date = new Date(),
 ): Promise<{ link: ShareLinkView | null; liveCount: number; limit: number }> {
-  const column = target.kind === 'video' ? 'video_id' : 'image_id'
-  const [linkRead, countRead] = await Promise.all([
-    service
-      .from('share_links')
-      .select('id, code, created_at, expires_at')
-      .eq('owner_id', ownerId)
-      .eq(column, target.id)
-      .is('disabled_at', null)
-      .maybeSingle(),
-    service.from('share_links').select('id', { count: 'exact', head: true }).eq('owner_id', ownerId).is('disabled_at', null),
-  ])
-  if (linkRead.error) throw new Error(`share state lookup failed: ${linkRead.error.message}`)
-  if (countRead.error) throw new Error(`share count lookup failed: ${countRead.error.message}`)
-  const row = linkRead.data as { id: string; code: string; created_at: string; expires_at: string | null } | null
-  const live = row && !(row.expires_at && Date.parse(row.expires_at) <= now.getTime()) ? row : null
+  const { data, error } = await service
+    .from('share_links')
+    .select('id, code, created_at, expires_at, video_id, image_id')
+    .eq('owner_id', ownerId)
+    .is('disabled_at', null)
+  if (error) throw new Error(`share state lookup failed: ${error.message}`)
+  const rows = ((data ?? []) as Array<{
+    id: string; code: string; created_at: string; expires_at: string | null; video_id: string | null; image_id: string | null
+  }>).filter((row) => !(row.expires_at && Date.parse(row.expires_at) <= now.getTime()))
+
+  const imageIds = [...new Set(rows.flatMap((row) => row.image_id ?? []))]
+  const deleted = new Set<string>()
+  if (imageIds.length > 0) {
+    const { data: gone, error: goneError } = await service
+      .from('ai_image_generations')
+      .select('id')
+      .in('id', imageIds)
+      .not('deleted_at', 'is', null)
+    if (goneError) throw new Error(`share state picture lookup failed: ${goneError.message}`)
+    for (const row of (gone ?? []) as Array<{ id: string }>) deleted.add(row.id)
+  }
+  const live = rows.filter((row) => !(row.image_id && deleted.has(row.image_id)))
+  const mine = live.find((row) => (target.kind === 'video' ? row.video_id : row.image_id) === target.id)
   return {
-    link: live ? { id: live.id, code: live.code, path: sharePath(live.code), createdAt: live.created_at } : null,
-    liveCount: countRead.count ?? 0,
+    link: mine ? { id: mine.id, code: mine.code, path: sharePath(mine.code), createdAt: mine.created_at } : null,
+    liveCount: live.length,
     limit: SHARE_LINK_LIMIT,
   }
 }

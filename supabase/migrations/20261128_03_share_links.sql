@@ -73,7 +73,7 @@ CREATE TRIGGER share_links_owner_matches
   FOR EACH ROW EXECUTE FUNCTION public.share_links_owner_matches();
 
 -- Turn a link on: the live link of this creation, or a new one with `p_code`, or 'limit' when the
--- owner already has 200 live links. One owner at a time (advisory lock), so two clicks cannot pass
+-- owner already has 200 live links, or 'blocked' when staff turned this creation's link off. One owner at a time (advisory lock), so two clicks cannot pass
 -- the limit together. The caller checks the signed-in person is the owner and the creation is
 -- finished; this re-checks ownership (and that a picture is not deleted) from the rows.
 CREATE OR REPLACE FUNCTION public.share_link_turn_on(p_owner uuid, p_video_id uuid, p_image_id uuid, p_code text)
@@ -100,6 +100,16 @@ BEGIN
   END IF;
   IF NOT FOUND THEN
     RETURN QUERY SELECT 'not_found'::text, NULL::uuid, NULL::text, NULL::timestamptz;
+    RETURN;
+  END IF;
+
+  -- Staff took this creation's link down: the owner cannot put it straight back up.
+  IF EXISTS (
+    SELECT 1 FROM public.share_links s
+     WHERE s.disabled_reason = 'staff'
+       AND (s.video_id = p_video_id OR s.image_id = p_image_id)
+  ) THEN
+    RETURN QUERY SELECT 'blocked'::text, NULL::uuid, NULL::text, NULL::timestamptz;
     RETURN;
   END IF;
 

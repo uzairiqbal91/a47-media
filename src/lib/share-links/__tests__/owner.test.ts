@@ -80,7 +80,27 @@ describe('turnShareLinkOn', () => {
   })
 })
 
+describe('refusals from the database', () => {
+  it('a link staff took down cannot be turned on again', async () => {
+    const { svc } = world()
+    svc.rpc = () => ({ data: [{ outcome: 'blocked', link_id: null, link_code: null, link_created_at: null }], error: null })
+    expect(await turnShareLinkOn(svc.client, ALICE, { kind: 'video', id: VIDEO_A })).toMatchObject({ status: 'refused', reason: 'blocked' })
+  })
+})
+
 describe('turnShareLinkOff and readShareState', () => {
+  it('counts live links as the limit does: not expired, not on a deleted picture', async () => {
+    const { svc } = world()
+    const IMG = '99999999-9999-4999-8999-999999999999'
+    svc.tables.ai_image_generations.push({ id: IMG, publisher_id: ALICE, deleted_at: '2026-11-28T00:00:00Z' })
+    svc.tables.share_links.push(
+      { id: 'l2', owner_id: ALICE, video_id: null, image_id: IMG, code: 'IIIIIIIIIIIIIIIIIIIIII', created_at: 'x', expires_at: null, disabled_at: null },
+      { id: 'l3', owner_id: ALICE, video_id: VIDEO_B, image_id: null, code: 'EEEEEEEEEEEEEEEEEEEEEE', created_at: 'x', expires_at: '2000-01-01T00:00:00Z', disabled_at: null },
+    )
+    expect((await readShareState(svc.client, ALICE, { kind: 'video', id: VIDEO_A })).liveCount).toBe(1)
+    expect((await readShareState(svc.client, ALICE, { kind: 'image', id: IMG })).link).toBeNull()
+  })
+
   it('only the owner turns a link off; the row stays, disabled', async () => {
     const { svc } = world()
     expect(await turnShareLinkOff(svc.client, BOB, LINK_A)).toBe('not_found')

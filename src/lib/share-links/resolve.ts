@@ -1,11 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
-import {
-  AI_VIDEO_BUCKET,
-  imageObjectPathForSign,
-  signStudioObjectUrls,
-  videoObjectPathForSign,
-} from '@/lib/storage/studio-signed-playback'
+import { AI_VIDEO_BUCKET, imageObjectPathForSign, videoObjectPathForSign } from '@/lib/storage/studio-signed-playback'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 import { isShareCode } from './code'
 
@@ -143,8 +138,13 @@ async function sharedImage(service: SupabaseClient, link: LinkRow, imageId: stri
   }
 }
 
-/** Always a signed link: never the stored public address, whatever STUDIO_SIGNED_PLAYBACK says. */
+/**
+ * Always a signed link: never the stored public address, whatever STUDIO_SIGNED_PLAYBACK says.
+ * A missing file opens nothing; storage being unreachable is an error (a retryable 503), not "unavailable".
+ */
 async function signOne(service: SupabaseClient, bucket: string, path: string, ttlSeconds: number): Promise<string | null> {
-  const signed = await signStudioObjectUrls(service, bucket, [path], ttlSeconds)
-  return signed.get(path) ?? null
+  const { data, error } = await service.storage.from(bucket).createSignedUrls([path], ttlSeconds)
+  if (error) throw new ShareLinkLookupError(`signing failed: ${error.message}`)
+  const item = (data ?? []).find((entry) => entry.path === path)
+  return item?.signedUrl && !item.error ? item.signedUrl : null
 }

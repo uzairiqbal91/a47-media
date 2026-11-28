@@ -16,6 +16,8 @@ export type FakeService = {
   /** Every signed path, per bucket. */
   signed: Array<{ bucket: string; path: string; ttl: number }>
   failSigning: boolean
+  /** Paths storage answers "not found" for. */
+  missing: Set<string>
   failTable: string | null
   rpc: (fn: string, args: Record<string, unknown>) => { data: unknown; error: { message: string } | null }
 }
@@ -27,6 +29,7 @@ export function fakeService(tables: Record<string, Row[]>): FakeService {
     selects: [],
     signed: [],
     failSigning: false,
+    missing: new Set(),
     failTable: null,
     rpc: () => ({ data: null, error: { message: 'no rpc' } }),
   }
@@ -49,6 +52,15 @@ export function fakeService(tables: Record<string, Row[]>): FakeService {
       },
       eq(column: string, value: unknown) {
         filters.push((row) => row[column] === value)
+        return builder
+      },
+      in(column: string, values: unknown[]) {
+        filters.push((row) => values.includes(row[column]))
+        return builder
+      },
+      not(column: string, op: string, value: unknown) {
+        if (op !== 'is' || value !== null) throw new Error('fake: only not(col, is, null)')
+        filters.push((row) => (row[column] ?? null) !== null)
         return builder
       },
       is(column: string, value: unknown) {
@@ -82,7 +94,9 @@ export function fakeService(tables: Record<string, Row[]>): FakeService {
           if (state.failSigning) return { data: null, error: { message: 'storage down' } }
           for (const path of paths) state.signed.push({ bucket, path, ttl })
           return {
-            data: paths.map((path) => ({ path, error: null, signedUrl: `https://storage.test/sign/${bucket}/${path}?token=t&ttl=${ttl}` })),
+            data: paths.map((path) => state.missing.has(path)
+              ? { path, error: 'Object not found', signedUrl: '' }
+              : { path, error: null, signedUrl: `https://storage.test/sign/${bucket}/${path}?token=t&ttl=${ttl}` }),
             error: null,
           }
         },

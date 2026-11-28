@@ -172,10 +172,14 @@ describe('resolveShareLink: one link, one file', () => {
     for (const { columns } of svc.selects) expect(columns).not.toMatch(/prompt|model|options|email/)
   })
 
-  it('a failed signature opens nothing', async () => {
-    const svc = world()
-    svc.failSigning = true
-    expect(await resolveShareLink(svc.client, CODE_A)).toBeNull()
+  it('a file missing from storage opens nothing; storage being down is an error', async () => {
+    const missing = world()
+    missing.missing.add(`${ALICE}/${VIDEO_A}.mp4`)
+    expect(await resolveShareLink(missing.client, CODE_A)).toBeNull()
+
+    const down = world()
+    down.failSigning = true
+    await expect(resolveShareLink(down.client, CODE_A)).rejects.toBeInstanceOf(ShareLinkLookupError)
   })
 
   it('a database error is an error, not "unavailable"', async () => {
