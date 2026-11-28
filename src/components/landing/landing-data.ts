@@ -623,7 +623,7 @@ export const STUDIO: Record<StudioSlotId, StudioSlot> = {
   },
   "i1": {
     "kind": "grid",
-    "caption": "Made on Nano Banana Pro in four runs: this prompt, then from above, at golden hour and closer.",
+    "caption": "Made on Nano Banana Pro in four runs",
     "items": [
       {
         "title": "Straw tote by the sea",
@@ -766,3 +766,27 @@ export const STUDIO: Record<StudioSlotId, StudioSlot> = {
     ]
   }
 }
+
+// The Image studio's hover cards (ENG-1408, Fish signed prototype v6 on 27 Nov). Each card acts out its verb in
+// its own frame: Make rings the picture you keep, Place drops the new scene over the product, Retouch wipes the
+// change in up to a line you move. The lines describe the pictures as they are (Fish, 27 Nov); quotes are the
+// real prompts, word for word. Nothing here moves at rest.
+export const IMAGE_CARDS = {
+  i1: {
+    rest: 'Four takes on one summer still: a bag, a scarf and sunglasses on a bench.',
+    lines: [
+      'A straw tote and silk scarf on a white bench by the sea.',
+      'The tote on its side on a stone bench above the shore.',
+      'A canvas bag and rust scarf under olive trees at sunset.',
+      'Close on a wooden bench: the tote, sunglasses and a plaid scarf.',
+    ],
+  },
+  i2: {
+    quote: '“Keep the necklace exactly as in the reference: no extra charms, no thicker chain, no stones.”',
+    sceneFocus: '50% 52%',
+  },
+  i3: {
+    quote: '“Edit ONLY the glass and its steam; do not change the railing, skyline, table, framing, or any other part of the photo.”',
+    focus: '55% 72%',
+  },
+} as const

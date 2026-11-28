@@ -663,3 +663,48 @@
 @keyframes landing-runs { to { transform: translateX(-50%); } }
 @media (prefers-reduced-motion: reduce) { .landing-r5 .runs .lt { animation: none; flex-wrap: wrap; gap: 24px 40px; width: auto; padding-right: 0; } .landing-r5 .runs .dup { display: none; } }
 @media (max-width: 520px) { .landing-r5 .runs { flex-direction: column; align-items: flex-start; gap: 16px; } .landing-r5 .runs .vp { width: 100%; } }
+
+/* ── Image studio hover cards (ENG-1408, Fish signed prototype v6, 27 Nov) ──
+   One card active at a time (landing-runtime.ts). Active: the border takes the hover value and the number turns
+   rust. Nothing is dimmed, and the frame never moves or resizes: transform and clip-path only. */
+@property --ih-x { syntax: '<percentage>'; inherits: true; initial-value: 0%; }
+.landing-r5 #studio-image .vc-card { transition: border-color .2s var(--ease-out); }
+.landing-r5 #studio-image .vc-num { transition: color .2s var(--ease-out); }
+.landing-r5 #studio-image .vc-card.is-active { border-color: rgba(var(--vc-rgb), .34); }
+.landing-r5 #studio-image .vc-card.is-active .vc-num { color: var(--accent); }
+.landing-r5 .ih .ih-cap { min-height: 86px; }
+.landing-r5 .ih .ih-line { font-size: 14px; line-height: 1.5; color: var(--ink); max-width: 64ch; }
+.landing-r5 .ih .tag b { font-weight: 500; opacity: .72; }
+.landing-r5 .ih :is(.ih-scene, .ih-prod, .ih-after) > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.landing-r5 .ih :is(.ih-scene, .ih-prod, .ih-after) > .tag { position: absolute; top: 8px; left: 8px; z-index: 2; }
+.landing-r5 .ih .tag { z-index: 2; transition: opacity .2s var(--ease-out); }
+/* Make: the four runs; the kept one gets the wall's picked state (a gap in the card colour, then a rust ring). */
+.landing-r5 .ih .ih-pick { padding: 0; margin: 0; border: 0; cursor: pointer; transition: box-shadow .2s var(--ease-out), transform .12s var(--ease-out); }
+.landing-r5 .ih .ih-pick:active { transform: scale(.985); }
+.landing-r5 .ih .ih-pick:focus-visible { outline-offset: 2px; }
+.landing-r5 .ih .ih-pick.is-picked { box-shadow: 0 0 0 2px var(--vc-bg), 0 0 0 4px var(--accent); }
+/* Place and Retouch fill one frame. */
+.landing-r5 .ih .ih-frame > .st-pane { flex: 1 1 0; align-self: stretch; min-width: 0; }
+.landing-r5 .ih .ih-scene { inset: 0; clip-path: inset(0 0 100% 0); transition: clip-path .25s var(--ease-out); }
+.landing-r5 .ih .ih-prod { inset: 0; z-index: 1; transform-origin: 10px 10px; outline: 7px solid transparent; outline-offset: -1px;
+  transition: transform .25s var(--ease-out), outline-color .2s var(--ease-out); }
+.landing-r5 .ih .ih-scene-tag { top: auto; bottom: 8px; opacity: 0; transition: opacity .2s var(--ease-out) .1s; }
+.landing-r5 .ih .ih-ref-tag { top: calc(10px + 30% + 8px); left: 10px; opacity: 0; transform: translateY(-4px); transition: opacity .2s var(--ease-out) .05s, transform .2s var(--ease-out) .05s; }
+.landing-r5 .is-active .ih .ih-scene { clip-path: inset(0 0 0 0); }
+.landing-r5 .is-active .ih .ih-prod { transform: scale(.3); outline-color: var(--surface); }
+.landing-r5 .is-active .ih .ih-prod .tag { opacity: 0; }
+.landing-r5 .is-active .ih :is(.ih-scene-tag, .ih-ref-tag) { opacity: 1; transform: none; }
+/* Retouch: the changed picture sits above the Before tag, so it covers it as the line passes (Fish, 26 Nov). */
+.landing-r5 .ih .ih-wipe { touch-action: pan-y; }
+.landing-r5 .ih .ih-after { inset: 0; z-index: 3; clip-path: inset(0 calc(100% - var(--ih-x)) 0 0); }
+.landing-r5 .ih .ih-after > .tag { opacity: 0; }
+.landing-r5 .ih .ih-before-tag { left: auto; right: 8px; }
+.landing-r5 .ih .ih-bar { top: 0; bottom: 0; left: var(--ih-x); width: 2px; margin-left: -1px; background: var(--surface); z-index: 4; opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+.landing-r5 .ih .ih-bar::after { content: ""; position: absolute; top: 50%; left: 50%; width: 10px; height: 28px; margin: -14px 0 0 -5px; background: var(--surface); }
+.landing-r5 .ih .ih-wipe.is-anim { transition: --ih-x .25s var(--ease-out); }
+.landing-r5 .is-active .ih .ih-bar, .landing-r5 .is-active .ih .ih-after > .tag { opacity: 1; }
+.landing-r5 .is-active .ih .ih-wipe[aria-valuenow="0"] .ih-bar { opacity: 0; }
+.landing-r5 .is-active .ih .ih-wipe { cursor: ew-resize; }
+@media (prefers-reduced-motion: reduce) {
+  .landing-r5 #studio-image :is(.vc-card, .vc-num, .ih *) { transition: none !important; }
+}

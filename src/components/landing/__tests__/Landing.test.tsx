@@ -104,10 +104,49 @@ describe('Landing — signed-out homepage', () => {
     expect(credit('v1')).not.toMatch(/picker|written in the prompt/i)
     // V3: the +5s was made from the clip's last frame and joined outside A47, not by an Extend in A47.
     expect(credit('v3')).toBe('Made on Seedance 2.5 from the clip\'s last frame, then joined outside A47.')
-    // I1: four runs with four prompts, not four images from the one prompt shown.
-    expect(credit('i1')).toBe('Made on Nano Banana Pro in four runs: this prompt, then from above, at golden hour and closer.')
+    // I1: four runs, not four images from one prompt (ENG-1408: the line under the grid describes each picture).
+    expect(credit('i1')).toBe('Made on Nano Banana Pro in four runs')
     expect(credit('i2')).toBe('Made on Nano Banana Pro')
     expect(credit('i3')).toBe('Made on Seedream 5.0 Pro')
+  })
+
+  it('acts out each Image card when it becomes active (ENG-1408)', () => {
+    const { container } = render(<Landing />)
+    const card = (slot: string) => container.querySelector<HTMLElement>(`[data-slot="${slot}"]`)!
+    const make = card('i1'), place = card('i2'), retouch = card('i3')
+    expect(make.querySelector('.vc-title')?.textContent).toBe('01Make')
+    // Nothing is active at rest.
+    expect(container.querySelectorAll('#studio-image .vc-card.is-active')).toHaveLength(0)
+    expect(make.querySelector('.ih-line')?.textContent).toBe('Four takes on one summer still: a bag, a scarf and sunglasses on a bench.')
+    // Make: four pictures as buttons; focusing one keeps it and the line describes it.
+    const picks = [...make.querySelectorAll<HTMLButtonElement>('.ih-pick')]
+    expect(picks).toHaveLength(4)
+    fireEvent.focus(picks[2])
+    fireEvent.focusIn(picks[2])
+    expect(make).toHaveClass('is-active')
+    expect(picks[2]).toHaveAttribute('aria-pressed', 'true')
+    expect(make.querySelector('.ih-line')?.textContent).toBe('A canvas bag and rust scarf under olive trees at sunset.')
+    // Leaving puts it back.
+    fireEvent.keyDown(make, { key: 'Escape' })
+    expect(make).not.toHaveClass('is-active')
+    expect(make.querySelector('.ih-line')?.textContent).toMatch(/^Four takes/)
+    // Place: the product and the new scene, with the prompt's own words.
+    expect(place.querySelector('.ih-prod img')).toHaveAttribute('alt', 'Your product: Necklace macro')
+    expect(place.querySelector('.ih-line')?.textContent).toMatch(/^“Keep the necklace exactly as in the reference/)
+    // Keyboard users can reach Place too: the new scene is hidden at rest, so Tab has to show it.
+    const placePane = place.querySelector<HTMLElement>('.ih-place')!
+    expect(placePane).toHaveAttribute('tabindex', '0')
+    expect(placePane).toHaveAccessibleName('Your product and the new scene')
+    fireEvent.focusIn(placePane)
+    expect(place).toHaveClass('is-active')
+    fireEvent.keyDown(placePane, { key: 'Escape' })
+    expect(place).not.toHaveClass('is-active')
+    // Retouch: a slider; the arrow keys move the line.
+    const slider = retouch.querySelector<HTMLElement>('[role="slider"]')!
+    expect(slider).toHaveAttribute('aria-valuenow', '0')
+    fireEvent.keyDown(slider, { key: 'End' })
+    expect(slider).toHaveAttribute('aria-valuenow', '100')
+    expect(slider).toHaveAttribute('aria-valuetext', 'Changed picture only')
   })
 
   it('answers only what the product does', () => {
