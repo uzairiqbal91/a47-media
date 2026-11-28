@@ -1,7 +1,7 @@
 /**
  * ENG-2226 gap 2 — claims agree: "50% off" on screen but the full price said. The model lists the ad's
- * claims and the pairs that disagree; code decides. Warn only for now. The model reply is mocked: no
- * live model calls.
+ * claims and the pairs that disagree; code decides. Since 28 Nov (Andre) a conflict fails the ad and the
+ * ad is held for a person, never remade. The model reply is mocked: no live model calls.
  */
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -103,8 +103,8 @@ describe('claims agree check list (ENG-2226)', () => {
     expect(AD_CHECK_LABELS.claims).toBe('Claims agree')
   })
 
-  it('starts as a warning, and a fail (once switched on) goes to a person, never a paid remake', () => {
-    expect(CLAIMS_FAILS).toBe(false)
+  it('fails the ad (Andre, 28 Nov), and a fail goes to a person, never a paid remake', () => {
+    expect(CLAIMS_FAILS).toBe(true)
     expect(PERSON_CHECKS).toContain('claims')
     expect(FIX_ROUTES.claims).toBe('person')
   })
@@ -135,19 +135,22 @@ describe('the question', () => {
 })
 
 describe('claimsCheck', () => {
-  it('warns on a wrong price, quoting both claims and their seconds', () => {
+  it('fails on a wrong price, quoting both claims and their seconds', () => {
     expect(claimsCheck(wrongPrice, true)).toEqual({
-      pass: true,
-      status: 'warn',
+      pass: false,
       reason: '"50% off today" (on screen at 0:03) disagrees with "just $40, full price" (said at 0:09).',
       at: '0:03',
       issues: [{ at: '0:03', what: '"50% off today" (on screen at 0:03) disagrees with "just $40, full price" (said at 0:09)' }],
-      whyNotFail: 'Claims agree is set to warn, not fail.',
     })
   })
 
-  it('fails with the switch on', () => {
-    expect(claimsCheck(wrongPrice, true, true)).toMatchObject({ pass: false, at: '0:03' })
+  it('only warns with the switch off', () => {
+    expect(claimsCheck(wrongPrice, true, false)).toMatchObject({
+      pass: true,
+      status: 'warn',
+      at: '0:03',
+      whyNotFail: 'Claims agree is set to warn, not fail.',
+    })
   })
 
   it('passes claims that agree and names them', () => {
@@ -173,21 +176,21 @@ describe('claimsCheck', () => {
 })
 
 describe('reviewAdVideo with claims agree', () => {
-  it('a wrong price warns, never fails the ad, and check_ad shows it as a warning', async () => {
+  it('a wrong price fails the ad, and check_ad shows it as a fail', async () => {
     const { result } = await review(wrongPrice)
     expect(result.v).toBe(13)
-    expect(result.overall).toBe('pass')
-    expect(result.checks.claims.status).toBe('warn')
-    expect(result.reason).toContain('Warning on claims agree')
-    expect(failingChecks(result)).toEqual([])
-    expect(adCheckData(result, 1).checks).toContainEqual({
+    expect(result.overall).toBe('fail')
+    expect(result.checks.claims).toMatchObject({ pass: false, at: '0:03' })
+    expect(result.checks.claims.status).toBeUndefined()
+    expect(failingChecks(result)).toEqual(['claims'])
+    expect(adCheckData(result, 1).checks).toContainEqual(expect.objectContaining({
       check: 'claims agree',
-      status: 'warn',
-      pass: true,
-      warning: result.checks.claims.reason,
+      status: 'fail',
+      pass: false,
       at: '0:03',
-    })
-    expect(formatAdCheck(result, 1)).toContain('Warning, claims agree: "50% off today" (on screen at 0:03)')
+    }))
+    expect(formatAdCheck(result, 1)).toContain('"50% off today" (on screen at 0:03) disagrees with "just $40, full price" (said at 0:09)')
+    expect(formatAdCheck(result, 1)).not.toContain('Warning, claims agree')
   })
 
   it('leaves a good ad alone', async () => {
@@ -217,5 +220,6 @@ describe('reviewAdVideo with claims agree', () => {
       motionSheets: async () => null,
     })
     expect(result.checks.claims).toMatchObject({ pass: true, status: 'skipped' })
+    expect(failingChecks(result)).not.toContain('claims')
   })
 })

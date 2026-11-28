@@ -73,7 +73,8 @@ export async function lessonsInForce(
   workspaceId: string | null,
 ): Promise<{ lessons: string[]; bans: string[] }> {
   if (!workspaceId) return { lessons: [], bans: [] }
-  const loaded = await loadWorkspaceLessons(client, workspaceId).catch(() => null)
+  // ENG-2264: the checker reads the ad lessons, the same set the ad planner writes with (plan-ad-lessons).
+  const loaded = await loadWorkspaceLessons(client, workspaceId, { scope: 'ads' }).catch(() => null)
   if (!loaded?.ok) return { lessons: [], bans: [] }
   const picked = adPlanLessonsFor(loaded.lessons)
   return { lessons: picked.texts, bans: banSentences(picked.bans) }

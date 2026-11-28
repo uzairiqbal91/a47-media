@@ -510,6 +510,38 @@ describe('the re-check rules', () => {
     expect(FIX_ROUTES.native).toBe('person')
   })
 
+  it('a claims agree fail (a wrong price) blocks the ad for a person: no reburn, no paid remake, even next to a hook fail (ENG-2226)', async () => {
+    const queued: string[] = []
+    const h = harness({
+      reviews: () => review(['claims', 'hook']),
+      reburn: async (_publisher, id) => {
+        queued.push(id)
+        return { state: 'queued', added: 1 }
+      },
+    })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['flagged'])
+    expect(h.starts).toEqual([])
+    expect(queued).toEqual([])
+    expect(h.db.remakeRows).toEqual([])
+    const row = h.db.rows.get(AD)!
+    expect(row.status).toBe('flagged')
+    expect(row.remakes).toBe(0)
+    expect(row.flag_reason).toMatch(/claims failed: a person checks it before anything is remade/)
+    expect(row.result?.failed).toEqual(expect.arrayContaining(['claims', 'hook']))
+    expect(row.result?.action).toBe('flagged')
+    expect(h.alerts.map((alert) => alert.kind)).toEqual([AUTO_CHECK_ALERT])
+  })
+
+  it("a customer's ad with a claims agree fail is delivered failed, never remade (ENG-2226)", async () => {
+    const h = harness({ staff: false, reviews: () => review(['claims']) })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['failed'])
+    expect(h.starts).toEqual([])
+    expect(h.db.remakeRows).toEqual([])
+    expect(h.db.rows.get(AD)!.result?.failed).toEqual(['claims'])
+  })
+
   it('keeps the prompt within the 5000-character limit', () => {
     const long = { prompt: 'x'.repeat(5000) }
     const fixed = inputWithFix(long, 1, [{ check: 'hook', fix: 'Open on the product.' }])

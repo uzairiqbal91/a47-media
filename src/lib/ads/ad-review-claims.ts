@@ -7,7 +7,8 @@
  * names each pair that cannot both be true. Code decides the verdict from that list. It never judges
  * whether a claim is true, only whether two of the ad's own claims disagree.
  *
- * It only warns while `CLAIMS_FAILS` is off (the default), like every new check.
+ * A conflict fails the ad while `CLAIMS_FAILS` is on (Andre, 28 Nov). The failed ad is held for a person,
+ * never remade automatically (`PERSON_CHECKS` in `auto-check-ad.ts`).
  *
  * Pure: no database, network or Node code.
  */
@@ -64,7 +65,7 @@ const said = (c: Claim) => `"${words(c.text)}" (${c.where === 'spoken' ? 'said' 
 /**
  * ENG-2226 claims agree. The verdict comes from the listed conflicts, not from the model's opinion.
  * - No answer: skipped. A missing answer is never a fail.
- * - A conflict: warns while `CLAIMS_FAILS` is off, fails with it on. The reason quotes both claims.
+ * - A conflict: fails while `CLAIMS_FAILS` is on, warns with it off. The reason quotes both claims.
  * - No conflict and no claim: skipped, nothing to compare. No conflict with claims: pass.
  * On a file with no audio track nothing is spoken, so a spoken claim the model reports is dropped.
  */
