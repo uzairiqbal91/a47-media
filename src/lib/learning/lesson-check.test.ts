@@ -44,6 +44,7 @@ import {
   type LessonCheckRecord,
 } from './lesson-check'
 import { carouselCoverHeadline } from '@/lib/content/article-title'
+import { duplicatesAnEarlierHeadline } from '@/lib/content/carousel-copy-fit'
 import type { WorkspaceLesson } from './types'
 
 // Production d7f22888 (22 Sep): instructions ended "No hashtags." and the caption still ended so.
@@ -1286,5 +1287,26 @@ describe('ENG-2449 — the rewrite never gives a slide another slide\'s headline
     }
     const out = applyLessonRewrite(copy, { slides: [{ n: 1, headline: 'Who gets the payment' }] }, { allowSlides: true })
     expect((out.copy.slides as Array<{ content: Record<string, string> }>)[0].content.headline).toBe('Who gets the payment')
+  })
+})
+
+describe('ENG-2457 — stripping a ban never makes two slides\' headlines a new repeat', () => {
+  // The follow-up PR #2890 left open: could a strip leave two headlines the same? A slide's ban keeps every word (a
+  // hashtag keeps its word; a "!" or an emoji is no word), and repeats are judged by words (`duplicatesAnEarlierHeadline`),
+  // so two headlines are a repeat after the strip exactly when they were before. This pins it: a change to either breaks here.
+  const NO_EMOJI = lesson({ id: 'l-emoji', text: 'No emoji.', targets: ['copy'], bans: [{ field: 'all', pattern: 'emoji' }] })
+  const pairs: Array<[string, string]> = [
+    ['Sharjah wins big!', 'Sharjah wins big'],
+    ['Sharjah wins big 🚀', 'Sharjah wins big'],
+    ['Sharjah wins the #Final', 'Sharjah wins the Final'],
+    ['🚀 Big night for #Sharjah!', 'Big night for Sharjah'],
+    ['Wins! 🎉', 'The crowd stayed late'],
+    ['#Sharjah', 'Sharjah fans'],
+  ]
+  it.each(pairs)('"%s" beside "%s": a repeat after the strip only if before', (first, second) => {
+    const deck = { caption: 'A calm caption.', slides: [{ position: 1, content: { headline: first, body: 'One.' } }, { position: 2, content: { headline: second, body: 'Two.' } }] }
+    const { copy } = applyLessonBans(deck, [NO_EXCLAMATIONS, NO_EMOJI, HASHTAG_BAN])
+    const after = (copy.slides as Array<{ content: Record<string, string> }>).map((slide) => slide.content.headline)
+    expect(duplicatesAnEarlierHeadline(after[0], [after[1]])).toBe(duplicatesAnEarlierHeadline(first, [second]))
   })
 })
