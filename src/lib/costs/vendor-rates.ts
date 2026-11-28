@@ -272,6 +272,8 @@ export const IMAGE_RATES = {
   seedreamEdit: listFromOurCost(0.097, BYTEPLUS_TAX_MULTIPLIER),
   nanoBananaPro: listFromOurCost(0.161, GOOGLE_TAX_MULTIPLIER),
   nanoBananaFlash: listFromOurCost(0.072, GOOGLE_TAX_MULTIPLIER),
+  // ENG-2445 — a 2K Nano Banana Flash image: Google lists $0.101 against $0.067 at 1K, scaled the same way.
+  nanoBananaFlash2K: listFromOurCost(0.1085, GOOGLE_TAX_MULTIPLIER),
 } as const
 
 export function priceImages(

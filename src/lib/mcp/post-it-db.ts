@@ -6,7 +6,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { carouselCanvasMatchesFeedFrame } from '@/lib/content/carousel-render-contract'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
-import { NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
+import { NAMED_PERSON_PAGE_PORTRAIT, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
 import { brandImageGenerationId, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { adPostCaptions, mirroredAdGenerationId, saveAdPostCaption } from '@/lib/social/ad-post-caption'
 import { loadCaptionRules, POST_IT_CAPTION_OLD_VERSION, POST_IT_CAPTION_POSTED, POST_IT_CAPTION_REJECTED, POST_IT_CAPTION_UNAVAILABLE } from '@/lib/mcp/post-it-caption'
@@ -118,11 +118,12 @@ function fromRow(row: ApprovalRow): ApprovalRecord {
 type DraftScan = { posts: ReadyPost[]; pending: number; skipped: number; busy: number }
 
 /** ENG-2231 / ENG-2385 — which of the preview's person lines a piece's slide checks ask for. */
-export function postItPersonChecks(codes: readonly string[] | undefined): Pick<ReadyPost, 'personLikeness' | 'personPortrait' | 'personShortName'> {
+export function postItPersonChecks(codes: readonly string[] | undefined): Pick<ReadyPost, 'personLikeness' | 'personPortrait' | 'personShortName' | 'personPagePortrait'> {
   return {
     ...(codes?.includes(AI_PERSON_LIKENESS_CODE) ? { personLikeness: true as const } : {}),
     ...(codes?.includes(NAMED_PERSON_PORTRAIT) ? { personPortrait: true as const } : {}),
     ...(codes?.includes(PERSON_NAMED_BY_SHORT_NAME) ? { personShortName: true as const } : {}),
+    ...(codes?.includes(NAMED_PERSON_PAGE_PORTRAIT) ? { personPagePortrait: true as const } : {}),
   }
 }
 

@@ -6,6 +6,11 @@ import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract
 
 /** ENG-2326 — the painter's side: the brand's product photo is CONTENT, painted into a picture that is still checked. */
 const mocks = vi.hoisted(() => ({ context: vi.fn(), paint: vi.fn(), complete: vi.fn(), probe: vi.fn(), words: vi.fn(), plan: vi.fn(), repeats: vi.fn() }))
+// ENG-2444 — the picture brief is a model call: these renders run without one.
+vi.mock('@/lib/content/carousel-picture-brief', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-picture-brief')>()),
+  planCarouselPictureBriefs: async () => ({ status: 'skipped', briefs: [] }),
+}))
 vi.mock('@/lib/content/carousel-picture-plan', () => ({ planCarouselPictures: mocks.plan }))
 vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
@@ -126,7 +131,9 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
       expect(paint.prompt).toContain('THE PICTURE SHOWS THE BRAND\'S OWN PRODUCT')
       expect(paint.closing).toContain('ANCHORED ON THE CONTENT PHOTO: orange Kettle & Co cold brew can')
       // ENG-2424 — any angle or part fits; never held to the photo's own side.
-      expect(paint.prompt).toContain('ANY VIEW THAT FITS')
+      expect(paint.prompt).toContain('ANY ANGLE THAT FITS')
+      // ENG-2421 — always the whole product, logo in view: never a close-up of a part.
+      expect(paint.prompt).toContain('ALWAYS THE WHOLE PRODUCT')
       expect(paint.prompt).not.toContain('SEEN FROM CONTENT\'S OWN SIDE')
     }
     // Which picture and why, on the slide's record and the deck's.

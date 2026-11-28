@@ -1271,7 +1271,7 @@ async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, reques
           : null
         return pasted
           ? { photo: pasted }
-          : await pickStoryPhoto({ service, newsId: page.newsId, headline: page.headline, body: page.body, sources: page.sources, searchOutside: budget >= PHOTO_SEARCH_BUDGET_MS })
+          : await pickStoryPhoto({ service, newsId: page.newsId, headline: page.headline, body: page.body, sources: page.sources, searchOutside: budget >= PHOTO_SEARCH_BUDGET_MS, workspaceId: row.client_workspace_id })
       })().catch(() => ({ photo: null, reason: 'The photos could not be checked just now, so this page shows text.' })),
       new Promise<typeof late>((resolve) => { timer = setTimeout(() => resolve(late), budget) }),
     ])

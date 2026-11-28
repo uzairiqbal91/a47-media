@@ -16,6 +16,7 @@ import {
   PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL,
   photoDHash,
   photoFitsWindow,
+  pickRunnerUps,
   photoUrlKey,
   rightPersonCheck,
   separateRepeatedScenes,
@@ -28,9 +29,18 @@ import {
   dealDeskThenOthers,
   placedPhotoOutlet,
   placedPhotoRecord,
+  barPersonRefusedElsewhere,
+  offDeskPairsWithoutPersonRefusals,
+  personOnNonPersonSlide,
+  personRefusals,
+  PERSON_ON_NON_PERSON_SLIDE,
+  PERSON_REFUSED_ON_ANOTHER_SLIDE,
+  PHOTO_IS_COLLAGE,
+  PHOTO_SHOWS_VIOLENCE,
+  type PhotoDeskRecord,
 } from '@/lib/content/carousel-photo-desk'
 import { assignCarouselImages, type CarouselImageAnalysis, type CarouselImageAssignment, type CarouselImageCandidate, type CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
-import { carouselEntityKey, PERSON_NAMED_BY_SHORT_NAME, readableAddress, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
+import { carouselEntityKey, pagePortraitPersonInPart, PERSON_NAMED_BY_SHORT_NAME, readableAddress, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 
 /** A deterministic photo-like frame: fine texture over broad shapes, so it has real detail. */
 async function texturedPhoto(width: number, height: number, seed = 3): Promise<Buffer> {
@@ -88,6 +98,29 @@ describe('ENG-891 — the photo desk\'s measurements', () => {
     })
     expect(verdict(small).checks.sharpness).toMatchObject({ score: 500, pass: true, window: '540x400' })
     expect(verdict(WINDOW).checks.sharpness).toMatchObject({ score: 10, pass: false })
+  })
+
+  it('ENG-2445 — a mended photo needing no enlargement is not held to the sharpness bar; enlarged again, or not mended, it is', () => {
+    const soft = { width: 2048, height: 2048, dhash: '0', sharpness: 30, window: WINDOW, coverScale: 0.53 }
+    const check = (photoFix: boolean, measurement = soft, fix: { recipe: 'clean' | 'upscale'; soft?: boolean } = { recipe: 'clean' }) => checkPhotoForSlide({
+      slidePosition: 1,
+      candidate: { id: 'p-fixed', imageUrl: 'https://store.example/p.jpg', sourceUrl: 'https://news.example/p', ...(photoFix ? { photoFix: { ...fix, from: 'p', originalImageUrl: 'https://cdn.example/p.jpg' } } : {}) },
+      score: { totalScore: 0.8, entityMatch: 0.3 },
+      analysis: undefined,
+      measurement,
+      requirement: undefined,
+      minScore: 0.5,
+    })
+    expect(check(true).checks.sharpness).toMatchObject({ score: 30, pass: true, mended: true })
+    expect(check(true).failed).not.toContain('sharpness')
+    expect(check(false).failed).toContain('sharpness')
+    expect(check(true, { ...soft, width: 900, height: 900 }).failed).toContain('sharpness')
+    // Review of #2881 — an enlargement of a small photo that was sharp enough is exempt too; a mend of a SOFT original
+    // (either recipe) still has to clear the bar; and a mend the slide enlarges even slightly (1076 px in 1080) is held.
+    expect(check(true, soft, { recipe: 'upscale' }).failed).not.toContain('sharpness')
+    expect(check(true, soft, { recipe: 'upscale', soft: true }).failed).toContain('sharpness')
+    expect(check(true, soft, { recipe: 'clean', soft: true }).failed).toContain('sharpness')
+    expect(check(true, { ...soft, width: 1076, height: 1076 }).failed).toContain('sharpness')
   })
 
   it('a 64-bit dHash sees the same photo re-encoded or resized as a duplicate, and another photo as not', async () => {
@@ -208,6 +241,23 @@ describe('ENG-891 — right person', () => {
       .toEqual({ pass: false, code: 'page_text_does_not_name_person' })
     expect(rightPersonCheck({ requirement: named, analysis: { entities: ['Hamdan bin Mohammed'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Sheikh Mohammed bin Rashid', namedPersonPortrait: true }))
       .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
+  })
+
+  it('ENG-2444 — a portrait its page names (nothing read off it) passes, held, only when its page names the person', () => {
+    const unnamed = { entities: [], depictsIdentifiablePeople: true }
+    expect(rightPersonCheck({ requirement: named, analysis: unnamed, entityMatch: 0, pageText: 'Sheikh Mohammed bin Rashid - The Business Year', namedPersonPagePortrait: true }))
+      .toEqual({ pass: true, code: 'named_person_page_portrait' })
+    expect(rightPersonCheck({ requirement: named, analysis: unnamed, entityMatch: 0, pageText: 'A portrait', namedPersonPagePortrait: true }))
+      .toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    // Without the gate's pass, the same frame is refused as before.
+    expect(rightPersonCheck({ requirement: named, analysis: unnamed, entityMatch: 0, pageText: 'Sheikh Mohammed bin Rashid - The Business Year' }))
+      .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
+  })
+
+  it('ENG-2444 — a page portrait is dealt as a portrait: held back from a photo a slide elsewhere takes, and covering no slide for a search', () => {
+    const page = (slidePosition: number, candidateId: string) => ({ slidePosition, candidateId, reasonCodes: ['named_person_page_portrait'] })
+    expect(withPortraitsOffPhotos([page(2, 'place'), page(2, 'face')], (id) => id, new Set(['place']))).toEqual([page(2, 'face')])
+    expect(slidesWithTheirOwnPhoto([{ slidePosition: 1, reasonCodes: ['exact_named_entity_match'] }, { slidePosition: 2, reasonCodes: ['named_person_page_portrait'] }])).toEqual([1])
   })
 
   it('ENG-2402 — a portrait is held back only from a photo, or a copy of one, that a slide dealt elsewhere takes', () => {
@@ -567,7 +617,7 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
       requirements: [generic(3)],
       minScore: 0.5,
       screened: [
-        { slidePosition: 3, candidateId: 'person', why: ['depicts_unverified_person'] },
+        { slidePosition: 3, candidateId: 'person', why: ['depicts_different_person_than_named'] },
         { slidePosition: 3, candidateId: 'weak', why: ['match_score_below_bar:0.31'] },
         { slidePosition: 4, candidateId: 'weak', why: ['match_score_below_bar:0.2'] },
       ],
@@ -578,10 +628,77 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
       rejected: [],
       screened_out: 2,
       screened: [
-        { candidate_id: 'person', source_url: 'https://news.example/person', why: ['depicts_unverified_person'] },
+        { candidate_id: 'person', source_url: 'https://news.example/person', why: ['depicts_different_person_than_named'] },
         { candidate_id: 'weak', source_url: 'https://news.example/weak', why: ['match_score_below_bar:0.31'] },
       ],
     })
+  })
+  it('ENG-2444 — a named-person slide\'s refused photos of people say what the matcher read, listed first (staging cdd9b9aa)', () => {
+    // The Business Year's page for Mattar Al Tayer, as Google gave it on 27 Nov: its large images are other interviewees.
+    const page = 'https://thebusinessyear.com/interview/mattar-al-tayer/?srsltid=AY6E962KRhAEndmAy_B40ClV1pqo_PdUK9V3uzxjbuVPUwZLgyRtuES8'
+    const mattar: CarouselSubjectRequirement = {
+      position: 2, kind: 'named_person', protectedEntities: ['Ministry', 'Energy', 'Al Nahda', 'Mattar Al Tayer'], identityEntities: ['Mattar Al Tayer'],
+      storyEntities: ['Mattar Al Tayer'], requiresExactEvent: false, reasonCodes: [],
+    }
+    const stranger = { ...candidate('google-2-2'), sourceUrl: page }
+    const reading: CarouselSlideImageScore = {
+      slidePosition: 2, candidateId: 'google-2-2', semanticRelevance: 0.1, entityMatch: 0, sameEvent: false, totalScore: 0.12,
+      namedPortraitReading: 0, rationale: 'This person is not Mattar Al Tayer.', reasonCodes: ['identity_evidence_unavailable'],
+    }
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 2, headline: 'Mattar Al Tayer’s RTA connection' }],
+      candidates: [candidate('road'), stranger],
+      eligible: [],
+      analyses: [analysis('road', { depictsIdentifiablePeople: false, prominentPeople: 0 }), analysis('google-2-2', { entities: [], depictsIdentifiablePeople: true, prominentPeople: 1 })],
+      measurements: new Map(),
+      windowFor: () => WINDOW,
+      requirements: [mattar],
+      minScore: 0.5,
+      scores: [reading],
+      screened: [
+        { slidePosition: 2, candidateId: 'road', why: ['match_score_below_bar:0.15'] },
+        { slidePosition: 2, candidateId: 'google-2-2', why: ['identity_evidence_unavailable'] },
+      ],
+    })
+    const record = result.records.get(2) as Extract<PhotoDeskRecord, { outcome: 'no_photo_passed' }>
+    expect(record.screened).toEqual([
+      {
+        candidate_id: 'google-2-2', source_url: page, why: ['identity_evidence_unavailable'],
+        reading: { entities: [], prominent_people: 1, identifiable_people: true, entity_match: 0, named_portrait: 0, rationale: 'This person is not Mattar Al Tayer.' },
+      },
+      { candidate_id: 'road', source_url: 'https://news.example/road', why: ['match_score_below_bar:0.15'] },
+    ])
+  })
+
+  it('ENG-2444 review — refused photos the desk checked list people first too; a long reason is cut by characters; a pre-gate portrait is only a candidate', () => {
+    const mattar: CarouselSubjectRequirement = {
+      position: 2, kind: 'named_person', protectedEntities: ['Mattar Al Tayer'], identityEntities: ['Mattar Al Tayer'],
+      storyEntities: ['Mattar Al Tayer'], requiresExactEvent: false, reasonCodes: [],
+    }
+    // Emoji take two UTF-16 units: a cut by units would keep fewer characters, or split one.
+    const reason = '😀 ليس هو '.repeat(40)
+    const pair = (candidateId: string, over: Partial<CarouselSlideImageScore> = {}): CarouselSlideImageScore => ({
+      slidePosition: 2, candidateId, semanticRelevance: 0.2, entityMatch: 0, sameEvent: false, totalScore: 0.2, rationale: '', reasonCodes: [], ...over,
+    })
+    const scores = [pair('road-1'), pair('road-2'), pair('road-3'), pair('road-4'), pair('face', { namedPortrait: true, namedPortraitReading: 0.9, rationale: reason })]
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 2, headline: 'Mattar Al Tayer' }],
+      candidates: ['road-1', 'road-2', 'road-3', 'road-4', 'face'].map((id) => candidate(id)),
+      eligible: scores,
+      analyses: [...['road-1', 'road-2', 'road-3', 'road-4'].map((id) => analysis(id, { depictsIdentifiablePeople: false, prominentPeople: 0 })), analysis('face', { entities: [], depictsIdentifiablePeople: true, prominentPeople: 1 })],
+      measurements: new Map(),
+      windowFor: () => WINDOW,
+      requirements: [mattar],
+      minScore: 0.5,
+      scores,
+    })
+    const record = result.records.get(2) as Extract<PhotoDeskRecord, { outcome: 'no_photo_passed' }>
+    expect(record.rejected.map((entry) => entry.candidate_id)).toEqual(['face', 'road-1', 'road-2', 'road-3'])
+    const reading = record.rejected[0].reading!
+    expect(reading).toMatchObject({ named_portrait: 0.9, portrait_candidate: true })
+    expect(reading).not.toHaveProperty('portrait')
+    expect(Array.from(reading.rationale!)).toHaveLength(200)
+    expect(reading.rationale).toBe(Array.from(reason).slice(0, 200).join(''))
   })
 })
 
@@ -1028,6 +1145,16 @@ describe('ENG-1893 — a several-panel slide takes further photos the desk passe
   })
 })
 
+describe('ENG-2444 — a page portrait records the second site that confirmed it', () => {
+  it('records the other photo and its site; any other placement records none', () => {
+    const assignment = { candidateId: 'visual-search-image-google-2-2', totalScore: 0.63, semanticRelevance: 0.7, entityMatch: 0, sameEvent: false }
+    const candidate = { sourceUrl: 'https://thebusinessyear.com/interview/mattar-al-tayer/', imageUrl: 'https://tbywordpress.s3.eu-west-2.amazonaws.com/m.jpg', outlet: 'The Business Year' }
+    const record = placedPhotoRecord({ assignment: { ...assignment, corroboratedBy: { candidateId: 'visual-search-image-google-2-5', site: 'gulfnews.com' } }, candidate, verdict: undefined })
+    expect(record).toMatchObject({ corroborated_by: { candidate_id: 'visual-search-image-google-2-5', site: 'gulfnews.com' } })
+    expect(placedPhotoRecord({ assignment, candidate, verdict: undefined })).not.toHaveProperty('corroborated_by')
+  })
+})
+
 describe('ENG-1978 — a placed photo always records the outlet it is credited to', () => {
   const assignment = { candidateId: 'verified-source-image-2', totalScore: 0.71, semanticRelevance: 0.8, entityMatch: 1, sameEvent: false }
   const cited = {
@@ -1276,5 +1403,429 @@ describe('ENG-2402 — the desk takes the same strict short name on an ordinary 
     expect(check(theWeek, ['Rupa Biswas'], two)).toEqual({ pass: false, code: 'page_text_does_not_name_person' })
     // Her whole name on the page still stands, as before.
     expect(check('Rupa Biswas Sen at home', ['Rupa Biswas Sen'], two).pass).toBe(true)
+  })
+})
+
+describe('ENG-2444 phase 2b — one person check for the whole carousel, people only where a slide is about people, no collages', () => {
+  const WIN = { width: 1080, height: 950 }
+  const rupa = 'Rupa Biswas Sen'
+  const measurement = (dhash: string): CandidatePhotoMeasurement => ({ width: 1600, height: 1067, dhash, sharpness: 800, window: WIN, coverScale: 0.89 })
+  const analysis = (candidateId: string, over: Partial<CarouselImageAnalysis> = {}): CarouselImageAnalysis => ({
+    candidateId, visualSummary: '', subjects: ['woman'], entities: [], depictsIdentifiablePeople: true, prominentPeople: 1,
+    textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false, ...over,
+  })
+  const candidate = (id: string, over: Partial<CarouselImageCandidate & { pageText: string }> = {}) => ({
+    id, imageUrl: `https://cdn.example/${id}.jpg`, sourceUrl: `https://news.example/${id}`, pageText: `${rupa} at the launch`, ...over,
+  })
+  const score = (slidePosition: number, candidateId: string, totalScore: number, entityMatch = 0.3): CarouselSlideImageScore => ({
+    slidePosition, candidateId, semanticRelevance: totalScore, entityMatch, sameEvent: false, totalScore, rationale: '', reasonCodes: [],
+  })
+  const generic = (position: number): CarouselSubjectRequirement => ({ position, kind: 'generic', protectedEntities: [], storyEntities: [rupa], requiresExactEvent: false, reasonCodes: [] })
+  const named = (position: number): CarouselSubjectRequirement => ({
+    position, kind: 'named_person', protectedEntities: [rupa], identityEntities: [rupa], storyEntities: [rupa], requiresExactEvent: false, reasonCodes: [],
+  })
+  const dhashes = ['0000000000000000', 'ffffffffffffffff', '0f0f0f0f0f0f0f0f', 'f0f0f0f0f0f0f0f0', '00ff00ff00ff00ff']
+  const desk = (params: {
+    ids: string[]
+    eligible: CarouselSlideImageScore[]
+    requirements: CarouselSubjectRequirement[]
+    analyses?: CarouselImageAnalysis[]
+    candidates?: Array<ReturnType<typeof candidate>>
+    screened?: Array<{ slidePosition: number; candidateId: string; why: string[] }>
+    briefKindFor?: (position: number) => 'person' | 'scene' | 'event' | 'object' | 'abstract' | undefined
+    isOperatorCandidate?: (candidate: CarouselImageCandidate) => boolean
+  }) => assignWithPhotoDesk({
+    slides: params.requirements.map((requirement) => ({ position: requirement.position, headline: `s${requirement.position}` })),
+    candidates: params.candidates ?? params.ids.map((id) => candidate(id)),
+    eligible: params.eligible,
+    analyses: params.analyses ?? params.ids.map((id) => analysis(id)),
+    measurements: new Map(params.ids.map((id, index) => [id, measurement(dhashes[index])])),
+    windowFor: () => WIN,
+    requirements: params.requirements,
+    minScore: 0.5,
+    ...(params.screened ? { screened: params.screened } : {}),
+    ...(params.briefKindFor ? { briefKindFor: params.briefKindFor } : {}),
+    ...(params.isOperatorCandidate ? { isOperatorCandidate: params.isOperatorCandidate } : {}),
+  })
+
+  it('review: a photo only NOT CONFIRMED as slide 1\'s person is not barred elsewhere (GTA 6 slide 6 is a person brief now: its own check runs)', () => {
+    const result = desk({ ids: ['crowd'], requirements: [named(1), generic(6)], eligible: [score(1, 'crowd', 0.9), score(6, 'crowd', 0.8)] })
+    expect(result.verdicts.find((verdict) => verdict.slidePosition === 1)).toMatchObject({ pass: false, checks: { right_person: 'matcher_does_not_confirm_person' } })
+    expect(result.personRefused.size).toBe(0)
+    expect(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId])).toEqual([[6, 'crowd']])
+  })
+
+  it('a different-person finding bars the photo on every slide, but a named-person slide whose own check passes it as them', () => {
+    const screened = [{ slidePosition: 1, candidateId: 'gulf', why: ['requires_named_person_photo', 'depicts_different_person_than_named'] }]
+    const result = desk({
+      ids: ['gulf'],
+      analyses: [analysis('gulf', { entities: [rupa] })],
+      requirements: [named(1), named(3), generic(6)],
+      eligible: [score(3, 'gulf', 0.85, 0.9), score(6, 'gulf', 0.8)],
+      screened,
+    })
+    expect(result.personRefused.get('gulf')).toEqual({ slide: 1, code: 'depicts_different_person_than_named' })
+    expect(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId])).toEqual([[3, 'gulf']])
+    expect(result.verdicts.find((verdict) => verdict.slidePosition === 6)?.failed).toEqual([PERSON_REFUSED_ON_ANOTHER_SLIDE])
+  })
+
+  it('Sharjah (prod 56058ac4): a gate refusal about who (a different person) bars the photo from the beneficiaries slide', () => {
+    const screened = [{ slidePosition: 2, candidateId: 'ruler', why: ['requires_named_person_photo', 'depicts_different_person_than_named'] }]
+    const result = desk({ ids: ['ruler'], requirements: [named(2), generic(3)], eligible: [score(3, 'ruler', 0.8)], screened })
+    expect(result.assignments).toEqual([])
+    expect(result.records.get(3)).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'ruler', person_refused_on: { slide: 2, code: 'depicts_different_person_than_named' } }] })
+  })
+
+  it('a refusal that is not about who (size, another occasion, an unconfirmed event, a stranger beside them) bars nothing', () => {
+    const screened = ['photo_from_another_occasion', 'exact_event_not_confirmed', 'unnamed_person_in_frame', 'match_score_below_bar:0.4']
+      .map((why, index) => ({ slidePosition: 1, candidateId: `p${index}`, why: [why] }))
+    expect(personRefusals({ verdicts: [], screened, showsPerson: () => true }).size).toBe(0)
+    const sizeOnly = { slidePosition: 1, candidateId: 'small', failed: ['size' as const], checks: { right_person: 'page_text_and_matcher_agree' } }
+    expect(personRefusals({ verdicts: [sizeOnly], showsPerson: () => true }).size).toBe(0)
+  })
+
+  it('a frame with no one in it, the operator\'s photo and the deck\'s own video stills are never barred', () => {
+    const screened = ['empty', 'mine', 'video-still-1'].map((candidateId) => ({ slidePosition: 1, candidateId, why: ['depicts_different_person_than_named'] }))
+    const refusals = personRefusals({
+      verdicts: [],
+      screened,
+      showsPerson: (id) => id !== 'empty',
+      exempt: (id) => id === 'mine' || id.startsWith('video-still-'),
+    })
+    expect(refusals.size).toBe(0)
+    // In the desk: an operator photo refused on slide 1 is still theirs on slide 2.
+    const result = desk({
+      ids: ['mine'],
+      requirements: [named(1), generic(2)],
+      eligible: [score(1, 'mine', 0.9), score(2, 'mine', 0.8)],
+      isOperatorCandidate: (entry) => entry.id === 'mine',
+    })
+    expect(result.personRefused.size).toBe(0)
+  })
+
+  it('barPersonRefusedElsewhere leaves the refusing slide and a slide already failing right_person as they are', () => {
+    const verdicts = [
+      { slidePosition: 1, candidateId: 'a', pass: false, failed: ['right_person' as const], checks: { right_person: 'matcher_does_not_confirm_person' } },
+      { slidePosition: 2, candidateId: 'a', pass: false, failed: ['right_person' as const], checks: { right_person: 'page_text_does_not_name_person' } },
+      { slidePosition: 3, candidateId: 'a', pass: true, failed: [], checks: { right_person: 'no_person_named' } },
+    ]
+    const out = barPersonRefusedElsewhere({ verdicts, refusals: new Map([['a', { slide: 1, code: 'matcher_does_not_confirm_person' }]]), requirementFor: () => ({ kind: 'generic' }) })
+    expect(out.slice(0, 2)).toEqual(verdicts.slice(0, 2))
+    expect(out[2]).toMatchObject({ pass: false, failed: [PERSON_REFUSED_ON_ANOTHER_SLIDE], checks: { [PERSON_REFUSED_ON_ANOTHER_SLIDE]: { slide: 1 } } })
+  })
+
+  it('a photo of a person is refused on a slide that names no one and whose brief is of something else', () => {
+    const person = analysis('p')
+    const empty = analysis('e', { depictsIdentifiablePeople: false, prominentPeople: 0 })
+    expect(personOnNonPersonSlide({ requirement: generic(2), briefKind: 'object', analysis: person })).toBe(true)
+    expect(personOnNonPersonSlide({ requirement: generic(2), briefKind: 'abstract', analysis: analysis('q', { depictsIdentifiablePeople: false, prominentPeople: 2 }) })).toBe(true)
+    for (const briefKind of ['person', 'scene', 'event', undefined] as const) {
+      expect(personOnNonPersonSlide({ requirement: generic(2), briefKind, analysis: person })).toBe(false)
+    }
+    expect(personOnNonPersonSlide({ requirement: named(2), briefKind: 'object', analysis: person })).toBe(false)
+    expect(personOnNonPersonSlide({ requirement: generic(2), briefKind: 'object', analysis: empty })).toBe(false)
+    const result = desk({
+      ids: ['p', 'video-still-1'],
+      candidates: [candidate('p'), candidate('video-still-1', { sourceUrl: 'https://youtu.be/D76BdIPTfGw?t=40' })],
+      requirements: [generic(2), generic(3)],
+      eligible: [score(2, 'p', 0.9), score(3, 'video-still-1', 0.9)],
+      briefKindFor: (position) => (position === 2 ? 'object' : 'abstract'),
+    })
+    expect(result.records.get(2)).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'p', failed: [PERSON_ON_NON_PERSON_SLIDE] }] })
+    // The deck's own video still is its story: placed.
+    expect(result.records.get(3)).toMatchObject({ outcome: 'placed', candidate_id: 'video-still-1' })
+  })
+
+  it('a collage is refused for every slide; the operator\'s own is kept, its check recorded', () => {
+    const check = (operatorSupplied: boolean) => checkPhotoForSlide({
+      slidePosition: 1,
+      candidate: candidate('grid'),
+      score: { totalScore: 0.9, entityMatch: 0.9 },
+      analysis: analysis('grid', { depictsIdentifiablePeople: false, prominentPeople: 0, collage: true }),
+      measurement: measurement(dhashes[0]),
+      window: WIN,
+      requirement: generic(1),
+      minScore: 0.5,
+      operatorSupplied,
+    })
+    expect(check(false)).toMatchObject({ pass: false, failed: [PHOTO_IS_COLLAGE], checks: { collage: true } })
+    expect(check(true)).toMatchObject({ pass: true, failed: [PHOTO_IS_COLLAGE] })
+    const placed = desk({ ids: ['one'], analyses: [analysis('one', { depictsIdentifiablePeople: false, prominentPeople: 0 })], requirements: [generic(1)], eligible: [score(1, 'one', 0.9)] })
+    expect(placed.records.get(1)).toMatchObject({ outcome: 'placed', checks: { collage: false } })
+    expect((placed.records.get(1) as { checks_passed: string[] }).checks_passed).toEqual(expect.arrayContaining([PHOTO_IS_COLLAGE, PERSON_ON_NON_PERSON_SLIDE, PERSON_REFUSED_ON_ANOTHER_SLIDE]))
+  })
+
+  it('off the desk: a photo refused elsewhere for who it shows is dropped, unless the gate passed it on a named slide; people stay off a slide about something else', () => {
+    const scores = [score(4, 'gulf', 0.8), score(5, 'gulf', 0.8), score(4, 'other', 0.8), score(6, 'p', 0.8), score(6, 'video-still-2', 0.8)]
+    const kept = offDeskPairsWithoutPersonRefusals({
+      scores,
+      gateResults: [{ slidePosition: 5, candidateId: 'gulf', passed: true }],
+      refusals: new Map([['gulf', { slide: 1, code: 'matcher_does_not_confirm_person' }]]),
+      requirementFor: (position) => (position === 5 ? named(5) : generic(position)),
+      briefKindFor: (position) => (position === 6 ? 'object' : undefined),
+      analysisFor: (id) => analysis(id),
+      exempt: (id) => id.startsWith('video-still-'),
+    })
+    expect(kept.map((entry) => `${entry.slidePosition}:${entry.candidateId}`)).toEqual(['5:gulf', '4:other', '6:video-still-2'])
+  })
+})
+
+describe('ENG-2444 2b review — only a wrong-person finding bars a photo from the whole carousel', () => {
+  it('an unverified, unsure or unreadable face is not barred elsewhere', () => {
+    const refusals = personRefusals({
+      verdicts: [],
+      screened: ['depicts_unverified_person', 'identity_confidence_below_threshold', 'identity_evidence_unavailable']
+        .map((why, index) => ({ slidePosition: 2, candidateId: `crowd-${index}`, why: [why] })),
+      showsPerson: () => true,
+    })
+    expect(refusals.size).toBe(0)
+  })
+})
+
+describe('ENG-2444 2b review — off the desk: collages refused, the operator\'s photos exempt', () => {
+  it('drops a collage pair and keeps an exempt one', () => {
+    const scores = [{ slidePosition: 2, candidateId: 'grid' }, { slidePosition: 2, candidateId: 'mine' }, { slidePosition: 2, candidateId: 'plain' }]
+    const kept = offDeskPairsWithoutPersonRefusals({
+      scores,
+      gateResults: [],
+      refusals: new Map(),
+      requirementFor: () => undefined,
+      briefKindFor: () => 'object',
+      analysisFor: (id) => (id === 'grid' || id === 'mine' ? { depictsIdentifiablePeople: true, prominentPeople: 1, collage: true } : { depictsIdentifiablePeople: false, prominentPeople: 0 }),
+      exempt: (id) => id === 'mine',
+    })
+    expect(kept.map((score) => score.candidateId)).toEqual(['mine', 'plain'])
+  })
+})
+
+describe('ENG-2444 phase 2c — violence is refused unless the brand allows game and film violence', () => {
+  const WIN = { width: 1080, height: 950 }
+  const measurement: CandidatePhotoMeasurement = { width: 1600, height: 1067, dhash: '0000000000000000', sharpness: 800, window: WIN, coverScale: 0.89 }
+  const analysis = (candidateId: string, over: Partial<CarouselImageAnalysis> = {}): CarouselImageAnalysis => ({
+    candidateId, visualSummary: 'a gunfight in a game', subjects: ['car'], entities: [], depictsIdentifiablePeople: false, prominentPeople: 0,
+    textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false, ...over,
+  })
+  const generic = { position: 1, kind: 'generic' as const, protectedEntities: [], storyEntities: [], requiresExactEvent: false, reasonCodes: [] }
+  const check = (params: { violence?: boolean; allowViolence?: boolean; operatorSupplied?: boolean }) => checkPhotoForSlide({
+    slidePosition: 1,
+    candidate: { id: 'gta', imageUrl: 'https://cdn.example/gta.jpg', sourceUrl: 'https://news.example/gta' },
+    score: { totalScore: 0.9, entityMatch: 0 },
+    analysis: analysis('gta', params.violence ? { violence: true } : {}),
+    measurement,
+    window: WIN,
+    requirement: generic,
+    minScore: 0.5,
+    ...(params.operatorSupplied ? { operatorSupplied: true } : {}),
+    ...(params.allowViolence ? { allowViolence: true } : {}),
+  })
+
+  it('refused with the `violence` check by default, passed with the brand\'s setting on, the operator\'s photo exempt', () => {
+    expect(check({ violence: true })).toMatchObject({ pass: false, failed: [PHOTO_SHOWS_VIOLENCE], checks: { violence: true } })
+    expect(check({ violence: true, allowViolence: true })).toMatchObject({ pass: true, failed: [], checks: { violence: true } })
+    expect(check({ violence: true, operatorSupplied: true })).toMatchObject({ pass: true })
+    // Unread (an older reply) is not violence.
+    expect(check({})).toMatchObject({ pass: true, checks: { violence: false } })
+  })
+
+  it('the desk deals with the setting, and off the desk a violent pair is dropped unless allowed or exempt', () => {
+    const deal = (allowViolence: boolean) => assignWithPhotoDesk({
+      slides: [{ position: 1, headline: 's1' }],
+      candidates: [{ id: 'gta', imageUrl: 'https://cdn.example/gta.jpg', sourceUrl: 'https://news.example/gta' }],
+      eligible: [{ slidePosition: 1, candidateId: 'gta', semanticRelevance: 0.9, entityMatch: 0, sameEvent: false, totalScore: 0.9, rationale: '', reasonCodes: [] }],
+      analyses: [analysis('gta', { violence: true })],
+      measurements: new Map([['gta', measurement]]),
+      windowFor: () => WIN,
+      requirements: [generic],
+      minScore: 0.5,
+      ...(allowViolence ? { allowViolence: true } : {}),
+    })
+    expect(deal(false).records.get(1)).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'gta', failed: [PHOTO_SHOWS_VIOLENCE] }] })
+    expect(deal(true).records.get(1)).toMatchObject({ outcome: 'placed', candidate_id: 'gta' })
+    const off = (allowViolence?: boolean) => offDeskPairsWithoutPersonRefusals({
+      scores: [{ slidePosition: 2, candidateId: 'gta' }, { slidePosition: 2, candidateId: 'mine' }, { slidePosition: 2, candidateId: 'video-still-1' }, { slidePosition: 2, candidateId: 'plain' }],
+      gateResults: [],
+      refusals: new Map(),
+      requirementFor: () => undefined,
+      analysisFor: (id) => ({ depictsIdentifiablePeople: false, prominentPeople: 0, ...(id === 'plain' ? {} : { violence: true }) }),
+      // A video still is exempt from the person checks, never from violence; only the operator's photo is.
+      exempt: (id) => id === 'mine' || id === 'video-still-1',
+      operatorPhoto: (id) => id === 'mine',
+      ...(allowViolence ? { allowViolence } : {}),
+    }).map((score) => score.candidateId)
+    expect(off()).toEqual(['mine', 'plain'])
+    expect(off(true)).toEqual(['gta', 'mine', 'video-still-1', 'plain'])
+    const still = offDeskPairsWithoutPersonRefusals({
+      scores: [{ slidePosition: 2, candidateId: 'video-still-1' }, { slidePosition: 2, candidateId: 'unknown' }],
+      gateResults: [],
+      refusals: new Map(),
+      requirementFor: () => undefined,
+      analysisFor: () => ({ depictsIdentifiablePeople: false, prominentPeople: 0, violence: true }),
+      exempt: () => true,
+      operatorPhoto: () => false,
+    })
+    expect(still).toEqual([])
+  })
+})
+
+describe('ENG-2447 — the photos a slide offers as one-tap swaps', () => {
+  const verdict = (candidateId: string, pass = true, rightPerson = 'no_person_named') => ({ slidePosition: 2, candidateId, pass, checks: { right_person: rightPerson } })
+  const scores: Record<string, { total: number; codes: string[] }> = {
+    placed: { total: 0.9, codes: [] }, a: { total: 0.6, codes: [] }, b: { total: 0.8, codes: [] }, copyOfB: { total: 0.79, codes: [] },
+    c: { total: 0.7, codes: [] }, d: { total: 0.65, codes: [] }, portrait: { total: 0.95, codes: ['named_person_portrait'] },
+    shortName: { total: 0.95, codes: [] }, elsewhere: { total: 0.99, codes: [] }, operator: { total: 0.99, codes: [] }, refused: { total: 0.99, codes: [] },
+  }
+  it('the passed photos best first, at most three: never the placed photo or a copy, one on a slide, the operator\'s, a refused one or a person to check', () => {
+    const picks = pickRunnerUps({
+      position: 2,
+      placedId: 'placed',
+      verdicts: [
+        verdict('placed'), verdict('a'), verdict('b'), verdict('copyOfB'), verdict('c'), verdict('d'), verdict('portrait'),
+        verdict('shortName', true, 'person_named_by_short_name'), verdict('elsewhere'), verdict('operator'), verdict('refused', false),
+        { ...verdict('b'), slidePosition: 3 },
+      ],
+      scoreOf: (id) => scores[id],
+      groupOf: (id) => (id === 'copyOfB' ? 'b' : id),
+      taken: new Set(['elsewhere']),
+      excluded: (id) => id === 'operator',
+    })
+    expect(picks).toEqual(['b', 'c', 'd'])
+    // Review of #2887 — a copy of a photo another slide shows is never offered either.
+    const second = pickRunnerUps({
+      position: 2, placedId: 'placed', verdicts: [verdict('placed'), verdict('copyOfB'), verdict('c')],
+      scoreOf: (id) => scores[id], groupOf: (id) => (id === 'copyOfB' ? 'b' : id), taken: new Set(['b']), excluded: () => false,
+    })
+    expect(second).toEqual(['c'])
+  })
+})
+
+describe('ENG-2456 — real photos of a less-famous person (staging 067b6c43, Rupa Biswas Sen)', () => {
+  const rupa = 'Rupa Biswas Sen'
+  const slide1: CarouselSubjectRequirement = {
+    position: 1, kind: 'named_person', reasonCodes: [], requiresExactEvent: false,
+    identityEntities: [rupa], protectedEntities: [rupa, 'Aaj Shanibar', 'Worldwide FM', 'Disco Jazz'], storyEntities: [rupa, 'Aaj Shanibar', 'Worldwide FM', 'Disco Jazz', 'Mita Sen'],
+    entityKinds: { [carouselEntityKey(rupa)]: 'person', [carouselEntityKey('Aaj Shanibar')]: 'other', [carouselEntityKey('Worldwide FM')]: 'organization', [carouselEntityKey('Disco Jazz')]: 'other', [carouselEntityKey('Mita Sen')]: 'person' },
+  }
+  const analysis = (candidateId: string, over: Partial<CarouselImageAnalysis> = {}): CarouselImageAnalysis => ({
+    candidateId, visualSummary: '', subjects: ['woman'], entities: [], depictsIdentifiablePeople: true,
+    textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false, ...over,
+  })
+  const candidate = (id: string): CarouselImageCandidate => ({ id, imageUrl: `https://cdn.example/${id}.jpg`, sourceUrl: `https://news.example/${id}` })
+  const guardianTitle = 'From Bengal to boogie: Rupa Biswas, India\'s rediscovered disco diva | Disco | The Guardian'
+  const guardianPage = 'https://www.theguardian.com/music/2019/jun/21/from-bengal-to-boogie-rupa-biswas-indias-rediscovered-disco-diva'
+  const check = (pageText: string, sourceUrl: string, over: Partial<Parameters<typeof rightPersonCheck>[0]> = {}) => rightPersonCheck({
+    requirement: slide1, analysis: { entities: [rupa], depictsIdentifiablePeople: true }, entityMatch: 1, pageText, addresses: readableAddress(sourceUrl), ...over,
+  })
+
+  it('a page whose own words end the name ("Rupa Biswas, India\'s") is not refused by its address slugging the title on', () => {
+    expect(check(guardianTitle, guardianPage)).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    expect(check(guardianTitle, 'https://example.com/rupa-biswas-india-s-rediscovered-disco-diva')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+  })
+
+  it.each([
+    ['the address runs on into a word the page never shows after the name', 'Rupa Biswas, singer', 'https://example.com/people/rupa-biswas-roy'],
+    ['the page itself runs the name on', 'Rupa Biswas Roy, India\'s singer', 'https://example.com/rupa-biswas-roy-indias-singer'],
+    ['the page gives the rest of a name in brackets', 'Rupa Biswas (Roy) performs in Kolkata', 'https://example.com/rupa-biswas-roy-performs'],
+  ])('still refuses a short form when %s', (_, page, url) => {
+    expect(check(page, url).pass).toBe(false)
+  })
+
+  it('a name run on into a story thing\'s bracketed name is no more of the name (staging df982db7, The Week\'s file name)', () => {
+    const slide3: CarouselSubjectRequirement = {
+      ...slide1, position: 3, protectedEntities: ['Disco Jazz', rupa],
+      storyEntities: [rupa, 'Aaj Shanibar', 'Disco Jazz', 'Grand Theft Auto VI (GTA)'],
+      entityKinds: { ...slide1.entityKinds, [carouselEntityKey('Grand Theft Auto VI (GTA)')]: 'other' },
+    }
+    const theWeek = (image: string) => rightPersonCheck({
+      requirement: slide3, analysis: { entities: [rupa, 'Disco Jazz'], depictsIdentifiablePeople: true }, entityMatch: 1,
+      pageText: 'A song\'s 44-year wait: How Rupa Biswas went from a Salt Lake loft to GTA 6',
+      addresses: [readableAddress('https://www.theweek.in/leisure/society/2026/11/23/a-songs-44-year-wait-how-rupa-biswas-went-from-a-salt-lake-loft-to-gta-6.html'), readableAddress(image)].join(' . '),
+    })
+    expect(theWeek('https://img.theweek.in/content/dam/week/images/2026/11/23/Rupa-Biswas-gta-6-salil.jpg')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    expect(theWeek('https://img.theweek.in/content/dam/week/images/2026/11/23/Rupa-Biswas-grand-theft-auto-vi.jpg')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    // One word of the thing is not the thing: "Grand" alone may be a family name.
+    expect(theWeek('https://img.theweek.in/content/dam/week/images/2026/11/23/Rupa-Biswas-grand.jpg').pass).toBe(false)
+    expect(theWeek('https://img.theweek.in/content/dam/week/images/2026/11/23/Rupa-Biswas-roy.jpg').pass).toBe(false)
+  })
+
+  it('review — a bracketed name counts only as an abbreviation or a longer name, never a label or a family name', () => {
+    const withThing = (thing: string): CarouselSubjectRequirement => ({
+      ...slide1, storyEntities: [rupa, thing], entityKinds: { ...slide1.entityKinds, [carouselEntityKey(thing)]: 'organization' },
+    })
+    const at = (requirement: CarouselSubjectRequirement, image: string) => rightPersonCheck({
+      requirement, analysis: { entities: [rupa], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Rupa Biswas speaks', addresses: readableAddress(image),
+    }).pass
+    expect(at(withThing('Roy Records (Roy)'), 'https://cdn.example/rupa-biswas-roy.jpg')).toBe(false)
+    expect(at(withThing('Disco Records (album)'), 'https://cdn.example/rupa-biswas-album.jpg')).toBe(false)
+    expect(at(withThing('Saregama India (SIL)'), 'https://cdn.example/rupa-biswas-sil.jpg')).toBe(true)
+    expect(at(withThing('Saregama (Gramophone Company)'), 'https://cdn.example/rupa-biswas-gramophone-company.jpg')).toBe(true)
+  })
+
+  it('review — in a page\'s own words a one-word thing ends a name only written as an abbreviation', () => {
+    const mansour: CarouselSubjectRequirement = {
+      ...slide1, identityEntities: ['Ahmed Khalid Mansour'], protectedEntities: ['Ahmed Khalid Mansour'], storyEntities: ['Ahmed Khalid Mansour', 'Dubai', 'Grand Theft Auto VI (GTA)'],
+      entityKinds: { [carouselEntityKey('Ahmed Khalid Mansour')]: 'person', [carouselEntityKey('Dubai')]: 'place', [carouselEntityKey('Grand Theft Auto VI (GTA)')]: 'other' },
+    }
+    const page = (pageText: string) => rightPersonCheck({ requirement: mansour, analysis: { entities: ['Ahmed Khalid'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText }).pass
+    // "Ahmed Khalid Dubai" may be another man's whole name, the city a story names or not.
+    expect(page('Ahmed Khalid Dubai speaks')).toBe(false)
+    expect(pagePortraitPersonInPart(mansour, 'Khalid Dubai speaks')).toBeUndefined()
+    expect(page('Ahmed Khalid GTA fan night')).toBe(true)
+    expect(page('Ahmed Khalid Grand Theft Auto VI fan night')).toBe(true)
+  })
+
+  it('a page portrait its page names only in part passes the desk, as a page portrait (held), only with that note', () => {
+    const vogue = 'Rupa\'s \'Aaj Shanibar\' bombed 44 years ago. Now, it\'s playing on GTA 6\'s radio stations | Vogue India'
+    const url = 'https://www.vogue.in/content/her-debut-album-bombed-42-years-ago-now-at-69-rupa-is-finally-getting-the-praise-she-deserves'
+    expect(check(vogue, url)).toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    expect(check(vogue, url, { namedPersonPagePortrait: true })).toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    expect(check(vogue, url, { namedPersonPagePortrait: true, pagePortraitInPart: true })).toEqual({ pass: true, code: 'named_person_page_portrait' })
+  })
+
+  it('names her in part: a word of her name in the page\'s own words, and no other of the story\'s people', () => {
+    expect(pagePortraitPersonInPart(slide1, 'Rupa - Jazzapedia', '/artists/rupa')).toBe(rupa)
+    expect(pagePortraitPersonInPart(slide1, 'Rupa\'s \'Aaj Shanibar\' bombed 44 years ago | Vogue India', '/content/now-at-69-rupa-is-finally-getting-the-praise')).toBe(rupa)
+    // Its address alone, or the word written without a capital, names no one.
+    expect(pagePortraitPersonInPart(slide1, 'Artists | Jazzapedia', '/artists/biswas')).toBeUndefined()
+    expect(pagePortraitPersonInPart(slide1, 'rupa jazz', '')).toBeUndefined()
+    // "Sen" is Mita Sen's too: it names neither.
+    expect(pagePortraitPersonInPart(slide1, 'The Sen family archive')).toBeUndefined()
+    expect(pagePortraitPersonInPart(slide1, 'Rupa and Mita Sen on stage')).toBeUndefined()
+    expect(pagePortraitPersonInPart(slide1, 'Disco Jazz, the 1982 album')).toBeUndefined()
+    expect(pagePortraitPersonInPart({ ...slide1, identityEntities: [rupa, 'Mita Sen'] }, 'Rupa - Jazzapedia')).toBeUndefined()
+  })
+
+  it.each([
+    ['another family name after hers', 'Rupa Biswas Roy, singer', ''],
+    ['another family name after a given name', 'Rupa Ganguly portrait', ''],
+    ['a joining word', 'Rupa de Souza poses', ''],
+    ['a "Jr"', 'Rupa Jr. on stage', ''],
+    ['an address running it on', 'Rupa - photos', '/people/rupa-ganguly'],
+    ['an address running her short name on', 'Rupa | photos', '/people/rupa-biswas-roy.jpg'],
+  ])('never counts a namesake\'s page: %s', (_, page, address) => {
+    expect(pagePortraitPersonInPart(slide1, page, address)).toBeUndefined()
+  })
+
+  it('never by an everyday word of a name ("May", "Will")', () => {
+    const may: CarouselSubjectRequirement = { ...slide1, identityEntities: ['Theresa May'], protectedEntities: ['Theresa May'], storyEntities: ['Theresa May'], entityKinds: { [carouselEntityKey('Theresa May')]: 'person' } }
+    expect(pagePortraitPersonInPart(may, 'May 2024: the archive')).toBeUndefined()
+    expect(pagePortraitPersonInPart(may, 'Theresa, then prime minister')).toBe('Theresa May')
+  })
+
+  it('records why the right-person check refused a photo, for the review', () => {
+    const score: CarouselSlideImageScore = { slidePosition: 1, candidateId: 'vogue', semanticRelevance: 0.8, entityMatch: 1, sameEvent: false, totalScore: 0.7, rationale: '', reasonCodes: [] }
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 1, headline: 'Rupa Biswas Sen recorded Disco Jazz in 1982' }],
+      candidates: [{ ...candidate('vogue'), pageText: 'Rupa\'s \'Aaj Shanibar\' bombed 44 years ago | Vogue India' }],
+      eligible: [score],
+      analyses: [analysis('vogue', { entities: [rupa], depictsIdentifiablePeople: true, prominentPeople: 1 })],
+      measurements: new Map(),
+      windowFor: () => WINDOW,
+      requirements: [slide1],
+      minScore: 0.5,
+      scores: [score],
+    })
+    const record = result.records.get(1) as Extract<PhotoDeskRecord, { outcome: 'no_photo_passed' }>
+    expect(record.rejected[0]).toMatchObject({ candidate_id: 'vogue', person_check: 'page_text_does_not_name_person' })
+    expect(record.rejected[0].failed).toContain('right_person')
   })
 })

@@ -51,6 +51,8 @@ export interface GeminiImageOptions {
   /** Server-owned selection, never passed through from a request body. */
   model?: GeminiImageModel
   aspectRatio?: string
+  /** ENG-2445 — the output size ('1K' when absent, about 928 × 1152 at 4:5). Flash given a size uses the v1beta request. */
+  imageSize?: '1K' | '2K'
   referenceImageBase64s?: GeminiImageReference[]
   timeoutMs?: number
   maxRetries?: number
@@ -151,17 +153,20 @@ export async function callGeminiImageGen(
     options.signal?.throwIfAborted()
     const isFinalAttempt = attempt >= maxRetries - 1
     try {
-      const apiVersion = model === 'nano-banana-flash' ? 'v1' : 'v1beta'
+      // ENG-2445 — Flash asked for a size (a carousel photo's mend) takes the v1beta image config, as Pro does: any
+      // of the ten ratios, and 2K. Without one it keeps its v1 request (three ratios), unchanged for its other callers.
+      const flashV1 = model === 'nano-banana-flash' && !options.imageSize
+      const apiVersion = flashV1 ? 'v1' : 'v1beta'
       const apiModel = model === 'nano-banana-flash'
         ? GEMINI_NANO_BANANA_FLASH_API_MODEL
         : GEMINI_NANO_BANANA_PRO_API_MODEL
-      const generationConfig = model === 'nano-banana-flash'
+      const generationConfig = flashV1
         ? {
             responseFormat: { image: { aspectRatio: geminiFlashAspectRatio(options.aspectRatio) } },
           }
         : {
             responseModalities: ['IMAGE'],
-            imageConfig: { aspectRatio: options.aspectRatio ?? '1:1' },
+            imageConfig: { aspectRatio: options.aspectRatio ?? '1:1', ...(options.imageSize ? { imageSize: options.imageSize } : {}) },
           }
       const response = await fetch(
         `https://generativelanguage.googleapis.com/${apiVersion}/models/${apiModel}:generateContent`,
@@ -215,7 +220,8 @@ export async function callGeminiImageGen(
       recordVendorCost({
         provider: 'google',
         operation: 'image_generation',
-        ...priceImages('google', model === 'nano-banana-flash' ? 'nanoBananaFlash' : 'nanoBananaPro'),
+        // ENG-2445 review — a 2K Flash image is dearer than a 1K one (Pro is one price up to 2K).
+        ...priceImages('google', model === 'nano-banana-flash' ? (options.imageSize === '2K' ? 'nanoBananaFlash2K' : 'nanoBananaFlash') : 'nanoBananaPro'),
         units: {
           model: apiModel,
           images: 1,
