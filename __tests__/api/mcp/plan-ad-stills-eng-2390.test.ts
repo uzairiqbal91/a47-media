@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
+import { MAX_PROMPT_LENGTH } from '@/lib/ai/ai-image-models'
 import { REEL_MODE_STAFF_ONLY } from '@/lib/mcp/reel-mode'
 import { STILL_HOLD_CENTS, STILLS_NEED_BRAND, STILLS_REEL_ONLY } from '@/lib/mcp/plan-stills'
 import { startImage } from '@/lib/mcp/start-media'
@@ -18,6 +19,17 @@ vi.mock('@/lib/mcp/plan-ad-music', () => ({ loadPlanAdBrandMusic: vi.fn(async ()
 vi.mock('@/lib/mcp/start-media', async (original) => ({
   ...(await original<typeof import('@/lib/mcp/start-media')>()),
   startImage: vi.fn(),
+}))
+// ENG-2435 — a still prompt over the image route's limit is rewritten by the small-job model before start_image, and a
+// retry key already used is looked up first. Here a stand-in for each (no network, nothing in use), as in
+// src/lib/mcp/__tests__/plan-stills-eng-2390.test.ts; without them every still here is "could not be shortened".
+vi.mock('@/lib/ai/condense-prompt', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/condense-prompt')>()),
+  shortenPrompt: vi.fn(async (text: string, max: number) => text.slice(0, max)),
+}))
+vi.mock('@/lib/ai/media-request-claim', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/media-request-claim')>()),
+  lookupMediaIdempotency: vi.fn(async () => null),
 }))
 // The brand's own reads: no lessons, no voice rules, captions on.
 vi.mock('@/lib/mcp/plan-ad-lessons', () => ({ planWithAdLessons: vi.fn(async (_s: unknown, _p: unknown, plan: unknown) => plan) }))
@@ -131,6 +143,8 @@ describe('MCP plan_ad stills (ENG-2390)', () => {
     expect(body.planId).toBe(PLAN_ID)
     expect(body.startVideo).toMatchObject({ model: 'seedance-2-5' })
     expect(startImage).toHaveBeenCalledTimes(quote.count)
+    // Every still prompt reaches start_image within the image route's limit (ENG-2435).
+    for (const [, input] of vi.mocked(startImage).mock.calls) expect((input as { prompt: string }).prompt.length).toBeLessThanOrEqual(MAX_PROMPT_LENGTH)
     expect(body.stills).toMatchObject({ status: 'waiting', round: 1 })
     expect(body.stills.items).toHaveLength(quote.count)
     expect(body.stills.note).toContain('review_stills')

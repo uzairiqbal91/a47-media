@@ -14,7 +14,14 @@ import { linkGenerationToWorkspace } from '@/lib/agent/media-bridge'
  */
 export async function fileAdUnderBrand(
   client: SupabaseClient,
-  input: { publisherId: string; generationId: string; workspaceId: string; title?: string },
+  input: {
+    publisherId: string
+    generationId: string
+    workspaceId: string
+    title?: string
+    /** ENG-2423: clip length for the feed card's format label (15s story → "30-second video"). */
+    durationSec?: number
+  },
 ): Promise<void> {
   const { publisherId, generationId, workspaceId } = input
   const { data, error } = await client
@@ -36,6 +43,9 @@ export async function fileAdUnderBrand(
       modality: 'video',
       title: input.title?.trim() || 'Ad',
       contentClass: 'creative',
+      ...(typeof input.durationSec === 'number' && input.durationSec > 0
+        ? { durationSeconds: input.durationSec }
+        : {}),
     })
     if (!link.linked) {
       console.error('[ads/brand-ad-card] card was not opened', { publisherId, id: generationId, reason: link.reason })

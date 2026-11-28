@@ -9,7 +9,7 @@ export interface UseCaseCardProps {
   videoSrc?: string
   kind?: 'image' | 'video' | 'audio'
   aspectRatio?: number
-  coverLoading?: 'eager' | 'lazy'
+  coverLoading?: 'eager' | 'lazy' | 'visible'
   href?: string
   onOpen?: () => void
   onRecreate?: () => void

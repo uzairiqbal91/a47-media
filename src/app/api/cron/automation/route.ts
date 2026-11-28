@@ -24,6 +24,7 @@ import { getDueAutomations } from '@/lib/automation/scheduler'
 import { runWorkspaceAgentTurn, DEFAULT_AGENT_TURN_CAPS } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
+import { isVariety } from '@/lib/automation/variety'
 import { readAutomationOutput, resolveAdPage } from '@/lib/automation/output-type'
 import {
   AD_NO_PRODUCT_LINK_MESSAGE,
@@ -39,6 +40,7 @@ import {
   retryWaitingAdAutomations,
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
+import { executeStoryAutomation } from '@/lib/automation/run-story'
 import { findWorkspaceMasterLensId, NO_HOUSE_LENS_MESSAGE } from '@/lib/lens/approved-lens'
 import { ownerMayRun } from '@/lib/automation/owner-may-run'
 
@@ -50,6 +52,12 @@ export const maxDuration = 300
 // under the 300s function ceiling (15s reserved for pre/post-flight DB work). Without this, 2+
 // automations due in the same minute sum past 300s and the invocation is hard-killed mid-turn.
 const CRON_TIME_BUDGET_MS = 285_000
+/**
+ * ENG-2397: a story run writes an episode with the text model, copies brand photos and uploads
+ * their faces (up to PORTRAIT_UPLOAD_CALL_BUDGET_MS) before the video starts. It is only claimed
+ * with this much of the cycle left, so it is never cut off after the claim.
+ */
+const STORY_RUN_RESERVE_MS = 150_000
 
 interface AutomationRunSummary {
   automationId: string
@@ -72,11 +80,13 @@ export async function GET(request: NextRequest) {
 
     const cycleStart = Date.now()
     const hasTime = () => Date.now() - cycleStart + DEFAULT_AGENT_TURN_CAPS.maxWallClockMs <= CRON_TIME_BUDGET_MS
+    const hasStoryTime = () => Date.now() - cycleStart + STORY_RUN_RESERVE_MS <= CRON_TIME_BUDGET_MS
 
     // 1. ENG-2243: ad runs that were refused by the "videos at once" limit and are due to try again.
     // First, because they have waited longest.
     const results: AutomationRunSummary[] = await retryWaitingAdAutomations(client, {
       hasTime,
+      hasStoryTime,
       onStarted: (row) => countActualRun(client, row.id, row.run_count),
     })
 
@@ -96,8 +106,10 @@ export async function GET(request: NextRequest) {
           : ''
       const workspaceId = automation.client_workspace_id
       const output = readAutomationOutput(automation)
-      // An ad has no instruction. It still takes a full turn, so it uses the same budget as a post.
-      const takesATurn = output.type === 'ad' ? Boolean(workspaceId) : Boolean(instruction && workspaceId)
+      // Ads and story videos take a full turn budget even before the generation starts.
+      const takesATurn = (output.type === 'ad' || output.type === 'story')
+        ? Boolean(workspaceId)
+        : Boolean(instruction && workspaceId)
       let resolvedProductUrl = output.type === 'ad' ? output.productUrl : ''
       if (output.type === 'ad' && workspaceId && !output.productUrl) {
         const page = await resolveAdPage(client, workspaceId, '')
@@ -118,6 +130,12 @@ export async function GET(request: NextRequest) {
           '[AutomationExecute] Time budget reached; deferring remaining due automations to the next tick',
         )
         break
+      }
+      if (takesATurn && output.type === 'story' && !hasStoryTime()) {
+        // Unclaimed, so the next minute's tick runs it; shorter runs after it may still fit.
+        console.log(`[AutomationExecute] Not enough time left for story ${automation.id}; next tick`)
+        results.push({ automationId: automation.id, ok: false, reason: 'deferred_no_time' })
+        continue
       }
 
       // ENG-2377: the owner must still be allowed to make content in this workspace. Read BEFORE the claim:
@@ -202,12 +220,13 @@ export async function GET(request: NextRequest) {
         })
         continue
       }
-      if (output.type === 'ad' && !workspaceId) {
+      if ((output.type === 'ad' || output.type === 'story') && !workspaceId) {
         await noteAdRun(client, automation.id, AD_NO_WORKSPACE_MESSAGE)
         results.push({ automationId: automation.id, ok: false, reason: 'no_workspace' })
         continue
       }
 
+      // Story videos don't need a product link
       if (output.type === 'ad' && workspaceId) {
         if (!resolvedProductUrl) {
           await noteAdRun(client, automation.id, AD_NO_PRODUCT_LINK_MESSAGE)
@@ -272,6 +291,65 @@ export async function GET(request: NextRequest) {
         continue
       }
 
+      // Story videos: character-driven path (no product page, brand photos as references).
+      if (output.type === 'story' && workspaceId) {
+        try {
+          const usage = await assessAdUsage(client, {
+            workspaceId,
+            ownerUserId: automation.publisher_id,
+            cents: output.confirmedRunCents,
+          })
+          if (!usage.ok) {
+            await refuseAdAutomation(client, {
+              automationId: automation.id,
+              ownerUserId: automation.publisher_id,
+              name: automation.name,
+              decision: usage,
+            })
+            results.push({ automationId: automation.id, ok: false, reason: usage.kind })
+          } else if (output.confirmedRunCents == null) {
+            results.push({ automationId: automation.id, ok: false, reason: 'unpriced' })
+          } else {
+            const started = await executeStoryAutomation(client, {
+              automationId: automation.id,
+              ownerUserId: automation.publisher_id,
+              workspaceId,
+              name: automation.name,
+              publisherId: usage.publisherId,
+              claimedAt: new Date().toISOString(),
+              fields: {
+                ...output,
+                instruction: instruction ?? output.instruction,
+                confirmedRunCents: output.confirmedRunCents,
+              },
+              billing: usage.billing,
+            })
+            if (started.ok) {
+              await countActualRun(client, automation.id, automation.run_count)
+              results.push({ automationId: automation.id, ok: true, status: 'started' })
+            } else if (started.videoLimit) {
+              const wait = await waitForVideoSlot(client, {
+                automationId: automation.id,
+                ownerUserId: automation.publisher_id,
+                name: automation.name,
+                claimedAt: started.claimedAt,
+              })
+              results.push({
+                automationId: automation.id,
+                ok: false,
+                reason: wait.waiting ? 'waiting_for_video_slot' : 'video_slot_gave_up',
+              })
+            } else {
+              results.push({ automationId: automation.id, ok: false, reason: 'story_failed' })
+            }
+          }
+        } catch (err) {
+          console.error(`[AutomationExecute] Story run threw for automation ${automation.id}:`, err)
+          results.push({ automationId: automation.id, ok: false, reason: 'infra_error' })
+        }
+        continue
+      }
+
       if (!instruction || !workspaceId) {
         const reason = !instruction ? 'no_instruction' : 'no_workspace'
         await noteAdRun(client, automation.id, reason === 'no_instruction' ? POST_NO_INSTRUCTION_MESSAGE : POST_NO_WORKSPACE_MESSAGE)
@@ -307,6 +385,7 @@ export async function GET(request: NextRequest) {
           serviceClient: client,
           automationId: automation.id,
           evergreenBeat: isEvergreenBeat(automation.selection_criteria),
+          variety: isVariety(automation.selection_criteria),
         })
 
         // A parked start (needs_reconciliation) rings here. The finish bell sees that row and stays quiet.

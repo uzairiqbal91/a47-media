@@ -70,6 +70,7 @@ describe('automation defaults', () => {
       schedule_days: null,
       timezone: 'Asia/Kuala_Lumpur',
       evergreen_beat: false,
+      variety: false,
       client_workspace_id: WS,
     })
     expect(DEFAULT_SCHEDULE_TIME.startsWith('09:00')).toBe(true)

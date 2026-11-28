@@ -299,7 +299,7 @@ describe('BytePlus asset room full (ENG-1688)', () => {
       references.map(reference => ({ url: reference.url, verdict: 'portrait' as const })),
       1,
     )
-    expect(result).toEqual({ rejected: null, quotaFull: true })
+    expect(result).toEqual({ rejected: null, quotaFull: true, rateLimited: false })
     // The stamp this call wrote goes with it, so a parallel reuse keeps the portrait (ENG-1688).
     expect(discardCreatedPortraits).toHaveBeenCalledWith(expect.anything(), USER, [
       { id: 'row-1', assetId: 'Asset-1', updatedAt: '2026-10-25T10:00:00.000Z' },
@@ -320,7 +320,57 @@ describe('BytePlus asset room full (ENG-1688)', () => {
       0,
     )
     expect(result.quotaFull).toBe(true)
+    expect(result.rateLimited).toBe(false)
     expect(discardCreatedPortraits).toHaveBeenCalledWith(expect.anything(), USER, [], 0)
+  })
+
+  it('defers on write QPM without discarding faces already Active (ENG-2426)', async () => {
+    vi.mocked(discardCreatedPortraits).mockClear()
+    const rateLimited = () => new BytePlusArkError(
+      'QuotaWriteQPMExceeded',
+      'Create asset rate limit exceeded, please retry later.',
+    )
+    vi.mocked(registerOwnedVirtualPortrait)
+      .mockResolvedValueOnce({ id: 'row-1', status: 'active', reused: false, rejected: false, assetId: 'Asset-1', updatedAt: '2026-11-26T21:05:00.000Z' })
+      .mockRejectedValueOnce(rateLimited())
+    const references = [ref('reference_image', 'image', 'a.png'), ref('reference_image', 'image', 'b.png')]
+    const result = await uploadScannedPortraits(
+      staffClient() as never,
+      USER,
+      references,
+      references.map(reference => ({ url: reference.url, verdict: 'portrait' as const })),
+      0,
+    )
+    expect(result).toEqual({ rejected: null, quotaFull: false, rateLimited: true })
+    expect(discardCreatedPortraits).not.toHaveBeenCalled()
+  })
+
+  it('defers the files left once the call runs out of its shared upload time (ENG-2426)', async () => {
+    vi.mocked(registerOwnedVirtualPortrait).mockClear()
+    let time = 1_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => time)
+    try {
+      vi.mocked(registerOwnedVirtualPortrait).mockImplementationOnce(async () => {
+        // The first face took 80 s (CreateAsset retries + Active poll).
+        time += 80_000
+        return { id: 'row-1', status: 'active', reused: true, rejected: false, assetId: 'Asset-1' }
+      })
+      const references = [ref('reference_image', 'image', 'a.png'), ref('reference_image', 'image', 'b.png')]
+      const result = await uploadScannedPortraits(
+        staffClient() as never,
+        USER,
+        references,
+        references.map(reference => ({ url: reference.url, verdict: 'portrait' as const })),
+        0,
+      )
+      expect(result).toEqual({ rejected: null, quotaFull: false, rateLimited: true })
+      expect(registerOwnedVirtualPortrait).toHaveBeenCalledOnce()
+      expect(registerOwnedVirtualPortrait).toHaveBeenCalledWith(
+        expect.anything(), USER, references[0].url, 'image', 0, { deadline: 76_000 },
+      )
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it('still throws any other BytePlus error', async () => {

@@ -35,6 +35,7 @@ import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
+  GEMINI_VIDEO_CUT_MODEL,
   GEMINI_VIDEO_MODEL,
   OPENROUTER_PROVIDER_GOOGLE_VERTEX,
   callOpenRouterVideoDetailed,
@@ -42,7 +43,7 @@ import {
   type OpenRouterCompletion,
 } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost, type LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
-import { decideVideoTransport } from '@/lib/agent/watch-video'
+import { decideVideoTransport, isDeadModelPinError } from '@/lib/agent/watch-video'
 import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
 import { brandFitPromptBlock, readBrandFit, type BrandFitBrief, type BrandFitVerdict } from './brand-fit'
@@ -625,13 +626,16 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
   /** Why the one re-ask was used: it is recorded on the window. */
   let reasked = ''
   let held: string | null = null
+  // ENG-2464 — a cut runs on Hydrogen; should OpenRouter stop serving it (no provider, as happened to
+  // Neon on our organisation), the watch is asked of Argon instead, with its own one retry.
+  let model = GEMINI_VIDEO_CUT_MODEL
   while (attempts < maxAttempts) {
     if (attempts > 0 && params.mayRetry && !params.mayRetry()) break
     attempts += 1
     let completion: OpenRouterCompletion
     try {
       completion = await call(system, { base64: video.toString('base64'), mimeType: 'video/mp4' }, correction ? `${userText}\n${correction}` : userText, {
-        model: GEMINI_VIDEO_MODEL,
+        model,
         provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
         maxTokens: 6_000,
         reasoning: { effort: 'low' },
@@ -647,6 +651,11 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
       // A call that timed out may still have been billed. Its cost is UNKNOWN — recorded as such,
       // never as zero, so the daily cap can treat it conservatively.
       costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })
+      if (model !== GEMINI_VIDEO_MODEL && isDeadModelPinError(lastError)) {
+        console.warn(`[reel-watch] ${model} has no provider; asking ${GEMINI_VIDEO_MODEL} instead`)
+        model = GEMINI_VIDEO_MODEL
+        maxAttempts = Math.max(maxAttempts, attempts + REEL_WATCH_ATTEMPTS)
+      }
       continue
     }
     const recorded = await recordOpenRouterCost(params.service, {

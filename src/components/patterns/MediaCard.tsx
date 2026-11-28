@@ -42,7 +42,11 @@ export interface MediaCardProps {
   actions?: ReactNode
   /** Replaces the kind icon in the cover, e.g. the generating tile's bar (ENG-1307). */
   body?: ReactNode
-  coverLoading?: 'eager' | 'lazy'
+  /**
+   * `visible` (ENG-1316 Part B): the still is only requested once the card is within 600 px of the
+   * screen. Native `lazy` does not hold back stills that arrive in a streamed (hidden) block.
+   */
+  coverLoading?: 'eager' | 'lazy' | 'visible'
 }
 
 const primaryAction = 'inline-flex min-h-9 items-center gap-1.5 rounded-pill px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent min-[700px]:min-h-8'
@@ -56,11 +60,22 @@ export function MediaCard({ title, detail, posterSrc, fallbackPosterSrc, videoSr
   const [coverStage, setCoverStage] = useState<'poster' | 'fallback' | 'none'>('poster')
   useEffect(() => { setCoverStage('poster') }, [posterSrc, fallbackPosterSrc])
   const showingPoster = coverStage === 'poster' && Boolean(posterSrc)
-  const cover = showingPoster
-    ? posterSrc
-    : coverStage !== 'none' && fallbackPosterSrc && fallbackPosterSrc !== posterSrc
-      ? fallbackPosterSrc
-      : null
+  const [near, setNear] = useState(coverLoading !== 'visible')
+  useEffect(() => {
+    if (coverLoading !== 'visible' || near) return
+    const target = card.current
+    if (!target || typeof IntersectionObserver === 'undefined') { setNear(true); return }
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) setNear(true) }, { rootMargin: '600px 0px' })
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [coverLoading, near])
+  const cover = !near
+    ? null
+    : showingPoster
+      ? posterSrc
+      : coverStage !== 'none' && fallbackPosterSrc && fallbackPosterSrc !== posterSrc
+        ? fallbackPosterSrc
+        : null
   useEffect(() => {
     if (!revealed) return
     const outside = (event: PointerEvent) => { if (!card.current?.contains(event.target as Node)) setRevealed(false) }
@@ -83,7 +98,7 @@ export function MediaCard({ title, detail, posterSrc, fallbackPosterSrc, videoSr
     onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setRevealed(false) }}>
     <div className="absolute inset-0 overflow-hidden rounded-[inherit]">
       {body ?? <span data-cover="placeholder" className="absolute inset-0 flex items-center justify-center bg-muted text-muted-foreground"><Icon aria-hidden="true" className="size-6" strokeWidth={1.75} /></span>}
-      {cover && <img src={cover} alt="" loading={coverLoading} decoding="async" onError={() => setCoverStage(showingPoster ? 'fallback' : 'none')} className="absolute inset-0 size-full object-cover" />}
+      {cover && <img src={cover} alt="" loading={coverLoading === 'eager' ? 'eager' : 'lazy'} decoding="async" onError={() => setCoverStage(showingPoster ? 'fallback' : 'none')} className="absolute inset-0 size-full object-cover" />}
       {videoSrc && <VisibleCardVideo key={videoSrc} src={videoSrc} poster={cover} paused={paused} />}
     </div>
     {href ? <Link href={href} {...triggerProps} /> : <button type="button" {...triggerProps} />}

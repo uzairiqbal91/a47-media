@@ -16,6 +16,9 @@
  * (`ad-review-proof.ts`): a "sticky test" that ends with the product resting on an upturned palm fails.
  * Proof shots get full-size first and last frames in the same call, and every proof shot is flagged
  * for a person. On-plan also asks whether each planned shot ends the way the plan says.
+ * Since ENG-2226, claims agree lists the ad's prices, discounts, numbers and promises and fails the ad
+ * when two of them disagree (`ad-review-claims.ts`; it warned until 28 Nov). It never judges whether a
+ * claim is true, and a missing answer is never a fail.
  * Visual quality (AI-video mistakes) also gets close-together frames ("motion sheets",
  * `ad-review-frames.ts`) in the same call, because the model looks at about one frame a second.
  * Sound is measured too (ENG-1960): a file with no audio track is told so, and any reason that still
@@ -77,6 +80,7 @@ import {
   type MotionSheets,
   type ProofFrame,
 } from './ad-review-frames'
+import { claimsCheck, claimsReplySchema, CLAIMS_RULE } from './ad-review-claims'
 import { plannedProofShots, proofCheck, proofReplySchema, PROOF_RULE, type PlannedProofShot } from './ad-review-proof'
 import type { ProductPhoto } from './ad-review-product'
 import { REEL_DURATION_MAX, REEL_DURATION_MIN, type AdMode } from './ad-templates'
@@ -87,6 +91,7 @@ export {
   AD_CHECK_IDS,
   AD_CHECK_VERSION,
   CAPTION_MATCH_FAILS,
+  CLAIMS_FAILS,
   ON_PLAN_FAILS,
   PAYOFF_FAILS,
   PRODUCT_MATCH_FAILS,
@@ -99,6 +104,7 @@ export {
 } from './ad-review-checks'
 export type { AdReviewPlan } from './ad-review-trace'
 export { PROOF_PERSON_NOTE, PROOF_RULE } from './ad-review-proof'
+export { CLAIMS_RULE } from './ad-review-claims'
 
 export const AD_REVIEW_TAG = 'ads.review'
 export const AD_REVIEW_LEDGER_OPERATION = 'ad_review'
@@ -147,8 +153,11 @@ export interface AdCheckResult {
   at?: string
   /** ENG-2015 — for a warning, why it is not a fail. */
   whyNotFail?: string
-  /** ENG-2015 — visual quality (and ENG-2260 product match): each mistake, with its second. */
-  issues?: Array<{ at: string; what: string }>
+  /**
+   * ENG-2015 — visual quality (and ENG-2260 product match): each mistake, with its second. ENG-2226:
+   * `order` marks a step shown before the step it needs.
+   */
+  issues?: Array<{ at: string; what: string; order?: true }>
 }
 
 export interface AdReview {
@@ -209,6 +218,8 @@ const visualReply = z.object({
       what: z.string().min(1).max(300),
       // ENG-2263. Missing reads as serious, so an answer without it is judged as before.
       serious: z.boolean().optional().catch(undefined),
+      // ENG-2226 gap 1: a step shown before the step it needs. Always serious.
+      order: z.boolean().optional().catch(undefined),
     }))
     .max(8)
     .optional()
@@ -310,6 +321,7 @@ export const adReviewReplySchema = z.object({
   on_plan: onPlanReply,
   native: nativeReply,
   proof: proofReplySchema,
+  claims: claimsReplySchema,
 })
 export type AdReviewReply = z.infer<typeof adReviewReplySchema>
 
@@ -400,7 +412,14 @@ const VISUAL_RULE = `- visual: AI-video mistakes that an ordinary viewer would n
     the product in two places at once (in a hand and still on the shelf it was taken from);
     a face, hand or body that warps, or extra, missing or fused fingers you can clearly count;
     the main action not adding up (serum dropped on one hand then applied with both, an object put
-    down that is back in the hand with no move to take it).
+    down that is back in the hand with no move to take it);
+    a step shown before the step it needs, inside one continuous run of shots (a cake eaten or sliced
+    before it is baked, a drink sipped before it is poured, a product used before its pack is
+    opened). Give that issue "order":true. It is about whole actions (pour, cut, open, eat, apply)
+    across shots, never a detail inside one shot such as steam, a level or a colour. Opening on the
+    finished result and then going back to show how it was made, a before-and-after, or a reveal is
+    not out of order. Wrong order is not a method that would fail in real life: only judge which step
+    comes first.
   "serious" is false for everything else, including: loose material (grounds, powder, liquid, drops,
   steam, crumbs) that behaves a little oddly; background objects and people other than the product;
   small text on packaging, labels or props (the brand and product checks judge labels); something
@@ -513,7 +532,7 @@ const SHARED_JSON_TAIL = `"captions":{"pass":true,"reason":"...","at":""},"payof
 
 export const AD_REVIEW_SYSTEM = `You review short vertical video ads before a person sees them.
 ${SOUND_RULE}
-${reasonRule('thirteen')}
+${reasonRule('fourteen')}
 
 ${BRAND_RULE}
 - hook: something in the first 3 seconds grabs attention: a bold claim or question, on-screen text,
@@ -532,9 +551,10 @@ ${ON_PLAN_RULE}
 ${SHOT_ENDS_RULE}
 ${NATIVE_RULE}
 ${PROOF_RULE}
+${CLAIMS_RULE}
 
 ${PLAN_AND_FORMAT}
-{"brand":{"pass":true,"reason":"...","at":""},"hook":{"pass":true,"reason":"...","at":"0:00-0:03"},"offer":{"pass":true,"reason":"...","at":""},"cta":{"pass":true,"reason":"...","at":""},"product_match":{"verdict":"fail","reason":"...","at":"0:05","issues":[{"at":"0:05","what":"..."}]},"on_plan":{"verdict":"warn","reason":"...","at":"0:06","issues":[{"kind":"shot","at":"0:06","what":"..."}],"ends":[{"shot":1,"planned":"...","seen":"...","at":"0:03","matches":"no"}]},"native":{"verdict":"warn","reason":"...","at":"0:02","signs":[{"kind":"skin","at":"0:02","what":"..."}]},"proof":{"shots":[{"shot":1,"at":"0:00-0:03","claim":"sticks","lastFrameAt":"0:03","facing":"up","product":"above","samePlace":true,"otherSupport":false,"resultShown":true,"seen":"..."}]},${SHARED_JSON_TAIL}`
+{"brand":{"pass":true,"reason":"...","at":""},"hook":{"pass":true,"reason":"...","at":"0:00-0:03"},"offer":{"pass":true,"reason":"...","at":""},"cta":{"pass":true,"reason":"...","at":""},"product_match":{"verdict":"fail","reason":"...","at":"0:05","issues":[{"at":"0:05","what":"..."}]},"on_plan":{"verdict":"warn","reason":"...","at":"0:06","issues":[{"kind":"shot","at":"0:06","what":"..."}],"ends":[{"shot":1,"planned":"...","seen":"...","at":"0:03","matches":"no"}]},"native":{"verdict":"warn","reason":"...","at":"0:02","signs":[{"kind":"skin","at":"0:02","what":"..."}]},"proof":{"shots":[{"shot":1,"at":"0:00-0:03","claim":"sticks","lastFrameAt":"0:03","facing":"up","product":"above","samePlace":true,"otherSupport":false,"resultShown":true,"seen":"..."}]},"claims":{"claims":[{"at":"0:03","where":"screen","text":"50% off"}],"conflicts":[]},${SHARED_JSON_TAIL}`
 
 /** A short fingerprint of the question wording, stored with every result and trace. */
 export const AD_REVIEW_PROMPT_HASH = createHash('sha256').update(AD_REVIEW_SYSTEM).digest('hex').slice(0, 12)
@@ -849,12 +869,22 @@ export function audioCheck(reply: AdReviewReply['audio']): AdCheckResult {
  *
  * ENG-2263: only serious mistakes flag, and the verdict comes from the listed issues, not the model's
  * own `pass`, so the two can never disagree. Small mistakes are named in a pass's reason.
+ *
+ * ENG-2226 gap 1: a step shown before the step it needs (`order`) is always serious, keeps its mark
+ * in `issues`, and its text starts "Steps out of order:" so it reads apart from other mistakes.
  */
 export function visualCheck(reply: AdReviewReply['visual'], fails: boolean = VISUAL_FAILS): AdCheckResult {
   const listed = (reply.issues ?? [])
-    .map((i) => ({ at: i.at.trim(), what: i.what.trim().replace(/[.\s]+$/, ''), serious: i.serious !== false }))
+    .map((i) => {
+      const what = i.what.trim().replace(/[.\s]+$/, '')
+      const order = i.order === true
+      return { at: i.at.trim(), what: order && what ? `Steps out of order: ${what}` : what, serious: order || i.serious !== false, order }
+    })
     .filter((i) => i.what)
-  const issues = listed.filter((i) => i.serious).slice(0, 5).map(({ at, what }) => ({ at, what }))
+  const issues = listed
+    .filter((i) => i.serious)
+    .slice(0, 5)
+    .map(({ at, what, order }) => ({ at, what, ...(order ? { order: true as const } : {}) }))
   const small = listed.filter((i) => !i.serious)
   if (!issues.length && small.length) {
     const named = small.slice(0, 3).map((i) => (i.at ? `${i.what} at ${i.at}` : i.what)).join('; ')
@@ -1312,6 +1342,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
       on_plan: params.plan ? skipped : ON_PLAN_NO_PLAN,
       native: { pass: true, status: 'skipped', reason: skipped.reason },
       proof: proofShots.length ? skipped : proofCheck(undefined, []),
+      claims: { pass: true, status: 'skipped', reason: skipped.reason },
     }
     if (!params.brand.hasSavedLook) checks.brand = uncheckedBrand(params.brand.name)
     return {
@@ -1358,6 +1389,9 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     native: reply ? nativeCheck(reply.native) : { pass: true, status: 'skipped', reason: unjudged.reason },
     // ENG-2379 — facts from the model, the verdict from code. No proof shot: skipped, as before.
     proof: reply || proofShots.length === 0 ? proofCheck(reply?.proof, proofShots) : unjudged,
+    // ENG-2226 — only a listed conflict fails the ad (it is then held for a person). With no answer it
+    // is left out, never failed: a model error must not read as a wrong price.
+    claims: reply ? claimsCheck(reply.claims, hasAudio) : { pass: true, status: 'skipped', reason: unjudged.reason },
   }
   for (const id of judgement.heardOnSilent) {
     // Visual quality never fails the ad on its own setting; an untrusted answer is left out instead.

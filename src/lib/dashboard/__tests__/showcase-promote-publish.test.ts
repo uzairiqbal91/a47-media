@@ -5,20 +5,22 @@ const mocks = vi.hoisted(() => ({
   burnShowcaseLogo: vi.fn(),
   extractShowcaseFrame: vi.fn(),
   showcaseVideoSize: vi.fn(),
+  makeShowcaseCardFiles: vi.fn(),
   callOpenRouter: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: mocks.createServiceClient }))
-vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }))
 vi.mock('@/lib/ai/openrouter', () => ({ callOpenRouter: mocks.callOpenRouter }))
 vi.mock('@/lib/dashboard/showcase-logo-exec', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/dashboard/showcase-logo-exec')>()),
   burnShowcaseLogo: mocks.burnShowcaseLogo,
   extractShowcaseFrame: mocks.extractShowcaseFrame,
   showcaseVideoSize: mocks.showcaseVideoSize,
+  makeShowcaseCardFiles: mocks.makeShowcaseCardFiles,
 }))
 
-import { promoteInputFromJob, promoteShowcaseInline } from '../showcase-promote-publish'
+import { promoteInputFromJob, promoteShowcaseInline, showcaseTypedTitle } from '../showcase-promote-publish'
 
 const WORKER_FFMPEG = '/var/task/node_modules/showcase-ffmpeg/ffmpeg'
 
@@ -68,6 +70,8 @@ describe('showcase promote in the logo worker (ENG-1350)', () => {
     mocks.burnShowcaseLogo.mockResolvedValue(Buffer.from('burned-video'))
     mocks.extractShowcaseFrame.mockResolvedValue(Buffer.from('poster'))
     mocks.callOpenRouter.mockResolvedValue('Morning Coffee')
+    mocks.makeShowcaseCardFiles.mockResolvedValue({ video: Buffer.from('card'), poster: Buffer.from('still'), posterType: 'image/webp', width: 720, height: 1280 })
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
   })
 
   it('refuses a caller who is not a showcase reviewer, even with the worker secret', async () => {
@@ -96,13 +100,52 @@ describe('showcase promote in the logo worker (ENG-1350)', () => {
     expect(mocks.showcaseVideoSize).toHaveBeenCalledWith(expect.any(String), WORKER_FFMPEG)
     expect(mocks.burnShowcaseLogo).toHaveBeenCalledWith(expect.objectContaining({ ffmpegPath: WORKER_FFMPEG }))
     expect(mocks.extractShowcaseFrame).toHaveBeenCalledWith(Buffer.from('burned-video'), 0.5, WORKER_FFMPEG)
-    expect(uploads).toEqual([`showcase/${result.id}.mp4`, `showcase/${result.id}-poster.jpg`])
+    expect(uploads).toEqual([
+      `showcase/${result.id}.mp4`, `showcase/${result.id}-poster.jpg`,
+      `showcase/${result.id}-card.mp4`, `showcase/${result.id}-card.webp`,
+    ])
+    // ENG-1316 Part B: the light card files are made from the logo copy and kept with the post.
+    expect(mocks.makeShowcaseCardFiles).toHaveBeenCalledWith(Buffer.from('burned-video'), WORKER_FFMPEG)
     expect(inserted[0]).toMatchObject({
       id: result.id,
       status: 'published',
       reviewed_by: 'staff-1',
-      settings: expect.objectContaining({ width: 720, height: 1280, duration: 5, aspectRatio: '9:16' }),
+      settings: expect.objectContaining({
+        width: 720, height: 1280, duration: 5, aspectRatio: '9:16',
+        card: {
+          video: `https://proj.supabase.co/storage/v1/object/public/ai_videos/showcase/${result.id}-card.mp4`,
+          poster: `https://proj.supabase.co/storage/v1/object/public/ai_videos/showcase/${result.id}-card.webp`,
+          width: 720,
+          height: 1280,
+        },
+      }),
     })
+  })
+
+  it('still publishes when the card files cannot be made', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mocks.makeShowcaseCardFiles.mockRejectedValue(new Error('no webp'))
+    const { client, inserted } = serviceClient()
+    mocks.createServiceClient.mockResolvedValue(client)
+
+    await promoteShowcaseInline({ actorId: 'staff-1', actorEmail: 'ken@a47.ae', actorIsStaff: true, generationId: 'gen-1' }, WORKER_FFMPEG)
+
+    expect(inserted[0]).toMatchObject({ status: 'published' })
+    expect((inserted[0].settings as Record<string, unknown>).card).toBeUndefined()
+  })
+
+  it('keeps a typed title of any length instead of an AI title (ENG-1316)', async () => {
+    const { client, inserted } = serviceClient()
+    mocks.createServiceClient.mockResolvedValue(client)
+
+    const result = await promoteShowcaseInline({
+      actorId: 'staff-1', actorEmail: 'ken@a47.ae', actorIsStaff: true, generationId: 'gen-1',
+      title: 'Morning coffee on the old oak table',
+    }, WORKER_FFMPEG)
+
+    expect(result.title).toBe('Morning coffee on the old oak table')
+    expect(inserted[0]).toMatchObject({ title: 'Morning coffee on the old oak table' })
+    expect(mocks.callOpenRouter).not.toHaveBeenCalled()
   })
 
   it('rebuilds the JSON job input and drops values of the wrong type', () => {
@@ -138,5 +181,28 @@ describe('showcase promote in the logo worker (ENG-1350)', () => {
 
   it('carries a known use-case label through the job (ENG-1316)', () => {
     expect(promoteInputFromJob({ actorId: 'staff-1', useCase: 'product' }).useCase).toBe('product')
+  })
+})
+
+describe('showcaseTypedTitle', () => {
+  const prompt = 'A coffee cup on a wooden table, morning light'
+
+  it('keeps what the reviewer typed, at any length', () => {
+    expect(showcaseTypedTitle('Six word title for this test', prompt)).toBe('Six word title for this test')
+    expect(showcaseTypedTitle('  Two   spaces  ', prompt)).toBe('Two spaces')
+  })
+
+  it('cuts a very long title at 80 characters', () => {
+    const typed = 'word '.repeat(30).trim()
+    const kept = showcaseTypedTitle(typed, prompt)!
+    expect(kept.length).toBeLessThanOrEqual(80)
+    expect(kept.endsWith('…')).toBe(true)
+  })
+
+  it('has nothing to keep when the field is empty or holds the prompt', () => {
+    expect(showcaseTypedTitle(undefined, prompt)).toBeNull()
+    expect(showcaseTypedTitle('   ', prompt)).toBeNull()
+    expect(showcaseTypedTitle(prompt, prompt)).toBeNull()
+    expect(showcaseTypedTitle('A coffee cup', prompt)).toBeNull()
   })
 })

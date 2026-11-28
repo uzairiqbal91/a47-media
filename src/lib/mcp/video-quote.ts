@@ -24,6 +24,8 @@ export type McpVideoQuote = {
   usageDollars: string
   historicalDefault: boolean
   body: Record<string, unknown>
+  /** Told to the caller beside the price. Never part of the price, the body or the retry key. */
+  note?: string
 }
 
 export type McpVideoQuoteFailure = { ok: false; message: string }
@@ -38,7 +40,7 @@ function modelOrError(requested: string | undefined): McpV1VideoModelId | McpVid
 
 function referenceUrlsIn(options: Record<string, unknown>): string[] {
   const urls: string[] = []
-  for (const key of ['firstFrameUrl', 'lastFrameUrl']) {
+  for (const key of ['firstFrameUrl', 'imgUrl', 'lastFrameUrl']) {
     if (typeof options[key] === 'string') urls.push(options[key])
   }
   if (Array.isArray(options.referenceImageUrls)) {
@@ -67,6 +69,9 @@ export function prepareMcpVideoQuote(
   if (roleError) return { ok: false, message: roleError }
 
   const config = AI_VIDEO_MODELS[model]
+  if (config.requiresImage === true && !(input.references ?? []).some((reference) => reference.role === 'first_frame')) {
+    return { ok: false, message: `${config.label} animates a picture. Add one as first_frame, a photo, or referenceChoice.` }
+  }
   const prompt = input.prompt.trim()
   if (prompt.length > config.maxPromptChars) {
     return { ok: false, message: `Prompt exceeds ${config.maxPromptChars} characters` }
@@ -89,9 +94,18 @@ export function prepareMcpVideoQuote(
     : resolveModelResolution(model as ModelId, input.resolution)
   if (!resolution) return { ok: false, message: 'That resolution is not available for this model.' }
 
-  const ratio = input.ratio ?? mcpVideoRatioDefault(model)
+  // ENG-2453: a model with no shape option (Wan 3.0 I2V, HappyHorse 1.1 I2V) takes its first
+  // frame's shape, so no ratio is sent and an asked one is not checked against an empty list.
+  const ratioDefault = mcpVideoRatioDefault(model)
+  const ratio = ratioDefault === undefined ? undefined : input.ratio ?? ratioDefault
   const ratios = (config.options as { ratio?: { choices?: readonly string[] } }).ratio?.choices ?? []
-  if (!ratios.includes(ratio)) return { ok: false, message: 'That shape is not available for this model.' }
+  if (ratio !== undefined && !ratios.includes(ratio)) {
+    return { ok: false, message: 'That shape is not available for this model.' }
+  }
+  // ENG-2462: the asked shape is dropped above, so say so instead of letting it pass unseen.
+  const note = ratioDefault === undefined && config.requiresImage === true && input.ratio !== undefined
+    ? `${config.label} makes the video in your photo's shape, so the ${input.ratio} you asked for is ignored.`
+    : undefined
 
   const audioDefault = getModelAudioDefault(model as ModelId)
   if (input.generateAudio !== undefined && audioDefault === undefined) {
@@ -102,7 +116,7 @@ export function prepareMcpVideoQuote(
   const options: Record<string, unknown> = {
     duration,
     resolution,
-    ratio,
+    ...(ratio !== undefined ? { ratio } : {}),
     quantity: 1,
     ...(audioDefault !== undefined ? { generateAudio } : {}),
     ...referenceOptions,
@@ -142,13 +156,21 @@ export function prepareMcpVideoQuote(
     usageDollars: formatUsageDollars(normalized.value.totalCost),
     historicalDefault,
     body,
+    ...(note ? { note } : {}),
   }
 }
 
-export function freshQuoteText(quote: { usageCents: number; usageDollars: string }): string {
-  return `This would use ${quote.usageDollars}. Say yes to start it. confirmedUsageCents: ${quote.usageCents}.`
+type QuoteText = { usageCents: number; usageDollars: string; note?: string }
+
+/** Adds the quote's note, if any, on its own line after the text. */
+export function withQuoteNote(text: string, quote: { note?: string }): string {
+  return quote.note ? `${text}\n${quote.note}` : text
 }
 
-export function estimateQuoteText(quote: { usageCents: number; usageDollars: string }): string {
-  return `This would use ${quote.usageDollars}. confirmedUsageCents: ${quote.usageCents}.`
+export function freshQuoteText(quote: QuoteText): string {
+  return withQuoteNote(`This would use ${quote.usageDollars}. Say yes to start it. confirmedUsageCents: ${quote.usageCents}.`, quote)
+}
+
+export function estimateQuoteText(quote: QuoteText): string {
+  return withQuoteNote(`This would use ${quote.usageDollars}. confirmedUsageCents: ${quote.usageCents}.`, quote)
 }

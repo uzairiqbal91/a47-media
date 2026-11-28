@@ -282,6 +282,8 @@ export const styledRequestSchema = z.object({
     subtitles: z.array(z.object({ from_seconds: z.number().nullable(), to_seconds: z.number().nullable(), top: z.number().optional(), bottom: z.number().optional() })).default([]),
     /** The video's length in seconds. */
     seconds: z.number().optional(),
+    /** ENG-2464 — the language the watch heard in it ("Malay"): the storyboard writes the slides in it. */
+    language: z.string().max(60).optional(),
     /** ENG-1326 — a particular video to FIND (no link): searched for in the plan step; `url` is empty until found. */
     find: z.string().max(300).optional(),
     /** ENG-1330 — the 3-second check found the YouTube video can be cut into parts: not checked again. */

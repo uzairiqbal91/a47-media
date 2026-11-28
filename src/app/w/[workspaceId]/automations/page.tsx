@@ -17,6 +17,7 @@ import {
 import type { AutomationWithRelations } from '@/types/database'
 import { AutomationCard } from '@/components/automations/AutomationCard'
 import { WorkspaceAutomationCreateDialog } from '@/components/automations/WorkspaceAutomationCreateDialog'
+import { activateDialogTitle, runNowDialogTitle } from '@/lib/automation/output-type-labels'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 import { Loader2, AlertCircle, CheckCircle, X, RefreshCw, Info, Plus, Trash2 } from 'lucide-react'
 import { WorkspacePage, WorkspacePageTitle } from '@/components/workspace/WorkspacePage'
@@ -36,8 +37,8 @@ export default function WorkspaceAutomationsPage() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<AutomationWithRelations | null>(null)
   const [highlightId, setHighlightId] = useState<string | null>(null)
-  const [activateTarget, setActivateTarget] = useState<{ id: string; line: string } | null>(null)
-  const [runTarget, setRunTarget] = useState<{ id: string; line: string } | null>(null)
+  const [activateTarget, setActivateTarget] = useState<{ id: string; line: string; outputType: string } | null>(null)
+  const [runTarget, setRunTarget] = useState<{ id: string; line: string; outputType: string } | null>(null)
 
   const fetchAutomations = useCallback(async () => {
     try {
@@ -81,7 +82,8 @@ export default function WorkspaceAutomationsPage() {
       const data = await response.json()
 
       if (data?.needs_confirm === true && typeof data.line === 'string') {
-        setActivateTarget({ id, line: data.line })
+        const row = automations.find((item) => item.id === id)
+        setActivateTarget({ id, line: data.line, outputType: row?.output_type ?? 'ad' })
         return
       }
 
@@ -145,7 +147,8 @@ export default function WorkspaceAutomationsPage() {
       let response = await start(false)
       let result = await response.json().catch(() => ({}))
       if (result?.needs_confirm === true && typeof result.line === 'string') {
-        setRunTarget({ id, line: result.line })
+        const row = automations.find((item) => item.id === id)
+        setRunTarget({ id, line: result.line, outputType: row?.output_type ?? 'ad' })
         return
       }
       // ENG-1144 — the client is out of usage. Staff may choose to run it on A47; everyone else is told.
@@ -157,13 +160,16 @@ export default function WorkspaceAutomationsPage() {
       if (response.ok && result.started) {
         setRunTarget(null)
         const row = automations.find((item) => item.id === id)
-        setSuccessMessage(row?.output_type === 'ad'
-          ? 'Run started. The ad is saving to the library. If 2 videos are already being made, it waits for a free slot and starts by itself. Nothing is posted.'
-          : 'Run started — the agent is drafting in the background. Check the Content feed shortly.')
-        // Refresh so last_run_at reflects the claim stamp. An ad decides in the background whether it
+        const videoRun = row?.output_type === 'ad' || row?.output_type === 'story'
+        setSuccessMessage(row?.output_type === 'story'
+          ? 'Run started. The story video is saving to the library. If 2 videos are already being made, it waits for a free slot and starts by itself. Nothing is posted.'
+          : row?.output_type === 'ad'
+            ? 'Run started. The ad is saving to the library. If 2 videos are already being made, it waits for a free slot and starts by itself. Nothing is posted.'
+            : 'Run started — the agent is drafting in the background. Check the Content feed shortly.')
+        // Refresh so last_run_at reflects the claim stamp. A video run decides in the background whether it
         // waits for a video slot (ENG-2243), so look again shortly for the card's waiting line.
         fetchAutomations()
-        if (row?.output_type === 'ad') setTimeout(() => { fetchAutomations() }, 8000)
+        if (videoRun) setTimeout(() => { fetchAutomations() }, 8000)
       } else {
         setError(result.error || 'Automation run failed to start')
       }
@@ -329,8 +335,10 @@ export default function WorkspaceAutomationsPage() {
               <p className="text-sm text-muted-foreground mt-1">
                 A post automation drops one unpublished draft in the feed. An ad automation makes one
                 video from a product page, or from the brand website when no product page is set, and
-                saves it in the library. If that video fails, the card says why and the usage comes back.
-                Run now on an ad asks you to confirm the price before it starts. Nothing is posted on its own.
+                saves it in the library. A story video automation invents a fresh episode from the series
+                theme each run, using that brand&apos;s photos and voice, and saves it in the library.
+                If a video fails, the card says why and the usage comes back. Run now on an ad or story
+                video asks you to confirm the price before it starts. Nothing is posted on its own.
               </p>
             </div>
           </div>
@@ -348,7 +356,9 @@ export default function WorkspaceAutomationsPage() {
       <Dialog open={!!runTarget} onOpenChange={(open) => !open && setRunTarget(null)}>
         <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold text-foreground">Run this ad?</DialogTitle>
+            <DialogTitle className="text-xl font-bold text-foreground">
+              {runNowDialogTitle(runTarget?.outputType)}
+            </DialogTitle>
             <DialogDescription className="font-sans text-foreground">
               {runTarget?.line}
             </DialogDescription>
@@ -363,7 +373,9 @@ export default function WorkspaceAutomationsPage() {
       <Dialog open={!!activateTarget} onOpenChange={(open) => !open && setActivateTarget(null)}>
         <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold text-foreground">Turn this ad on?</DialogTitle>
+            <DialogTitle className="text-xl font-bold text-foreground">
+              {activateDialogTitle(activateTarget?.outputType)}
+            </DialogTitle>
             <DialogDescription className="font-sans text-foreground">
               {activateTarget?.line}
             </DialogDescription>

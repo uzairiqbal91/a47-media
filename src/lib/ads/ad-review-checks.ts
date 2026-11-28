@@ -6,7 +6,7 @@
  * before ENG-2015, with no `v`) had six checks. Version 2 adds payoff and audio quality. Version 4 adds
  * visual quality. Version 7 adds caption accuracy (ENG-2135). Version 9 adds product match (ENG-2260).
  * Version 10 adds on-plan (ENG-2261). Version 11 adds feels native (ENG-2262). Version 12 adds proof
- * (ENG-2379).
+ * (ENG-2379). Version 13 adds claims agree (ENG-2226).
  * Adding a check never turns an old stored result into a fail.
  *
  * ENG-2037 — Reel mode (`mode: 'reel'`, from version 8) checks an organic Reel instead of a paid ad.
@@ -23,7 +23,8 @@ export const AD_CHECK_IDS_V7 = [...AD_CHECK_IDS_V4, 'caption_match'] as const
 export const AD_CHECK_IDS_V9 = [...AD_CHECK_IDS_V7, 'product_match'] as const
 export const AD_CHECK_IDS_V10 = [...AD_CHECK_IDS_V9, 'on_plan'] as const
 export const AD_CHECK_IDS_V11 = [...AD_CHECK_IDS_V10, 'native'] as const
-export const AD_CHECK_IDS = [...AD_CHECK_IDS_V11, 'proof'] as const
+export const AD_CHECK_IDS_V12 = [...AD_CHECK_IDS_V11, 'proof'] as const
+export const AD_CHECK_IDS = [...AD_CHECK_IDS_V12, 'claims'] as const
 export type AdCheckId = (typeof AD_CHECK_IDS)[number]
 
 /**
@@ -57,8 +58,11 @@ export type AnyCheckId = AdCheckId | ReelCheckId
  *     is waterproof, a before and after) is described as plain facts about its last frame, and code
  *     decides. On-plan also asks whether each planned shot ends the way the plan says. The Reel
  *     question is still version 8's.
+ * 13: claims agree added to the ad question (ENG-2226): every price, discount, number and promise the
+ *     ad states, on screen or spoken, and each pair that disagrees. A conflict fails the ad while
+ *     `CLAIMS_FAILS` is on (since 28 Nov; it warned before). The Reel question is still version 8's.
  */
-export const AD_CHECK_VERSION = 12
+export const AD_CHECK_VERSION = 13
 
 /** The first version that can carry `mode: 'reel'`. */
 export const REEL_CHECK_VERSION = 8
@@ -78,6 +82,7 @@ export const AD_CHECK_LABELS: Record<AnyCheckId, string> = {
   on_plan: 'On plan',
   native: 'Feels native',
   proof: 'Proof shot',
+  claims: 'Claims agree',
   promise: 'Promise',
   pacing: 'Pacing',
   send: 'Send line',
@@ -127,6 +132,14 @@ export const ON_PLAN_FAILS = true
  */
 export const PROOF_FAILS = true
 
+/**
+ * On (Andre, 28 Nov, ENG-2226): two of the ad's own claims that disagree ("50% off" on screen, the full
+ * price said) fail the ad. The ad is blocked and held for a person (`PERSON_CHECKS`), never remade
+ * with paid credits: the wrong price comes from the brief or the plan, and a remake would say it again.
+ * It warned first; Ken's 27 Nov known-answer run flagged exactly the wrong-price ad. Set to false to warn.
+ */
+export const CLAIMS_FAILS = true
+
 /*
  * ENG-2037, Reel mode only. Off (Ken, 11 Nov: warn first): each new Reel check warns instead of
  * failing the Reel until the Reel test set (Andre's 15 Reels) proves it. Set one to true to fail.
@@ -154,7 +167,8 @@ export const COMMENT_KEYWORD_FAILS = false
 export function adCheckIdsFor(version: unknown, mode?: unknown): readonly AnyCheckId[] {
   if (mode === 'reel' && typeof version === 'number' && version >= REEL_CHECK_VERSION) return REEL_CHECK_IDS
   if (typeof version !== 'number') return AD_CHECK_IDS_V1
-  if (version >= 12) return AD_CHECK_IDS
+  if (version >= 13) return AD_CHECK_IDS
+  if (version >= 12) return AD_CHECK_IDS_V12
   if (version >= 11) return AD_CHECK_IDS_V11
   if (version >= 10) return AD_CHECK_IDS_V10
   if (version >= 9) return AD_CHECK_IDS_V9

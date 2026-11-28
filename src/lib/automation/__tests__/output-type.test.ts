@@ -195,10 +195,11 @@ describe('ENG-2158 Reel mode on an ad automation', () => {
     expect(sameAdFields(base, { ...base, mode: 'reel' })).toBe(false)
   })
 
-  it('says it makes a Reel', () => {
+  it('says it makes a Reel, ad, post, or story video', () => {
     expect(makesLabel(readAutomationOutput(reelRow))).toBe('Makes a Reel')
     expect(makesLabel(readAutomationOutput({ output_type: 'ad' }))).toBe('Makes an ad')
     expect(makesLabel({ type: 'post' })).toBe('Makes a post')
+    expect(makesLabel(readAutomationOutput({ output_type: 'story' }))).toBe('Makes a story video')
   })
 
   it('quotes a Reel as make_ad plans it: 15 to 20 seconds, and the same price as an ad that long', () => {

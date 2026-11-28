@@ -209,7 +209,8 @@ describe('watchReel — one call, charged to the client, retried once', () => {
     const call = vi.fn(async () => reply(WATCHED))
     const out = await watchReel(params(call))
     expect(call).toHaveBeenCalledTimes(1)
-    expect((call.mock.calls[0] as unknown[])[3]).toMatchObject({ workspaceId: 'ws-1', tag: 'reel.watch' })
+    // ENG-2464 — the reel window is a cut: Gemini Hydrogen, not the watching model.
+    expect((call.mock.calls[0] as unknown[])[3]).toMatchObject({ workspaceId: 'ws-1', tag: 'reel.watch', model: 'google/gemini-4-hydrogen' })
     expect(recordMock).toHaveBeenCalledWith({}, expect.objectContaining({ workspaceId: 'ws-1', operation: 'reel_watch' }))
     expect(out.costRefs).toEqual([{ provider: 'openrouter', externalId: 'gen-1', costUsd: 0.006, recorded: true }])
     expect(out.window.trimChecked).toBe(true)
@@ -230,6 +231,17 @@ describe('watchReel — one call, charged to the client, retried once', () => {
       .mockResolvedValueOnce(reply(WATCHED))
     const out = await watchReel(params(call))
     expect(call).toHaveBeenCalledTimes(2)
+    expect(out.window.trimChecked).toBe(true)
+  })
+
+  it('ENG-2464 — Hydrogen with no provider: asked once of Argon, and the one retry is still there', async () => {
+    const dead = new Error('OpenRouter Video API error (404): No allowed providers are available for the selected model.')
+    const call = vi.fn()
+      .mockRejectedValueOnce(dead)
+      .mockRejectedValueOnce(new Error('OpenRouter Video API transport failure'))
+      .mockResolvedValueOnce(reply(WATCHED))
+    const out = await watchReel(params(call))
+    expect(call.mock.calls.map((c) => ((c as unknown[])[3] as { model: string }).model)).toEqual(['google/gemini-4-hydrogen', 'google/gemini-4-argon', 'google/gemini-4-argon'])
     expect(out.window.trimChecked).toBe(true)
   })
 

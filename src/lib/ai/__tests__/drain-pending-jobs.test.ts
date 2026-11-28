@@ -789,7 +789,7 @@ describe('drainPendingJobs — Kling failure handling', () => {
         rejected: null,
         scans: [{ url: faceUrl, verdict: 'portrait' }],
       })
-      vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: true })
+      vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: true, rateLimited: false })
       const row = {
         ...seedanceRow('s-quota'),
         options: { duration: 5, references: [{ type: 'image', role: 'reference_image', url: faceUrl }] },
@@ -839,7 +839,7 @@ describe('drainPendingJobs — Kling failure handling', () => {
         rejected: null,
         scans: [{ url: faceUrl, verdict: 'portrait' }],
       })
-      vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: true })
+      vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: true, rateLimited: false })
       const row = {
         ...seedanceRow('s-old'),
         created_at: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString(),
@@ -853,6 +853,50 @@ describe('drainPendingJobs — Kling failure handling', () => {
       expect(updates[0].payload).toMatchObject({ status: 'failed' })
       expect(updates[0].eqs).toMatchObject({ id: 's-old', status: 'pending', external_task_id: null })
       expect(refundVideoCredits).toHaveBeenCalledExactlyOnceWith(client, 's-old', row.publisher_id, 5, 'BytePlus asset room stayed full')
+      expect(submitSeedance2Job).not.toHaveBeenCalled()
+    })
+
+    it('skips a queued face video when CreateAsset is write-rate-limited (ENG-2426)', async () => {
+      vi.mocked(registerDetectedFacePortraits).mockResolvedValueOnce({
+        rejected: null,
+        scans: [{ url: faceUrl, verdict: 'portrait' }],
+      })
+      vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: false, rateLimited: true })
+      const row = {
+        ...seedanceRow('s-qpm'),
+        options: { duration: 5, references: [{ type: 'image', role: 'reference_image', url: faceUrl }] },
+      }
+      const { client, updates } = makeClient({ pending: [row] })
+
+      const result = await drainPendingJobs(client)
+
+      expect(result).toEqual({ submitted: 0, failed: 0, skipped: 1 })
+      expect(submitSeedance2Job).not.toHaveBeenCalled()
+      expect(refundVideoCredits).not.toHaveBeenCalled()
+      // Account pinned for the next drain; facePortraitChecked stays unset so uploads finish later.
+      expect(updates.some(update => update.eqs.id === 's-qpm' && update.payload.account_index !== undefined)).toBe(true)
+      expect(updates.some(update => update.payload.status === 'failed')).toBe(false)
+    })
+
+    it('fails and refunds a rate-limited face video after the same 6-hour wait (ENG-2426)', async () => {
+      vi.mocked(registerDetectedFacePortraits).mockResolvedValueOnce({
+        rejected: null,
+        scans: [{ url: faceUrl, verdict: 'portrait' }],
+      })
+      vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: false, rateLimited: true })
+      const row = {
+        ...seedanceRow('s-qpm-old'),
+        created_at: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString(),
+        options: { duration: 5, references: [{ type: 'image', role: 'reference_image', url: faceUrl }] },
+      }
+      const { client, updates } = makeClient({ pending: [row] })
+
+      const result = await drainPendingJobs(client)
+
+      expect(result).toEqual({ submitted: 0, failed: 1, skipped: 0 })
+      expect(updates[0].payload).toMatchObject({ status: 'failed' })
+      expect(updates[0].eqs).toMatchObject({ id: 's-qpm-old', status: 'pending', external_task_id: null })
+      expect(refundVideoCredits).toHaveBeenCalledExactlyOnceWith(client, 's-qpm-old', row.publisher_id, 5, 'BytePlus face upload stayed rate-limited')
       expect(submitSeedance2Job).not.toHaveBeenCalled()
     })
 

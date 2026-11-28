@@ -1,5 +1,29 @@
 import { describe, expect, it, vi } from 'vitest'
-import { REFERENCE_COPY_MAX_BYTES, referenceLibraryFrom } from '@/lib/mcp/video-references'
+import { REFERENCE_COPY_MAX_BYTES, referenceLibraryFrom, uploadObjectPathForReference } from '@/lib/mcp/video-references'
+
+describe('uploadObjectPathForReference (ENG-2426)', () => {
+  const publisher = '123e4567-e89b-12d3-a456-426614174000'
+  const brandId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+
+  it('keys brand story photos on brand-{uuid} so BytePlus reuses the face asset', () => {
+    expect(uploadObjectPathForReference(
+      publisher,
+      '11111111-1111-4111-8111-111111111111',
+      `${publisher}/product-references/brand-${brandId}.jpg`,
+      'jpg',
+    )).toBe(`${publisher}/uploads/brand-ref-${brandId}.jpg`)
+  })
+
+  it('keeps mcp-ref-{libraryId} for non-brand library files', () => {
+    const imageId = '22222222-2222-4222-8222-222222222222'
+    expect(uploadObjectPathForReference(
+      publisher,
+      imageId,
+      `${publisher}/product-references/${imageId}.png`,
+      'png',
+    )).toBe(`${publisher}/uploads/mcp-ref-${imageId}.png`)
+  })
+})
 
 const SOURCE = { bucket: 'ai-generated-images', path: 'u1/a.png' }
 const DEST = 'u1/uploads/mcp-ref-a.png'

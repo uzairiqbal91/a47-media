@@ -580,6 +580,7 @@ export async function GET(req: NextRequest) {
             sourceTitle: news?.title ?? null,
             carouselCopy: item.carousel_copy,
             protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
+            content: item.content,
           }),
       summary: news?.summary ?? '',
       imageUrl: news?.image_scrape_url ?? null,

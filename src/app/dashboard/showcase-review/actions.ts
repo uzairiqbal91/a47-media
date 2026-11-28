@@ -13,6 +13,7 @@ import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, isOwnAccountGuest } from '@/lib/works
 import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { missingUseCaseColumn, parseShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
 import { parseShowcaseIncomingPath, SHOWCASE_UPLOAD_BUCKET, SHOWCASE_UPLOAD_MAX_BYTES } from '@/lib/dashboard/showcase-upload'
+import { revalidateShowcaseHome } from '@/lib/dashboard/showcase-card-cache'
 
 const MAX_PROJECTS_PER_USER = parseInt(process.env.MAX_POWER_STUDIO_PROJECTS ?? '50', 10) || 50
 
@@ -105,7 +106,7 @@ export async function decideShowcasePost(formData: FormData): Promise<ShowcaseAc
   }
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
-  revalidatePath('/dashboard')
+  revalidateShowcaseHome()
   revalidatePath('/showcase') // ENG-1783: a47media.com/showcase shows approved Suite videos only
   return { ok: true }
 }
@@ -135,7 +136,7 @@ export async function unpublishToQueueAction(formData: FormData) {
     throw new Error(`Failed to unpublish to queue: ${error.message}`)
   }
 
-  revalidatePath('/dashboard')
+  revalidateShowcaseHome()
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
   revalidatePath('/showcase') // ENG-1783: a47media.com/showcase shows approved Suite videos only
@@ -159,7 +160,7 @@ export async function takeDownShowcasePost(formData: FormData) {
     throw new Error(`Failed to take down showcase post: ${error.message}`)
   }
 
-  revalidatePath('/dashboard')
+  revalidateShowcaseHome()
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
   revalidatePath('/showcase') // ENG-1783: a47media.com/showcase shows approved Suite videos only
@@ -272,7 +273,7 @@ export async function retryShowcaseGenerationAction(formData: FormData): Promise
     console.error('[showcase-review] immediate recreation retry failed', err)
   }
 
-  revalidatePath('/dashboard')
+  revalidateShowcaseHome()
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
   // ENG-1783: Run Again on an approved post takes it out of `published`, so it leaves /showcase.
@@ -340,7 +341,7 @@ export async function saveShowcaseUseCase(formData: FormData): Promise<ShowcaseA
   if (error) return { ok: false, error: 'Could not save the label. Try again.' }
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
-  revalidatePath('/dashboard')
+  revalidateShowcaseHome()
   return { ok: true }
 }
 
@@ -355,7 +356,7 @@ export async function saveShowcaseTitle(formData: FormData) {
   await updateShowcaseTitle(id, title.trim())
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
-  revalidatePath('/dashboard')
+  revalidateShowcaseHome()
 }
 
 export type PromoteToShowcaseResult =
@@ -431,7 +432,7 @@ async function promoteToShowcase(
 
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
-  revalidatePath('/dashboard')
+  revalidateShowcaseHome()
   return { ok: true, id: published.id, title: published.title }
 }
 
