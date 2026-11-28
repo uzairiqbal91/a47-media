@@ -1291,9 +1291,12 @@ describe('ENG-2456 — a photo its page names only in part is placed only when a
     const open = new Set(match.gateResults.filter((gate) => gate.passed).map((gate) => `${gate.slidePosition}:${gate.candidateId}`))
     return match.scores.filter((score) => open.has(`${score.slidePosition}:${score.candidateId}`))
   }
-  // The desk's deal, with the photos it refuses for other reasons (the Guardian's blur) left out.
+  // The desk's deal: the photos it refuses for other reasons (the Guardian's blur) left out, and those whose page names her
+  // only in part refused as `right_person` unless they are page portraits (`rightPersonCheck`).
+  const inPartPages = new Set([vogue.id, jazzapedia.id])
   const dealer = (candidates: Array<{ id: string; imageUrl: string; sourceUrl: string }>, without: string[] = []) => (match: Awaited<ReturnType<typeof matchCarouselImages>>) =>
-    assignCarouselImages(slides, candidates, passed(match).filter((score) => !without.includes(score.candidateId)))
+    assignCarouselImages(slides, candidates, passed(match).filter((score) => !without.includes(score.candidateId)
+      && (!inPartPages.has(score.candidateId) || score.reasonCodes.includes('named_person_page_portrait'))))
   const settle = async (candidates: Array<{ id: string; imageUrl: string; sourceUrl: string }>, without: string[], req = requirement()) => {
     const match = await matchCarouselImages(slides, candidates, [req], { portraits: true })
     const settled = await settlePagePortraits({ match, candidates, requirements: [req], place: dealer(candidates, without) })
@@ -1332,6 +1335,41 @@ describe('ENG-2456 — a photo its page names only in part is placed only when a
     const result = await settle([guardian], [])
     expect(result.placed.map((entry) => entry.candidateId)).toEqual([guardian.id])
     expect(result.placed[0].reasonCodes).not.toContain('named_person_page_portrait')
+    expect(visionMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('never instead of a photo the desk places outright: a page naming her in full wins, nothing compared (review)', async () => {
+    const fullName = { id: 'visual-search-image-google-1-3', imageUrl: 'https://c.ndtvimg.com/rupa.jpg', sourceUrl: 'https://www.ndtv.com/rupa-biswas-sen-on-aaj-shanibar', outlet: 'NDTV', pageText: 'Rupa Biswas Sen On Her Song Aaj Shanibar' }
+    visionMock.mockResolvedValueOnce(readAsHer(2))
+    const result = await settle([vogue, fullName], [])
+    expect(result.placed.map((entry) => entry.candidateId)).toEqual([fullName.id])
+    expect(result.match.scores.flatMap((score) => score.reasonCodes)).not.toContain('page_names_person_in_part')
+    expect(visionMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('confirms no one itself: a page portrait that confirmed it still needs its own second site (review)', async () => {
+    // Worldwide FM's portrait: no name read off it, its page names her in full (an ENG-2444 page portrait).
+    const worldwide = { id: 'visual-search-image-google-1-5', imageUrl: 'https://cdn.worldwidefm.net/rupa.jpg', sourceUrl: 'https://www.worldwidefm.net/episode/rupa-biswas-sen', outlet: 'Worldwide FM', pageText: 'Rupa Biswas Sen | Worldwide FM' }
+    const rows = JSON.parse(readAsHer(2)).candidates
+    rows[1] = { ...rows[1], entities: [], slide_scores: [{ ...rows[1].slide_scores[0], entity_match: 0 }] }
+    visionMock.mockResolvedValueOnce(JSON.stringify({ candidates: rows })).mockResolvedValueOnce(compare('yes'))
+    const candidates = [vogue, worldwide]
+    const match = await matchCarouselImages(slides, candidates, [requirement()], { portraits: true })
+    expect(match.gateResults.find((gate) => gate.candidateId === worldwide.id)?.reasonCodes).toEqual(['named_person_page_portrait'])
+    // The deal places Vogue (Worldwide FM's photo is refused for something else): Worldwide FM confirms it.
+    const settled = await settlePagePortraits({ match, candidates, requirements: [requirement()], place: dealer(candidates, [worldwide.id]) })
+    expect(dealer(candidates, [worldwide.id])(settled.match)[0]).toMatchObject({ candidateId: vogue.id, corroboratedBy: { candidateId: worldwide.id } })
+    const theirs = settled.match.scores.find((score) => score.candidateId === worldwide.id)!
+    expect(theirs.reasonCodes).not.toContain('page_portrait_second_site')
+    expect(theirs.reasonCodes).toContain('page_portrait_not_corroborated')
+  })
+
+  it('a photo any slide\'s gate found shows someone else never confirms it (review)', async () => {
+    visionMock.mockResolvedValueOnce(readAsHer(2))
+    const match = await matchCarouselImages(slides, [vogue, guardian], [requirement()], { portraits: true })
+    const marked = { ...match, gateResults: [...match.gateResults, { slidePosition: 2, candidateId: guardian.id, kind: 'named_person' as const, passed: false, reasonCodes: ['depicts_different_person_than_named'] }] }
+    const settled = await settlePagePortraits({ match: marked, candidates: [vogue, guardian], requirements: [requirement()], place: dealer([vogue, guardian], [guardian.id]) })
+    expect(dealer([vogue, guardian], [guardian.id])(settled.match)).toEqual([])
     expect(visionMock).toHaveBeenCalledTimes(1)
   })
 

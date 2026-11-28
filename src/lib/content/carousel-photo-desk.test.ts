@@ -1718,11 +1718,13 @@ describe('ENG-2456 — real photos of a less-famous person (staging 067b6c43, Ru
 
   it('a page whose own words end the name ("Rupa Biswas, India\'s") is not refused by its address slugging the title on', () => {
     expect(check(guardianTitle, guardianPage)).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    expect(check(guardianTitle, 'https://example.com/rupa-biswas-india-s-rediscovered-disco-diva')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
   })
 
   it.each([
     ['the address runs on into a word the page never shows after the name', 'Rupa Biswas, singer', 'https://example.com/people/rupa-biswas-roy'],
     ['the page itself runs the name on', 'Rupa Biswas Roy, India\'s singer', 'https://example.com/rupa-biswas-roy-indias-singer'],
+    ['the page gives the rest of a name in brackets', 'Rupa Biswas (Roy) performs in Kolkata', 'https://example.com/rupa-biswas-roy-performs'],
   ])('still refuses a short form when %s', (_, page, url) => {
     expect(check(page, url).pass).toBe(false)
   })
@@ -1735,14 +1737,34 @@ describe('ENG-2456 — real photos of a less-famous person (staging 067b6c43, Ru
     expect(check(vogue, url, { namedPersonPagePortrait: true, pagePortraitInPart: true })).toEqual({ pass: true, code: 'named_person_page_portrait' })
   })
 
-  it('names her in part: a word of her name, and no other of the story\'s people', () => {
-    expect(pagePortraitPersonInPart(slide1, 'Rupa - Jazzapedia')).toBe(rupa)
-    expect(pagePortraitPersonInPart(slide1, '/artists/biswas')).toBe(rupa)
+  it('names her in part: a word of her name in the page\'s own words, and no other of the story\'s people', () => {
+    expect(pagePortraitPersonInPart(slide1, 'Rupa - Jazzapedia', '/artists/rupa')).toBe(rupa)
+    expect(pagePortraitPersonInPart(slide1, 'Rupa\'s \'Aaj Shanibar\' bombed 44 years ago | Vogue India', '/content/now-at-69-rupa-is-finally-getting-the-praise')).toBe(rupa)
+    // Its address alone, or the word written without a capital, names no one.
+    expect(pagePortraitPersonInPart(slide1, 'Artists | Jazzapedia', '/artists/biswas')).toBeUndefined()
+    expect(pagePortraitPersonInPart(slide1, 'rupa jazz', '')).toBeUndefined()
     // "Sen" is Mita Sen's too: it names neither.
     expect(pagePortraitPersonInPart(slide1, 'The Sen family archive')).toBeUndefined()
     expect(pagePortraitPersonInPart(slide1, 'Rupa and Mita Sen on stage')).toBeUndefined()
     expect(pagePortraitPersonInPart(slide1, 'Disco Jazz, the 1982 album')).toBeUndefined()
     expect(pagePortraitPersonInPart({ ...slide1, identityEntities: [rupa, 'Mita Sen'] }, 'Rupa - Jazzapedia')).toBeUndefined()
+  })
+
+  it.each([
+    ['another family name after hers', 'Rupa Biswas Roy, singer', ''],
+    ['another family name after a given name', 'Rupa Ganguly portrait', ''],
+    ['a joining word', 'Rupa de Souza poses', ''],
+    ['a "Jr"', 'Rupa Jr. on stage', ''],
+    ['an address running it on', 'Rupa - photos', '/people/rupa-ganguly'],
+    ['an address running her short name on', 'Rupa | photos', '/people/rupa-biswas-roy.jpg'],
+  ])('never counts a namesake\'s page: %s', (_, page, address) => {
+    expect(pagePortraitPersonInPart(slide1, page, address)).toBeUndefined()
+  })
+
+  it('never by an everyday word of a name ("May", "Will")', () => {
+    const may: CarouselSubjectRequirement = { ...slide1, identityEntities: ['Theresa May'], protectedEntities: ['Theresa May'], storyEntities: ['Theresa May'], entityKinds: { [carouselEntityKey('Theresa May')]: 'person' } }
+    expect(pagePortraitPersonInPart(may, 'May 2024: the archive')).toBeUndefined()
+    expect(pagePortraitPersonInPart(may, 'Theresa, then prime minister')).toBe('Theresa May')
   })
 
   it('records why the right-person check refused a photo, for the review', () => {
