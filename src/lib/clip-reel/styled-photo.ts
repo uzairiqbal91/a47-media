@@ -18,13 +18,15 @@ import { assignWithPhotoDesk, type CandidatePhotoMeasurement, type MeasuredCandi
 import { loadCarouselPhotoViolence } from '@/lib/workspace/carousel-photo-violence'
 import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
 import { deriveCarouselSubjectRequirements, PERSON_NAMED_BY_SHORT_NAME, REEL_SOURCE_PHOTO_ID_PREFIX } from '@/lib/content/carousel-subject-requirement'
-import { resolveSourceImageUrls } from '@/lib/content/source-image'
+import { primarySourcePhotoRow, resolveSourceImageUrls } from '@/lib/content/source-image'
 import type { Source } from '@/lib/content/sources'
 
 import type { StyledPhoto } from './styled-request'
 
 /** Photos checked per page at most: the story's own and up to four sources'. */
 const MAX_CANDIDATES = 5
+/** The story's own scraped photo: the reel's own, as its cited sources' photos are. */
+export const STORY_PHOTO_ID = `${REEL_SOURCE_PHOTO_ID_PREFIX}story`
 
 export type PickedPhoto = { photo: StyledPhoto } | { photo: null; reason: string }
 
@@ -111,9 +113,18 @@ export async function pickStoryPhoto(params: {
   const own = (data as { image_scrape_url?: string | null } | null)?.image_scrape_url
   // At most four sources are read (each can take a publisher's full timeout).
   const fromSources = await (params.deps?.resolveSources ?? resolveSourceImageUrls)(params.sources.slice(0, MAX_CANDIDATES - 1), MAX_CANDIDATES - 1).catch(() => [])
+  // The scraped photo is the first cited source's that has one. Its page's words only when that page, read again here,
+  // still shows this same photo: another photo's words (its og:image:alt) never describe it. Else the article's title.
+  const samePhoto = own ? fromSources.filter((row) => row.imageUrl === own) : []
+  const ownSource = params.sources.find((source) => source.url === samePhoto[0]?.sourceUrl) ?? params.sources[0]
+  const ownRow = own ? primarySourcePhotoRow(own, ownSource, samePhoto) : undefined
   const seen = new Set<string>()
   const candidates: CarouselImageCandidate[] = [
-    ...(own ? [{ id: 'story', imageUrl: own, sourceUrl: params.sources[0]?.url ?? own }] : []),
+    // ENG-2437 — with its page's words, as a carousel's own photo (ENG-2385): without them the right-person check found no
+    // page naming the person and refused the article's own photo of them. Named by its publisher, never the headline
+    // (ENG-2401): the matcher is told its source name, and a headline naming the person is no reading of the frame (ENG-2444).
+    // With no cited source it has no name: its image host is no publisher.
+    ...(ownRow ? [{ ...ownRow, sourceName: ownSource ? ownSource.source_name || ownRow.outlet : undefined, id: STORY_PHOTO_ID }] : []),
     ...fromSources.map((s, i) => ({ ...s, id: `${REEL_SOURCE_PHOTO_ID_PREFIX}${i + 1}` })),
   ].filter((c) => /^https:\/\//i.test(c.imageUrl) && !seen.has(c.imageUrl) && Boolean(seen.add(c.imageUrl))).slice(0, MAX_CANDIDATES)
   const slide = { position: 1, headline: params.headline, body: params.body }
