@@ -19,6 +19,7 @@ import {
   isPortraitPlacement,
   NAMED_PERSON_PAGE_PORTRAIT,
   NAMED_PERSON_PORTRAIT,
+  NAME_ONLY_ON_OBJECT_IN_FRAME,
   PAGE_NAMES_PERSON_IN_PART,
   pageAndReadingName,
   pagePortraitPersonFor,
@@ -429,8 +430,9 @@ Return ONLY JSON matching the requested schema.
   known face. Leave empty rather than guessing a name that merely fits the story.
 - object_text: of the names in entities, those you read ONLY as words printed on an object in the
   scene — an album, record or book cover, a poster or flyer, a sign or banner, a shirt, cap or jersey,
-  a mug, a product or its box — not a caption, chyron or name tag saying who a person shown is. Never
-  a name you also recognise as the face of someone shown. Empty when none.
+  a mug, a product or its box — not a caption, chyron or name tag saying who a person shown is. Copy
+  each exactly as you wrote it in entities. Never a name you also recognise as the face of someone
+  shown. Empty when none.
 - same_event: true only when the image plausibly depicts the exact event described, not merely the topic.
 - place_mismatch: true when the frame RECOGNISABLY shows a different city, country or landmark than
   the one this slide (or the story the slides tell) is set in — Big Ben or a London street behind a
@@ -530,22 +532,19 @@ function portraitSourceOf(candidate: CarouselImageCandidate, slideText: string, 
   return { text, anotherOccasion: !candidate.id.startsWith(VERIFIED_SOURCE_IMAGE_ID_PREFIX) && sourceIsAnotherOccasion(text, slideText, new Date().getUTCFullYear(), anyTime) }
 }
 
-/** A name's words as compared with another reading: case, punctuation and Latin accents aside (an Indic vowel sign stays). */
-const nameWords = (name: string) => name.normalize('NFKD').replace(/(\p{Script=Latin})\p{Mn}+/gu, '$1').normalize('NFC')
-  .toLocaleLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean)
+/** A name as compared with another reading: case, spacing, punctuation and Latin accents aside (an Indic vowel sign stays). */
+const nameKey = (name: string) => name.normalize('NFKD').replace(/(\p{Script=Latin})\p{Mn}+/gu, '$1').normalize('NFC')
+  .toLocaleLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean).join(' ')
 
 /**
  * ENG-2471 — the names read off a frame that the matcher says it read only as words printed on an object in it
- * (`object_text`: an album cover, a poster, a sign, a shirt): each a name of `entities` whose words stand together in one
- * `object_text` entry ("Disco Jazz" in "RUPA — DISCO JAZZ"). An `object_text` name it did not list among its readings is
- * nothing. PURE.
+ * (`object_text`: an album cover, a poster, a sign, a shirt): each a name of `entities` that `object_text` repeats.
+ * Only the same name counts (review): a face's name inside a longer banner's words ("NARENDRA MODI GOVT SCHEME") is
+ * still the face's. An `object_text` name it did not list among its readings is nothing. PURE.
  */
 export function objectTextOf(entities: string[], objectText: string[] = []): string[] {
-  const printed = objectText.map((text) => ` ${nameWords(text).join(' ')} `).filter((text) => text.trim())
-  return entities.filter((name) => {
-    const words = nameWords(name)
-    return words.length > 0 && printed.some((text) => text.includes(` ${words.join(' ')} `))
-  })
+  const printed = new Set(objectText.map(nameKey).filter(Boolean))
+  return printed.size === 0 ? [] : entities.filter((name) => printed.has(nameKey(name)))
 }
 
 /** A candidate's own words: its page's, its name, its file and page addresses. */
@@ -955,12 +954,13 @@ Return:
       // A company's own logo prints its own name: that is the subject, not a watermark (any other
       // printed outlet or agency mark, and the model's own flag, still refuse).
       const ownAny = ownMaterial && !row.unsafe && row.slide_scores.some((s) => s.own_material === true)
+      const objectText = objectTextOf(row.entities, row.object_text)
       const analysis: CarouselImageAnalysis = {
         candidateId: candidate.id,
         visualSummary: row.visual_summary,
         subjects: row.subjects,
         entities: row.entities,
-        ...(objectTextOf(row.entities, row.object_text).length > 0 ? { objectText: objectTextOf(row.entities, row.object_text) } : {}),
+        ...(objectText.length > 0 ? { objectText } : {}),
         depictsIdentifiablePeople: row.depicts_identifiable_people,
         ...(typeof row.prominent_people === 'number' && row.prominent_people >= 0 ? { prominentPeople: Math.round(row.prominent_people) } : {}),
         textDensity: row.text_density,
@@ -1392,7 +1392,7 @@ export async function settlePagePortraits(params: {
    * face it is comes from its own source naming the person in full, asked in `secondFor`.
    */
   // Review — never a photo any slide's gate found shows someone else (the desk's carousel-wide person check).
-  const someoneElse = new Set(gateResults.filter((gate) => gate.reasonCodes.includes('depicts_different_person_than_named')).map((gate) => gate.candidateId))
+  const someoneElse = new Set(gateResults.filter((gate) => ['depicts_different_person_than_named', NAME_ONLY_ON_OBJECT_IN_FRAME].some((code) => gate.reasonCodes.includes(code))).map((gate) => gate.candidateId))
   const mayConfirm = (position: number, candidateId: string): boolean => {
     if (someoneElse.has(candidateId)) return false
     if (isOpen(position, candidateId)) return true

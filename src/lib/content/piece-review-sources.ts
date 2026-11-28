@@ -135,6 +135,7 @@ type GateRefusalCode =
   | 'photo_contradicts_slide'
   | 'unnamed_person_in_frame'
   | 'depicts_different_person_than_named'
+  | 'name_only_on_object_in_frame'
   | 'depicts_unverified_person'
   | 'identity_confidence_below_threshold'
   | 'identity_evidence_unavailable'
@@ -154,6 +155,8 @@ const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
   photo_contradicts_slide: 'showed something the slide says is not so',
   unnamed_person_in_frame: 'showed people the slide does not name',
   depicts_different_person_than_named: 'showed a different person from the one named',
+  // ENG-2471 — the only name read off it was printed on something in it (an album cover, a poster, a sign).
+  name_only_on_object_in_frame: 'showed a name printed on something in them, but not who is in them',
   // A name WAS read from the frame, and it is nobody in the story.
   depicts_unverified_person: 'showed someone the story does not mention',
   identity_confidence_below_threshold: 'could not be confirmed to show the person named',

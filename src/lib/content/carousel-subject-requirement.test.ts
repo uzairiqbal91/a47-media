@@ -12,6 +12,7 @@ import {
   isSourceVideoStillCandidate,
   isTitleCaseCopy,
   NAMED_PERSON_PAGE_PORTRAIT,
+  NAME_ONLY_ON_OBJECT_IN_FRAME,
   NAMED_PERSON_PORTRAIT,
   properNounPhrases,
   redactProtectedPersonNames,
@@ -1718,7 +1719,7 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
       const cover = { ...headshot, entities: ['Disco Jazz'], objectText: ['Disco Jazz'] }
       const herPage = { text: 'Rupa Biswas Sen, singer, at home in Kolkata', anotherOccasion: false }
       expect(gate({ requirement: rupa, analysis: { ...headshot, entities: ['Disco Jazz'] }, portraitSource: herPage }).reasonCodes).toEqual(['depicts_different_person_than_named'])
-      expect(gate({ requirement: rupa, analysis: cover, portraitSource: herPage })).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+      expect(gate({ requirement: rupa, analysis: cover, portraitSource: herPage })).toMatchObject({ passed: false, reasonCodes: [NAME_ONLY_ON_OBJECT_IN_FRAME] })
       // Not the page portrait, nor the own-video still, a frame with no name read off it would get.
       expect(gate({ requirement: rupa, analysis: cover, sourceVideoStill: { pageText: 'Rupa Biswas Sen on Aaj Shanibar' } }).passed).toBe(false)
       // A face it names as someone else is still that.

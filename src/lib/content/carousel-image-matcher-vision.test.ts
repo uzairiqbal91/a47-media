@@ -21,7 +21,8 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
 }))
 
 import { assignCarouselImages, assignmentsShown, extendCarouselImageMatch, matchCarouselImages, provenanceForMatcher, objectTextOf, settlePagePortraits } from './carousel-image-matcher'
-import { deriveCarouselSubjectRequirements } from './carousel-subject-requirement'
+import { deriveCarouselSubjectRequirements, NAME_ONLY_ON_OBJECT_IN_FRAME } from './carousel-subject-requirement'
+import { WHO_REFUSAL_CODES } from './carousel-photo-desk'
 
 beforeEach(() => {
   visionMock.mockReset()
@@ -146,6 +147,7 @@ describe('matchCarouselImages vision boundary', () => {
       await run()
       const [system, , user] = visionMock.mock.calls[0] as [string, unknown, string]
       expect(system).toContain('- object_text:')
+      expect(system).toContain('Copy\n  each exactly as you wrote it in entities')
       expect(system).toMatch(/album, record or book cover, a poster/)
       expect(user).toContain('"object_text":[]')
     })
@@ -156,15 +158,16 @@ describe('matchCarouselImages vision boundary', () => {
       expect(rupaRequirement[0].kind).toBe('named_person')
       expect(result.analyses[0]).toMatchObject({ entities: ['Rupa', 'Disco Jazz'], objectText: ['Rupa', 'Disco Jazz'] })
       expect(result.gateResults[0].reasonCodes).not.toContain('depicts_different_person_than_named')
-      // Nothing read off the frame names her either: still no photo of her, as a frame with no name read off it.
-      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+      // Nothing read off the frame names her either: still no photo of her, under its own code.
+      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: [NAME_ONLY_ON_OBJECT_IN_FRAME] })
     })
 
-    it('reads the cover lettering written as one string the same way', async () => {
-      visionMock.mockResolvedValue(reply({ entities: ['Rupa', 'Disco Jazz'], object_text: ['RUPA — DISCO JAZZ'] }))
+    it('counts only a name object_text repeats, never one inside a longer banner (review)', async () => {
+      // The prompt asks for exact copies; a face's name inside a banner's words stays the face's.
+      visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle'], object_text: ['ASHA BHOSLE LIVE IN CONCERT'] }))
       const result = await run()
-      expect(result.analyses[0].objectText).toEqual(['Rupa', 'Disco Jazz'])
-      expect(result.gateResults[0].reasonCodes).toEqual(['identity_evidence_unavailable'])
+      expect(result.analyses[0].objectText).toBeUndefined()
+      expect(result.gateResults[0].reasonCodes).toEqual(['depicts_different_person_than_named'])
     })
 
     it('was refused as a different person before (the same reading with no object_text)', async () => {
@@ -190,7 +193,9 @@ describe('matchCarouselImages vision boundary', () => {
     it('never places someone whose own name is on the record they hold (review: a face and a cover, one name)', async () => {
       visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle'], object_text: ['ASHA BHOSLE'] }))
       const result = await run()
-      expect(result.gateResults[0].passed).toBe(false)
+      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: [NAME_ONLY_ON_OBJECT_IN_FRAME] })
+      // Barred from the deck's other slides as a different person's photo is (review).
+      expect(WHO_REFUSAL_CODES.has(NAME_ONLY_ON_OBJECT_IN_FRAME)).toBe(true)
       expect(result.assignments).toEqual([])
     })
 
@@ -204,12 +209,13 @@ describe('matchCarouselImages vision boundary', () => {
       }
     })
 
-    it('objectTextOf matches whole words, whatever their case, Latin accents or punctuation', () => {
+    it('objectTextOf takes the same name, whatever its case, spacing, Latin accents or punctuation', () => {
       expect(objectTextOf(['RUPA', 'Rupa Biswas Sen'], ['Rupa'])).toEqual(['RUPA'])
       expect(objectTextOf(['Beyoncé'], ['BEYONCE'])).toEqual(['Beyoncé'])
-      expect(objectTextOf(['Disco-Jazz', 'Rupa'], ['RUPA — DISCO JAZZ'])).toEqual(['Disco-Jazz', 'Rupa'])
-      // Whole words, in their order: "Rup" is not "Rupa", and "Jazz Disco" is not "DISCO JAZZ".
-      expect(objectTextOf(['Rup', 'Jazz Disco'], ['RUPA DISCO JAZZ'])).toEqual([])
+      expect(objectTextOf(['Disco-Jazz'], ['DISCO  JAZZ'])).toEqual(['Disco-Jazz'])
+      // Never part of a longer lettering, nor a shorter one.
+      expect(objectTextOf(['Disco Jazz', 'Rupa'], ['RUPA — DISCO JAZZ'])).toEqual([])
+      expect(objectTextOf(['Rupa Biswas Sen'], ['Rupa'])).toEqual([])
       expect(objectTextOf(['Rupa'], [])).toEqual([])
       expect(objectTextOf(['Rupa'], ['', '  '])).toEqual([])
       // Review: a Bengali or Devanagari vowel sign is part of the name, never stripped.

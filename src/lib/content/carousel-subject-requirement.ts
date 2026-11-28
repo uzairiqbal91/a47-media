@@ -111,6 +111,12 @@ export const MIN_ORG_PLACE_ENTITY_MATCH = 0.6
 export const PHOTO_SHOWS_WRONG_PLACE = 'photo_shows_wrong_place'
 export const PHOTO_CONTRADICTS_SLIDE = 'photo_contradicts_slide'
 export const UNNAMED_PERSON_IN_FRAME = 'unnamed_person_in_frame'
+/**
+ * ENG-2471 — a named-person slide's photo whose only names read off it are lettering on an object in it ("Disco Jazz"
+ * on the record Rupa Biswas Sen holds, staging 28 Nov): not "a different person", and no name of the slide's either.
+ * Refused, never relaxed, and barred from the carousel's other slides as a different person's photo is (review).
+ */
+export const NAME_ONLY_ON_OBJECT_IN_FRAME = 'name_only_on_object_in_frame'
 
 /** ENG-1820 — the id the render gives a still from the deck's own source video (`videoStillsForDeck`). */
 export const SOURCE_VIDEO_STILL_ID_PREFIX = 'video-still-'
@@ -2060,10 +2066,10 @@ export function evaluateCarouselSubjectGate(input: {
               : settle(false, 'identity_evidence_unavailable')
     }
     if (protectedPeople.length > 0 && requirement.kind === 'named_person') {
-      // ENG-2471 — every name read off the frame is lettering on an object in it ("Disco Jazz" on the record Rupa Biswas
-      // Sen holds, staging 28 Nov): no one else is shown, but no name of the person either. Still refused, as unread.
+      // ENG-2471 — every name read off the frame is lettering on an object in it: no one else is shown, but no name of
+      // the person either. Still refused, under its own code.
       const onObjects = new Set(input.analysis.objectText ?? [])
-      if (detectedPeople.every((name) => onObjects.has(name))) return settle(false, 'identity_evidence_unavailable')
+      if (detectedPeople.every((name) => onObjects.has(name))) return settle(false, NAME_ONLY_ON_OBJECT_IN_FRAME)
       // The copy names a person and the frame shows a name that is not theirs. The substitution
       // this gate exists to stop, and worth its own code — it is not merely "unrelated".
       return settle(false, 'depicts_different_person_than_named')
