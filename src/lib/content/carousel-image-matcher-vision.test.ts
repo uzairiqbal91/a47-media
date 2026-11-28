@@ -162,12 +162,19 @@ describe('matchCarouselImages vision boundary', () => {
       expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: [NAME_ONLY_ON_OBJECT_IN_FRAME] })
     })
 
-    it('counts only a name object_text repeats, never one inside a longer banner (review)', async () => {
-      // The prompt asks for exact copies; a face's name inside a banner's words stays the face's.
+    it('reads the cover lettering written as one string the same way', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Rupa', 'Disco Jazz'], object_text: ['RUPA — DISCO JAZZ'] }))
+      const result = await run()
+      expect(result.analyses[0].objectText).toEqual(['Rupa', 'Disco Jazz'])
+      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: [NAME_ONLY_ON_OBJECT_IN_FRAME] })
+    })
+
+    it('still refuses, and bars, a face whose name also stands in a banner behind it (review)', async () => {
       visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle'], object_text: ['ASHA BHOSLE LIVE IN CONCERT'] }))
       const result = await run()
-      expect(result.analyses[0].objectText).toBeUndefined()
-      expect(result.gateResults[0].reasonCodes).toEqual(['depicts_different_person_than_named'])
+      expect(result.gateResults[0].passed).toBe(false)
+      expect(WHO_REFUSAL_CODES.has(result.gateResults[0].reasonCodes[0])).toBe(true)
+      expect(result.assignments).toEqual([])
     })
 
     it('was refused as a different person before (the same reading with no object_text)', async () => {
@@ -209,13 +216,12 @@ describe('matchCarouselImages vision boundary', () => {
       }
     })
 
-    it('objectTextOf takes the same name, whatever its case, spacing, Latin accents or punctuation', () => {
+    it('objectTextOf takes whole words, in their order, whatever their case, spacing, Latin accents or punctuation', () => {
       expect(objectTextOf(['RUPA', 'Rupa Biswas Sen'], ['Rupa'])).toEqual(['RUPA'])
       expect(objectTextOf(['Beyoncé'], ['BEYONCE'])).toEqual(['Beyoncé'])
-      expect(objectTextOf(['Disco-Jazz'], ['DISCO  JAZZ'])).toEqual(['Disco-Jazz'])
-      // Never part of a longer lettering, nor a shorter one.
-      expect(objectTextOf(['Disco Jazz', 'Rupa'], ['RUPA — DISCO JAZZ'])).toEqual([])
-      expect(objectTextOf(['Rupa Biswas Sen'], ['Rupa'])).toEqual([])
+      expect(objectTextOf(['Disco-Jazz', 'Rupa'], ['RUPA — DISCO  JAZZ'])).toEqual(['Disco-Jazz', 'Rupa'])
+      // Never part of a word, other words' order, or a name longer than the lettering.
+      expect(objectTextOf(['Rup', 'Jazz Disco', 'Rupa Biswas Sen'], ['RUPA DISCO JAZZ'])).toEqual([])
       expect(objectTextOf(['Rupa'], [])).toEqual([])
       expect(objectTextOf(['Rupa'], ['', '  '])).toEqual([])
       // Review: a Bengali or Devanagari vowel sign is part of the name, never stripped.

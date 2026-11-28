@@ -534,17 +534,22 @@ function portraitSourceOf(candidate: CarouselImageCandidate, slideText: string, 
 
 /** A name as compared with another reading: case, spacing, punctuation and Latin accents aside (an Indic vowel sign stays). */
 const nameKey = (name: string) => name.normalize('NFKD').replace(/(\p{Script=Latin})\p{Mn}+/gu, '$1').normalize('NFC')
-  .toLocaleLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean).join(' ')
+  .toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean).join(' ')
 
 /**
  * ENG-2471 — the names read off a frame that the matcher says it read only as words printed on an object in it
- * (`object_text`: an album cover, a poster, a sign, a shirt): each a name of `entities` that `object_text` repeats.
- * Only the same name counts (review): a face's name inside a longer banner's words ("NARENDRA MODI GOVT SCHEME") is
- * still the face's. An `object_text` name it did not list among its readings is nothing. PURE.
+ * (`object_text`: an album cover, a poster, a sign, a shirt): each a name of `entities` whose words stand together in one
+ * `object_text` entry, whole ("Disco Jazz" in "RUPA — DISCO JAZZ"). Safe however it reads: the subject gate refuses
+ * such a frame either way, and bars it from the deck's other slides, so a face's name inside a banner's words changes
+ * only the reason recorded. An `object_text` name it did not list among its readings is nothing. PURE.
  */
 export function objectTextOf(entities: string[], objectText: string[] = []): string[] {
-  const printed = new Set(objectText.map(nameKey).filter(Boolean))
-  return printed.size === 0 ? [] : entities.filter((name) => printed.has(nameKey(name)))
+  const printed = objectText.map(nameKey).filter(Boolean).map((key) => ` ${key} `)
+  if (printed.length === 0) return []
+  return entities.filter((name) => {
+    const key = nameKey(name)
+    return key !== '' && printed.some((text) => text.includes(` ${key} `))
+  })
 }
 
 /** A candidate's own words: its page's, its name, its file and page addresses. */
