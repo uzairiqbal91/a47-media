@@ -76,6 +76,7 @@ import {
   htmlFallbackCause,
   isReferencesBudgetError,
   keptSlidePhotoUrls,
+  liftDrawnFromPhotoHolds,
   materializeResolvedContentReferences,
   remeasureShippedSlide,
   renderAiReferenceCarouselForRun,
@@ -1973,5 +1974,52 @@ describe('htmlFallbackCause (ENG-2133)', () => {
     expect(htmlFallbackCause('ai_reference_render_failed', [{ error: 'The operation was aborted due to timeout' }], { afterPaint: true })).toBe('pipeline_error')
     // Every other cause is its own, painted or not.
     expect(htmlFallbackCause('text_outside_safe_area', [], { afterPaint: true })).toBe('text_outside_safe_area')
+  })
+})
+
+describe('ENG-2446 — a likeness drawn from the person\'s real photo is not held, only when it shipped as that drawing', () => {
+  const photo = { url: 'https://store.example/a.jpg', path: 'Graphic/r/likeness-photo-2.jpg', sourceUrl: 'https://news.example/sen', credit: 'Photo: news.example', candidateId: 'visual-search-image-google-2-1' }
+  const slides = [{ asset: { assetType: 'ai_fallback', reasonCode: 'x', reasonCodes: ['ai_person_likeness'], personLikeness: { names: ['Rupa Biswas Sen'], depiction: 'drawn', photo } } }] as unknown as CarouselRenderSlide[]
+  const painted = (extra: Record<string, unknown> = {}) => ({
+    position: 1,
+    status: 'needs_review',
+    model: 'gpt-image-2',
+    reason_codes: ['ai_generated_whole_slide', 'ai_person_likeness'],
+    reference_manifest: { entries: [{ role: 'style', source_url: undefined }, { role: 'content', source_url: 'https://news.example/sen' }] },
+    content_asset: { reason_code: 'ai_fallback', reason_codes: ['ai_person_likeness'] },
+    style_media: { made_picture: { kind: 'artwork', reads_as_photo: false } },
+    ...extra,
+  })
+  const run = (meta: Record<string, unknown>, drawn = new Set([0])) => {
+    const records = [meta]
+    liftDrawnFromPhotoHolds(records, slides, drawn)
+    return records[0]
+  }
+
+  it('painted from the photo, as a drawing: the hold becomes the drawn-from-photo note, and the record names the photo', () => {
+    const out = run(painted())
+    expect(out.reason_codes).toEqual(['ai_generated_whole_slide', 'person_drawn_from_photo'])
+    expect(out.content_asset).toEqual({ reason_code: 'photo_redrawn_in_style', reason_codes: ['person_drawn_from_photo'], redraw_source: { web_photo: true, credit: 'Photo: news.example', source_url: 'https://news.example/sen' } })
+  })
+
+  it('anything else keeps the hold: not drawn from the photo, repainted without it, read as a photo, photographic, the template, failed', () => {
+    for (const meta of [
+      painted({ reference_manifest: { entries: [{ role: 'content', source_url: 'https://elsewhere.example/x' }] } }),
+      painted({ picture_repaint: { first: ['photoreal'], outcome: 'repainted' } }),
+      painted({ reason_codes: ['ai_person_likeness', 'painted_artwork_reads_as_photo'] }),
+      painted({ reason_codes: ['ai_person_likeness', 'painted_photoreal_people_or_signs'] }),
+      painted({ picture_register: 'photographic' }),
+      painted({ model: 'html', reason_codes: ['ai_person_likeness', 'html_fallback'] }),
+      painted({ model: 'deck' }),
+      painted({ status: 'failed' }),
+      // Review of #2885 — its label could not be stamped; its picture check never answered, or read it unsure.
+      painted({ reason_codes: ['ai_person_likeness', 'ai_image_label_failed'] }),
+      painted({ style_media: { made_picture: { kind: 'artwork', reads_as_photo: null, unread: 'check_failed' } } }),
+      painted({ style_media: undefined }),
+    ]) {
+      expect(run(meta).reason_codes).toContain('ai_person_likeness')
+    }
+    // A slide the painter did not draw from the photo (not in the set): untouched.
+    expect(run(painted(), new Set()).reason_codes).toContain('ai_person_likeness')
   })
 })

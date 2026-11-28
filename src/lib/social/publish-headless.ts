@@ -74,7 +74,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { blockedByCancelledPlanItem, readAutoApprovalChecks } from '@/lib/editorial/sweep/approve-from-plan'
-import { NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, SOURCE_VIDEO_FRAME_UNCONFIRMED } from '@/lib/content/carousel-subject-requirement'
+import { NAMED_PERSON_PAGE_PORTRAIT, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, SOURCE_VIDEO_FRAME_UNCONFIRMED } from '@/lib/content/carousel-subject-requirement'
 import { AI_PERSON_LIKENESS_CODE, PERSON_CHECK_CODES, PERSON_CHECK_SHOWS, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, PICTURE_PERSON_UNDECIDED_CODE } from '@/lib/content/no-photo-picture-subject'
 import { activeLessonFindings, lessonCheckHold } from '@/lib/learning/lesson-check'
 import { loadActiveLessonIds } from '@/lib/learning/lessons'
@@ -424,6 +424,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: NAMED_PERSON_PORTRAIT, hold: HELD_REASONS.portraitNotEventPhoto, carouselOnly: false, message: 'The photo is a portrait, not a photo of the event — check it really is them, and that it suits the slide, before it publishes.' },
   // ENG-2402 — a photo whose page names the person only by a short form of their name ("Rupa Biswas" for "Rupa Biswas Sen").
   { qaCode: PERSON_NAMED_BY_SHORT_NAME, hold: HELD_REASONS.shortNameNeedsCheck, carouselOnly: false, message: 'One slide\'s photo was found under a shorter form of the person\'s name — check it really is them before it publishes.' },
+  // ENG-2444 (Andre, 27 Nov) — a portrait on a slide naming no event, which only its own page names as the person.
+  { qaCode: NAMED_PERSON_PAGE_PORTRAIT, hold: HELD_REASONS.pagePortraitNeedsCheck, carouselOnly: false, message: 'One slide\'s photo is a portrait found by its page\'s caption, not confirmed from the photo itself — check it really is them, and that it suits the slide, before it publishes.' },
   // ENG-2337 — words in a script the template cannot draw (Urdu and Arabic it can). Before the template hold it always comes with.
   { qaCode: 'undrawable_script', hold: HELD_REASONS.slideScriptNotDrawn, carouselOnly: true, message: 'One slide has words in a script we can\'t draw properly — retry that slide or change its words before it publishes.' },
   // ENG-2430 (Andre, 27 Nov) — a template cover whose own headline was cut to fit ("KETTLE"). Before the template hold it
@@ -803,7 +805,8 @@ export async function preparePublish(
     if (personCheck !== undefined) {
       const held = personCheck === NAMED_PERSON_PORTRAIT
         ? HELD_REASONS.portraitNotEventPhoto
-        : personCheck === PERSON_NAMED_BY_SHORT_NAME ? HELD_REASONS.shortNameNeedsCheck : HELD_REASONS.paintedPersonNeedsReview
+        : personCheck === PERSON_NAMED_BY_SHORT_NAME ? HELD_REASONS.shortNameNeedsCheck
+          : personCheck === NAMED_PERSON_PAGE_PORTRAIT ? HELD_REASONS.pagePortraitNeedsCheck : HELD_REASONS.paintedPersonNeedsReview
       const shows = PERSON_CHECK_SHOWS[personCheck]
       const message = `This post shows ${shows}. A person must check it and post it from A47.`
       return refuse(held, 'carousel_qa', message, {

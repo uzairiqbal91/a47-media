@@ -130,4 +130,12 @@ describe('ENG-2385 — a portrait standing in for an event photo', () => {
   it('keeps its own score on the record', () => {
     expect(assignCarouselImages(deck, pool, [portrait(1, 'face', 0.7)])[0].totalScore).toBe(0.7)
   })
+
+  it('ENG-2444 — a portrait its page names is dealt last the same way', () => {
+    const page = (slidePosition: number, candidateId: string, totalScore: number): CarouselSlideImageScore => ({
+      ...score(slidePosition, candidateId, totalScore), reasonCodes: ['named_person_page_portrait'],
+    })
+    expect(placed([score(2, 'event', 0.8), score(3, 'event', 0.7), page(2, 'face', 0.99)])).toEqual(['2:event'])
+    expect(placed([score(2, 'event', 0.8), score(3, 'event', 0.7), page(2, 'face', 0.99), page(3, 'face', 0.6)])).toEqual(['2:event', '3:face'])
+  })
 })
