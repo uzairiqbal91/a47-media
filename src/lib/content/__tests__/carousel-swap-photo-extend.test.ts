@@ -1,0 +1,76 @@
+import sharp from 'sharp'
+import { describe, expect, it, vi } from 'vitest'
+import { fitPhotoToWindow, withPhotoExtender, type PhotoExtender } from '@/lib/content/carousel-photo-window'
+import { readSlidePhotoRequest, slideRunnerUp } from '@/lib/content/carousel-slide-photo-request'
+import type { CarouselImageAssignment } from '@/lib/content/carousel-image-matcher'
+import { resolveRealAsset } from '@/lib/content/render-html-carousel'
+
+/** A photo with lettering across its whole width: shown whole in a narrow window, over a blur unless extended. */
+const bannerPhoto = () => sharp({ create: { width: 850, height: 500, channels: 3, background: { r: 30, g: 90, b: 160 } } })
+  .composite([{ input: Buffer.from('<svg width="850" height="500"><rect x="20" y="40" width="810" height="60" fill="white"/></svg>'), left: 0, top: 0 }])
+  .png().toBuffer()
+const wide = [{ x: 0.02, y: 0.08, width: 0.96, height: 0.12 }]
+
+function operatorAssignment(extra: Record<string, unknown>): CarouselImageAssignment {
+  return {
+    slidePosition: 1,
+    candidateId: 'operator-photo-1',
+    semanticRelevance: 1,
+    entityMatch: 1,
+    sameEvent: true,
+    totalScore: 1,
+    reasonCodes: [],
+    rationale: 'test',
+    candidate: { id: 'operator-photo-1', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://news.example/a', sourceName: 'Photo: news.example', ...extra },
+  } as unknown as CarouselImageAssignment
+}
+
+/** Resolves the operator-photo slide in a render scope, then fits what it placed into a portrait window. */
+async function placeAndFit(extra: Record<string, unknown>) {
+  const extender = vi.fn<PhotoExtender>(async ({ width, height, photo, rect }) => sharp({ create: { width, height, channels: 3, background: { r: 0, g: 200, b: 0 } } })
+    .composite([{ input: photo, left: rect.left, top: rect.top }]).png().toBuffer())
+  const fitted = await withPhotoExtender(extender, async () => {
+    const resolved = await resolveRealAsset(operatorAssignment(extra), 'test-model', false, { bytes: await bannerPhoto() })
+    const placed = Buffer.from(resolved!.resolvedImageUrl!.split(',')[1], 'base64')
+    return fitPhotoToWindow(placed, 300, 500, { protect: wide })
+  })
+  return { fitted, extender }
+}
+
+describe('ENG-2459 — a runner-up swapped in is extended like a first-choice photo', () => {
+  it('a swapped-in runner-up (kept + keptSwap) is extended past its edges, not put on a blur of itself', async () => {
+    const { fitted, extender } = await placeAndFit({ kept: true, keptSwap: true })
+    expect(extender).toHaveBeenCalledTimes(1)
+    expect(fitted.edits).toEqual(['text_safe_contain_extended'])
+  })
+
+  it('the operator\'s own upload is never extended', async () => {
+    const { fitted, extender } = await placeAndFit({})
+    expect(extender).not.toHaveBeenCalled()
+    expect(fitted.edits).toContain('text_safe_contain_on_blur')
+  })
+
+  it('a photo kept for new words (not a swap) keeps its old behaviour', async () => {
+    const { extender } = await placeAndFit({ kept: true })
+    expect(extender).not.toHaveBeenCalled()
+  })
+
+  it('the swap request is marked by the server and survives the trip on the render copy', () => {
+    const metadata = { slides: [{ position: 2, photo_desk: { runner_ups: [{ candidate_id: 'c1', image_url: 'https://img.example/1.jpg', source_url: 'https://news.example/1' }] } }] }
+    const swap = slideRunnerUp(metadata, 2, 'c1')
+    expect(swap).toMatchObject({ kind: 'keep_photo', swapped: true })
+    expect(readSlidePhotoRequest({ photo_request: swap })).toMatchObject({ swapped: true })
+    // A kept photo without the flag stays unflagged; a non-boolean flag is no flag.
+    expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/1.jpg', sourceUrl: 'https://x' } })).not.toHaveProperty('swapped')
+    expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/1.jpg', sourceUrl: 'https://x', swapped: 'yes' } })).not.toHaveProperty('swapped')
+  })
+
+  it('review — a render made before the runners-up left them out may offer the brand\'s product photo, a video still or the operator\'s own: swapped as is, never extended', () => {
+    for (const id of ['brand-product-photo', 'video-still-3', 'operator-photo-1']) {
+      const metadata = { slides: [{ position: 2, photo_desk: { runner_ups: [{ candidate_id: id, image_url: 'https://img.example/1.jpg', source_url: 'https://news.example/1' }] } }] }
+      const swap = slideRunnerUp(metadata, 2, id)
+      expect(swap).toMatchObject({ kind: 'keep_photo' })
+      expect(swap).not.toHaveProperty('swapped')
+    }
+  })
+})

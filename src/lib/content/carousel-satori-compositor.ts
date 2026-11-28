@@ -909,10 +909,10 @@ const WHOLE_PHOTO_MIN_BAND = 0.35
 const WHOLE_PHOTO_GAP = 0.03
 
 /**
- * ENG-2392 — a photo shown whole (never cut) in the picture area's free band above or below the slide's words (the larger;
- * the drawn lines, `underCopyGradientRegions`), centred there, with its own edge colour (`photoEdgeColor`) filling the
- * rest of the area. A transparent photo stands on the slide's background. Null when that band is under
- * {@link WHOLE_PHOTO_MIN_BAND} of the area: the photo is cropped as before.
+ * ENG-2392 — a photo shown whole (never cut) in the picture area's largest free band above, below or (ENG-2439) between
+ * the slide's words (the drawn lines, `underCopyGradientRegions`), centred there, with its own edge colour
+ * (`photoEdgeColor`) filling the rest of the area. A transparent photo stands on the slide's background. Null when that
+ * band is under {@link WHOLE_PHOTO_MIN_BAND} of the area: the photo is cropped as before.
  */
 async function wholePhotoBesideWords(
   params: ComposeSatoriSlideParams,
@@ -925,11 +925,17 @@ async function wholePhotoBesideWords(
   let band = { y0: media.top, y1: media.top + media.height }
   // No words over the picture area: the whole area is the photo's, with no gap cut from it.
   if (words.length > 0) {
-    const top = Math.min(...words.map((region) => region.y0))
-    const bottom = Math.max(...words.map((region) => region.y1))
-    const above = { y0: media.top, y1: Math.max(media.top, top - gap) }
-    const below = { y0: Math.min(media.top + media.height, bottom + gap), y1: media.top + media.height }
-    band = above.y1 - above.y0 >= below.y1 - below.y0 ? above : below
+    // ENG-2439 — every free band: above the words, below them, and between two blocks (a headline at the top and its body
+    // at the foot leave the middle free). The tallest wins; on a tie, the higher one.
+    const rows = words.map((region) => ({ y0: region.y0, y1: region.y1 })).sort((a, b) => a.y0 - b.y0)
+    const bands: Array<{ y0: number; y1: number }> = []
+    let from = media.top
+    for (const row of rows) {
+      if (row.y0 - gap > from) bands.push({ y0: from, y1: row.y0 - gap })
+      from = Math.max(from, row.y1 + gap)
+    }
+    if (media.top + media.height > from) bands.push({ y0: from, y1: media.top + media.height })
+    band = bands.reduce((best, next) => (next.y1 - next.y0 > best.y1 - best.y0 ? next : best), { y0: media.top, y1: media.top })
   }
   if (band.y1 - band.y0 < WHOLE_PHOTO_MIN_BAND * media.height) return null
   const flat = await wholePhotoSourceFor(photo, params.theme.background)
