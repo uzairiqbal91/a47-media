@@ -140,6 +140,7 @@ type GateRefusalCode =
   | 'identity_evidence_unavailable'
   | 'source_photo_watermarked'
   | 'source_photo_unsafe'
+  | 'page_portrait_not_corroborated'
 
 /**
  * Why the photos found were refused — each completes "the photos found …". Exhaustive over the gate's
@@ -160,6 +161,8 @@ const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
   source_photo_watermarked: 'carried a watermark or logo',
   watermark: 'carried a watermark or logo',
   source_photo_unsafe: 'were not safe to publish',
+  // ENG-2444/2456 — a portrait its page names that no second site's photo of the same face confirmed.
+  page_portrait_not_corroborated: 'could not be confirmed by a second site\'s photo of the same face',
   unsafe: 'were not safe to publish',
   size: 'were too small for the slide',
   sharpness: 'were too blurry at slide size',
@@ -486,15 +489,27 @@ function gateByPosition(
   return out
 }
 
+/**
+ * ENG-2456 — why the right-person check refused a photo (`person_check` on a refused photo), in place of the plain
+ * "did not show the right person": each completes "the photos found …".
+ */
+const PERSON_CHECK_TEXT: Record<string, string> = {
+  page_text_does_not_name_person: 'were on pages that do not name the person',
+  matcher_does_not_confirm_person: 'were not recognised as the person named',
+}
+
 function refusalPhrases(slide: SlideRecord, gateCodes: string[]): string[] {
   const deskRejected = slide.desk.outcome === 'no_photo_passed' && Array.isArray(slide.desk.rejected)
-    ? slide.desk.rejected.flatMap((entry) => strings(record(entry).failed))
+    ? slide.desk.rejected.flatMap((entry) => {
+        const row = record(entry)
+        const person = typeof row.person_check === 'string' ? PERSON_CHECK_TEXT[row.person_check] : undefined
+        return strings(row.failed).map((code) => (code === 'right_person' && person ? { phrase: person } : code))
+      })
     : []
   const phrases: string[] = []
   for (const code of [...gateCodes, ...deskRejected]) {
-    if (!isRefusal(code)) continue
-    const phrase = REFUSAL_TEXT[code]
-    if (!phrases.includes(phrase)) phrases.push(phrase)
+    const phrase = typeof code === 'string' ? (isRefusal(code) ? REFUSAL_TEXT[code] : undefined) : code.phrase
+    if (phrase && !phrases.includes(phrase)) phrases.push(phrase)
   }
   return phrases.slice(0, MAX_REFUSALS)
 }
