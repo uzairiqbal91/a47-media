@@ -1,6 +1,6 @@
 import sharp from 'sharp'
 import { describe, expect, it, vi } from 'vitest'
-import { allowPhotoExtension, fitPhotoToWindow, withPhotoExtender, type PhotoExtender } from '@/lib/content/carousel-photo-window'
+import { allowPhotoExtension, extensionFitsLayout, fitPhotoToWindow, withPhotoExtender, type ContainedPhotoWordRow, type PhotoExtender } from '@/lib/content/carousel-photo-window'
 import { readSlidePhotoRequest, slideRunnerUp } from '@/lib/content/carousel-slide-photo-request'
 import type { CarouselImageAssignment } from '@/lib/content/carousel-image-matcher'
 import { resolveRealAsset } from '@/lib/content/render-html-carousel'
@@ -75,13 +75,13 @@ describe('ENG-2459 — a runner-up swapped in is extended like a first-choice ph
   })
 })
 
-describe('ENG-2459 — a template slide composed again for new words reuses the photo\'s one extension', () => {
-  // Words over the top of the window, then (another layout) over its foot: the photo would stand at two heights.
-  const layouts = [[{ y0: 0, y1: 220, title: true }], [{ y0: 280, y1: 500, title: true }]]
+describe('ENG-2459 — a template slide composed again for new words reuses the photo\'s extension where it still fits', () => {
+  // The banner photo is shown whole 176 px tall in a 300 x 500 window; its lettering is its top fifth.
+  const extendOk: PhotoExtender = async ({ width, height, photo, rect }) => sharp({ create: { width, height, channels: 3, background: { r: 0, g: 200, b: 0 } } })
+    .composite([{ input: photo, left: rect.left, top: rect.top }]).png().toBuffer()
 
-  async function fitTwice(answer: 'extend' | 'refuse') {
-    const extender = vi.fn<PhotoExtender>(async ({ width, height, photo, rect }) => (answer === 'refuse' ? null
-      : sharp({ create: { width, height, channels: 3, background: { r: 0, g: 200, b: 0 } } }).composite([{ input: photo, left: rect.left, top: rect.top }]).png().toBuffer()))
+  async function fitEach(layouts: ContainedPhotoWordRow[][], answer: 'extend' | 'refuse') {
+    const extender = vi.fn<PhotoExtender>(async (params) => (answer === 'refuse' ? null : extendOk(params)))
     const photo = await bannerPhoto()
     const fits = await withPhotoExtender(extender, async () => {
       allowPhotoExtension(photo)
@@ -92,8 +92,13 @@ describe('ENG-2459 — a template slide composed again for new words reuses the 
     return { fits, extender }
   }
 
-  it('the second layout takes the first extension (the photo where it was put), never a second paid try', async () => {
-    const { fits, extender } = await fitTwice('extend')
+  // production 98f1c8c1 — the next layout's words a little taller: the photo would move a few px.
+  const near = [[{ y0: 0, y1: 220, title: true }], [{ y0: 0, y1: 236, title: true }]]
+  // Words over the top, then over the foot: the first place would put the second layout's words on the photo.
+  const apart = [[{ y0: 0, y1: 220, title: true }], [{ y0: 280, y1: 500, title: true }]]
+
+  it('a layout whose words stay clear of the first place takes that same extension: one paid call, no blur', async () => {
+    const { fits, extender } = await fitEach(near, 'extend')
     expect(extender).toHaveBeenCalledTimes(1)
     expect(fits.map((fit) => fit.edits)).toEqual([['text_safe_contain_extended'], ['text_safe_contain_extended']])
     expect(fits[1].letterbox).toEqual(fits[0].letterbox)
@@ -101,15 +106,23 @@ describe('ENG-2459 — a template slide composed again for new words reuses the 
     expect(Buffer.compare(fits[0].raw, fits[1].raw)).toBe(0)
   })
 
-  it('a refused extension is not asked again for the next layout: both keep the blur, each photo clear of its own words', async () => {
-    const { fits, extender } = await fitTwice('refuse')
+  it('review — a layout the first place would put words on is extended at its own place, never handed the photo under its words', async () => {
+    const { fits, extender } = await fitEach(apart, 'extend')
+    expect(extender).toHaveBeenCalledTimes(2)
+    expect(fits.map((fit) => fit.edits)).toEqual([['text_safe_contain_extended'], ['text_safe_contain_extended']])
+    const [, second] = fits
+    // The second photo lies clear of the second layout's words (280-500).
+    expect(second.letterbox!.top + second.letterbox!.height).toBeLessThanOrEqual(280)
+  })
+
+  it('a refusal at a place that suits the next layout is not asked again: the blur stands', async () => {
+    const { fits, extender } = await fitEach(near, 'refuse')
     expect(extender).toHaveBeenCalledTimes(1)
     expect(fits.map((fit) => fit.edits)).toEqual([['text_safe_contain_on_blur'], ['text_safe_contain_on_blur']])
-    expect(fits[0].letterbox!.top).not.toBe(fits[1].letterbox!.top)
   })
 
   it('another window size is its own extension', async () => {
-    const extender = vi.fn<PhotoExtender>(async ({ width, height }) => sharp({ create: { width, height, channels: 3, background: { r: 0, g: 200, b: 0 } } }).png().toBuffer())
+    const extender = vi.fn<PhotoExtender>(extendOk)
     const photo = await bannerPhoto()
     await withPhotoExtender(extender, async () => {
       allowPhotoExtension(photo)
@@ -117,5 +130,17 @@ describe('ENG-2459 — a template slide composed again for new words reuses the 
       await fitPhotoToWindow(photo, 320, 540, { protect: wide })
     })
     expect(extender).toHaveBeenCalledTimes(2)
+  })
+
+  it('extensionFitsLayout — never more of the photo\'s lettering or people under the words; at most a tenth of it more otherwise', () => {
+    const rows = [{ y0: 0, y1: 100, title: true }]
+    // Photo 200 px tall, best placed at 124 (clear). At 90 the words cover 10 px of it, none of its lettering (lower half).
+    const lower = [{ x: 0, y: 0.5, width: 1, height: 0.5 }]
+    expect(extensionFitsLayout(200, 90, 124, rows, lower)).toBe(true)
+    // Lettering at its top: the words now lie on it.
+    expect(extensionFitsLayout(200, 90, 124, rows, [{ x: 0, y: 0, width: 1, height: 0.2 }])).toBe(false)
+    // 40 px of the photo under the words (more than a tenth of 200 and the 24 px gap).
+    expect(extensionFitsLayout(200, 60, 124, rows, lower)).toBe(false)
+    expect(extensionFitsLayout(200, 124, 124, rows, lower)).toBe(true)
   })
 })
