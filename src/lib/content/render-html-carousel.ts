@@ -5365,7 +5365,32 @@ interface FallbackComposeParams {
 }
 
 /** The one compose behind both public functions; null only for a size-only compose that found no size, or a `splitCover` one with no room. */
+/** ENG-2439 — the slide's picture is the brand's own saved product photo (not a picture drawn from it). PURE. */
+function isBrandProductPhotoSlide(slide: Pick<CarouselRenderSlide, 'asset'>): boolean {
+  return slide.asset?.reasonCode === 'brand_product_photo' && Boolean(slide.asset.brandProduct)
+}
+
+/**
+ * ENG-2439 (Andre, 27 Nov: words never sit on the product) — the template slide, and on a slide after the cover whose
+ * brand product photo found no free space beside its words (`whole_photo_on_…` not drawn: it would be cropped under
+ * them), the same slide composed again with no picture: its words take the plain page and the photo is not shown
+ * (`photoDropped`). The cover keeps ENG-2392's crop.
+ */
 async function composeFallbackSlide(params: FallbackComposeParams): Promise<HtmlFallbackSlideResult | null> {
+  const guarded = params.slide.position !== 1 && isBrandProductPhotoSlide(params.slide) && Boolean(params.slide.resolvedImageUrl)
+  const withoutPhoto = async () => {
+    const { picture: _picture, pictureProtect: _protect, photoProtect: _photoProtect, ...rest } = params
+    const plain = await composeFallbackSlideOnce({ ...rest, slide: { ...params.slide, resolvedImageUrl: undefined } })
+    return plain ? { ...plain, photoDropped: true as const } : plain
+  }
+  // A size-only compose is handed the picture its first compose drew: none, so that one left the photo off too.
+  if (guarded && params.sizeOnly && !params.picture) return withoutPhoto()
+  const result = await composeFallbackSlideOnce(params)
+  if (!guarded || !result || !result.picture || result.textOnlyPage || result.photoDropped) return result
+  return (result.metrics?.photoFit?.edits ?? []).some((edit) => edit.startsWith('whole_photo_on_')) ? result : withoutPhoto()
+}
+
+async function composeFallbackSlideOnce(params: FallbackComposeParams): Promise<HtmlFallbackSlideResult | null> {
   const { context, logo } = params
   // Clone: normalizeCarouselCopyForSlots mutates, and this slide is shared across concurrent workers.
   const slide: CarouselRenderSlide = { ...params.slide }
@@ -5396,9 +5421,10 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     }
   }
 
-  // ENG-2392 (Andre, 26 Nov: "whole photo, plain colour") — the cover drawn with the brand's own saved product photo: shown
-  // whole, never its sides cut. Any other photo (news, people, places, a rescue) is cropped as before.
-  const wholeProductPhoto = slide.position === 1 && slide.asset?.reasonCode === 'brand_product_photo' && Boolean(slide.asset.brandProduct)
+  // ENG-2392 (Andre, 26 Nov: "whole photo, plain colour") — a slide drawn with the brand's own saved product photo: shown
+  // whole, never its sides cut, beside its words (ENG-2439: every slide, not only the cover). Any other photo (news,
+  // people, places, a rescue) is cropped as before.
+  const wholeProductPhoto = isBrandProductPhotoSlide(slide)
     && Boolean(background) && (!params.picture || Boolean(inlineUrl?.equals(params.picture)))
   const referenceLayout = resolveCarouselReferenceEntry(styleProfile, slide)?.layout
   // ENG-1132 — a slide drawn with NO picture on a style whose layout keeps room for one (a refused or

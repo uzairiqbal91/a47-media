@@ -1060,8 +1060,21 @@ describe('ENG-2392 — the brand\'s own product photo on the plain cover: whole,
     expect(result.metrics.photoFit?.scale).toBe(Math.round((Math.round(0.6 * H) / 800) * 100) / 100)
   })
 
+  it('ENG-2439 — a headline at the top and its body at the foot: the photo whole in the free space between them', async () => {
+    const input = await params({ headlineSlot: slot({ box: { x: 0.08, y: 0.06, width: 0.84, height: 0.14 } }), bodySlot: slot({ box: { x: 0.08, y: 0.86, width: 0.84, height: 0.08 } }) })
+    const result = await composeSatoriCarouselSlide(input)
+    expect(result.metrics.photoFit?.edits[0]).toMatch(/^whole_photo_on_/)
+    const clean = await pixels(result.background)
+    const regions = underCopyGradientRegions(input).map(({ region }) => region).sort((a, b) => a.y0 - b.y0)
+    let top = H, bottom = 0
+    for (let y = 0; y < H; y++) if (at(clean, W / 2, y)[0] < 80) { top = Math.min(top, y); bottom = Math.max(bottom, y) }
+    // The shoe lies between the headline's last line and the body's first: no word on it.
+    expect(top).toBeGreaterThan(regions[0].y1)
+    expect(bottom).toBeLessThan(regions.at(-1)!.y0)
+  })
+
   it('with too little free space beside the words it is cropped as before, with its fade', async () => {
-    const input = await params({ headlineSlot: slot({ box: { x: 0.08, y: 0.3, width: 0.84, height: 0.14 } }), bodySlot: slot({ box: { x: 0.08, y: 0.86, width: 0.84, height: 0.08 } }) })
+    const input = await params({ headlineSlot: slot({ box: { x: 0.08, y: 0.3, width: 0.84, height: 0.14 } }), bodySlot: slot({ box: { x: 0.08, y: 0.62, width: 0.84, height: 0.08 } }) })
     const result = await composeSatoriCarouselSlide(input)
     const cropped = await composeSatoriCarouselSlide({ ...input, photoFit: { protect: [] } })
     expect(Buffer.compare(result.background, cropped.background)).toBe(0)

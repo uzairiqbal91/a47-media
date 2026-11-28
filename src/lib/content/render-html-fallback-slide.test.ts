@@ -629,7 +629,7 @@ describe('composeHtmlFallbackSlide — a photo under a tint is drawn full-bleed 
     expect(fade.box.y + (fade.endPercent / 100) * fade.box.height).toBeCloseTo(copyTop, 2)
   })
 
-  it('ENG-2392 — the cover with the brand\'s own product photo asks for it whole; a news cover, another slide or a rescue photo do not', async () => {
+  it('ENG-2392 / ENG-2439 — a slide with the brand\'s own product photo asks for it whole; a news photo or a rescue photo do not', async () => {
     const product = {
       ...photoSlide, position: 1, kind: 'cover',
       asset: { assetType: 'real_photo', reasonCode: 'brand_product_photo', brandProduct: { assetId: 'shoe', product: 'black mesh sneaker', why: 'named', use: 'reference' } },
@@ -644,9 +644,52 @@ describe('composeHtmlFallbackSlide — a photo under a tint is drawn full-bleed 
     // The deck layout hands the same saved photo as its picture.
     expect(await photoFit(product, Buffer.from('photo'))).toEqual({ protect: [], whole: true })
     expect(await photoFit({ ...photoSlide, position: 1, kind: 'cover' } as CarouselRenderSlide)).toEqual({ protect: [] })
-    expect(await photoFit({ ...product, position: 2, kind: 'news' } as CarouselRenderSlide)).toEqual({ protect: [] })
+    // ENG-2439 — every slide, not only the cover.
+    expect(await photoFit({ ...product, position: 2, kind: 'news' } as CarouselRenderSlide)).toEqual({ protect: [], whole: true })
     expect(await photoFit(product, Buffer.from('another picture'))).toEqual({ protect: [] })
     expect(await photoFit({ ...product, asset: { ...product.asset, reasonCode: 'web_search_relevant_image' } } as CarouselRenderSlide)).toEqual({ protect: [] })
+  })
+
+  it('ENG-2439 — a product slide after the cover whose photo found no room beside its words is drawn with no photo: the words never sit on the product', async () => {
+    const product = {
+      ...photoSlide, position: 4, kind: 'news',
+      asset: { assetType: 'real_photo', reasonCode: 'brand_product_photo', brandProduct: { assetId: 'bottle', product: 'green bottle', why: 'Straw lid', use: 'photo' } },
+    } as unknown as CarouselRenderSlide
+    const run = async (edits: string[], slide: CarouselRenderSlide = product) => {
+      composeMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: { photoFit: { edits, scale: 1, protected: 0 } } })
+      const result = await composeHtmlFallbackSlide({ context: contextFor(true), slide })
+      return { result, calls: composeMock.mock.calls.map((call) => call[0]) }
+    }
+    // Shown whole beside its words: kept.
+    const whole = await run(['whole_photo_on_eceae6'])
+    expect(whole.calls).toHaveLength(1)
+    expect(whole.result.photoDropped).toBeUndefined()
+    // Cropped under the words (too little free space): composed again with no photo.
+    const cropped = await run(['text_safe_crop'])
+    expect(cropped.calls[0].background).toBeDefined()
+    expect(cropped.calls.at(-1).background).toBeUndefined()
+    expect(cropped.result.photoDropped).toBe(true)
+    expect(cropped.result.picture).toBeUndefined()
+    // The cover keeps ENG-2392's crop; another photo is cropped as before.
+    expect((await run(['text_safe_crop'], { ...product, position: 1, kind: 'cover' } as CarouselRenderSlide)).calls).toHaveLength(1)
+    expect((await run(['text_safe_crop'], photoSlide)).calls).toHaveLength(1)
+  })
+
+  it('ENG-2439 — a size-only compose of a product slide whose first compose left the photo off leaves it off too', async () => {
+    const product = {
+      ...photoSlide, position: 4, kind: 'news',
+      asset: { assetType: 'real_photo', reasonCode: 'brand_product_photo', brandProduct: { assetId: 'bottle', product: 'green bottle', why: 'Straw lid', use: 'photo' } },
+    } as unknown as CarouselRenderSlide
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlideAtHeadlineSize({
+      context: contextFor(true), slide: product, headlineSizePx: 60,
+      sizeOnly: { fromPx: 48, copy: { headline: product.headline, body: product.body } as never, carry: {} },
+    })
+    // Never drawn with the photo: the plain page has no size-only compose, so the first compose stands.
+    for (const call of composeMock.mock.calls) expect(call[0].background).toBeUndefined()
+    expect(result).toBeNull()
   })
 
   it('ENG-2208 — asks for the full-bleed paste\'s gradient over the reference\'s own scrims, and the paste\'s photo crop', async () => {
