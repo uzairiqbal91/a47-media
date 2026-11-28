@@ -45,9 +45,13 @@ export const IMAGE_AUTO_ROUTER_MODEL = 'google/gemini-3.1-flash-lite'
 export const GEMINI_VIDEO_MODEL = 'google/gemini-4-argon'
 // Used ONLY when OpenRouter reports the pinned model has no provider ("No allowed providers" /
 // "No endpoints found") — the dead-pin failure class that took `gemini-2.0-flash-001` down
-// silently. Never on a 404 that means the VIDEO is unavailable. Same 45-minute YouTube ceiling as
-// before the re-pin, so a fallback watch is degraded, not broken.
-export const GEMINI_VIDEO_FALLBACK_MODEL = 'google/gemini-2.5-flash'
+// silently. Never on a 404 that means the VIDEO is unavailable.
+// ENG-2409 — must be served on BOTH Google Vertex (uploaded and social videos) and Google AI
+// Studio (YouTube links). 2.5 Flash lost its Vertex endpoint (404 "No allowed providers", 24 and
+// 26 Nov 2026), so it could not stand in for those watches. 3.8 Flash was the video model before
+// Argon (see above), is on both routes, and on 26 Nov watched a reel's bytes on Vertex and a
+// YouTube link on AI Studio through OpenRouter, transcript and breakdown intact.
+export const GEMINI_VIDEO_FALLBACK_MODEL = 'google/gemini-3.8-flash'
 // Provider slugs for the `provider` routing field. The video split (probe-verified 2026-07-22 and
 // re-measured 2026-09-07): YouTube URLs → AI Studio ONLY (Vertex 404s). Base64 data URLs → BOTH,
 // but with different REQUEST-BODY caps: AI Studio 20,000,000 bytes (~14 MB of video), Vertex

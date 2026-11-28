@@ -25,7 +25,7 @@ import type { CarouselSlideAssetDecision } from '@/lib/content/carousel-render-c
 import type { PhotoDeskCheck } from '@/lib/content/carousel-photo-desk'
 import { pieceCaptionSourcesFields } from '@/lib/agent/piece-caption-sources'
 import { normalizeSources } from '@/lib/content/sources'
-import { slideShipsAiPhotoStylePicture } from '@/lib/content/photo-credits'
+import { creditedOutlet, slideShipsAiPhotoStylePicture } from '@/lib/content/photo-credits'
 import { AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE } from '@/lib/content/no-photo-picture-subject'
 
 export interface ReviewSource {
@@ -62,9 +62,28 @@ export type SlidePhotoOutcome =
   /** The slide's design has no picture, so none was looked for. */
   | 'no_picture_by_design'
 
+/**
+ * ENG-2447 (phase 5) — what the slide's picture is, at a glance: a real photo as found, one cleaned or enlarged by AI
+ * (`photo_cleaned_by_ai` / `photo_upscaled_by_ai`), one edited on request (a "Fix slides" or chat edit), a drawing
+ * made from a real photo, or an AI picture.
+ */
+export type SlidePictureTag = 'real' | 'cleaned' | 'edited' | 'painted_from_photo' | 'ai'
+
+/** ENG-2447 — a photo the desk also passed for the slide, offered as a one-tap swap. */
+export interface SlideRunnerUp {
+  candidateId: string
+  imageUrl: string
+  outlet: string
+  url?: string
+}
+
 export interface SlidePhotoReason {
   position: number
   outcome: SlidePhotoOutcome
+  /** ENG-2447 — the picture's tag; absent on a slide with no picture. */
+  tag?: SlidePictureTag
+  /** ENG-2447 — up to three other photos that passed for the slide (painted decks). */
+  runnerUps?: SlideRunnerUp[]
   /** Where the photo came from — on `photo` and `photo_redrawn`; absent for a photo supplied for the piece. */
   from?: { outlet: string; url?: string }
   /** ENG-1893 — where the slide's further panel photos came from, in panel order (a several-panel slide). */
@@ -111,6 +130,7 @@ const PHOTO_REASONS = new Set<MainReasonCode>([
 /** Codes the subject gate and the matcher record when they refuse a photo (`carousel-subject-requirement.ts`). */
 type GateRefusalCode =
   | 'exact_event_not_confirmed'
+  | 'photo_from_another_occasion'
   | 'photo_shows_wrong_place'
   | 'photo_contradicts_slide'
   | 'unnamed_person_in_frame'
@@ -120,6 +140,7 @@ type GateRefusalCode =
   | 'identity_evidence_unavailable'
   | 'source_photo_watermarked'
   | 'source_photo_unsafe'
+  | 'page_portrait_not_corroborated'
 
 /**
  * Why the photos found were refused — each completes "the photos found …". Exhaustive over the gate's
@@ -128,6 +149,7 @@ type GateRefusalCode =
  */
 const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
   exact_event_not_confirmed: 'could not be confirmed to show this event',
+  photo_from_another_occasion: 'were taken at another event or in another year',
   photo_shows_wrong_place: 'showed a different place',
   photo_contradicts_slide: 'showed something the slide says is not so',
   unnamed_person_in_frame: 'showed people the slide does not name',
@@ -139,6 +161,8 @@ const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
   source_photo_watermarked: 'carried a watermark or logo',
   watermark: 'carried a watermark or logo',
   source_photo_unsafe: 'were not safe to publish',
+  // ENG-2444/2456 — a portrait its page names that no second site's photo of the same face confirmed.
+  page_portrait_not_corroborated: 'could not be confirmed by a second site\'s photo of the same face',
   unsafe: 'were not safe to publish',
   size: 'were too small for the slide',
   sharpness: 'were too blurry at slide size',
@@ -147,6 +171,12 @@ const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
   right_person: 'did not show the right person',
   paid_stock: 'came from a paid stock library',
   measured: 'could not be downloaded',
+  // ENG-2444 phase 2b — the desk's carousel-wide person check and collage refusal.
+  collage: 'were collages of several photos',
+  person_refused_on_another_slide: 'showed someone found to be a different person on another slide',
+  person_on_non_person_slide: 'showed a person on a slide that is not about a person',
+  // ENG-2444 phase 2c — refused unless the brand allows game and film violence (Agent Config).
+  violence: 'showed violence (weapons, blood or fighting)',
 }
 
 /** ENG-921 — one refusal's phrase, completing "the photos found …"; undefined for a code with none. */
@@ -158,6 +188,10 @@ export function photoRefusalPhrase(code: string): string | undefined {
 const PICK_TEXT: Record<string, string> = {
   // ENG-2385 — a portrait on a slide that mentions an event whose photo was not found (`NAMED_PERSON_PORTRAIT`).
   named_person_portrait: 'is a portrait of the person the slide names (not a photo of the event it mentions)',
+  // ENG-2444 — a portrait on a slide naming no event, named only by its own page (`NAMED_PERSON_PAGE_PORTRAIT`).
+  named_person_page_portrait: 'is a portrait its own page names as the person the slide names',
+  // ENG-2444 — only beside it: a second site's photo was judged the same face.
+  page_portrait_second_site: 'was confirmed by a second site\'s photo of the same face',
   // ENG-982 — the photo desk's representative reading (`REPRESENTATIVE_PHOTO`).
   representative_photo: 'shows the kind of thing the slide is about (not this exact event)',
   exact_named_entity_match: 'shows who or what the slide names',
@@ -174,6 +208,10 @@ const CAVEAT_TEXT: Record<string, string> = {
   source_video_frame_unconfirmed: 'Check the photo: it is a still from the video this piece was made from, the person the slide names could not be confirmed in it (or someone else is in the frame too), so it waits for a person to check it before it posts.',
   // ENG-2385 — a portrait on a slide that mentions an event: held from posting on its own.
   named_person_portrait: 'Check the photo: it is a portrait, not a photo of the event this slide mentions, so it waits for a person before it posts. Check it really is them, and that it suits the slide.',
+  // ENG-2402 — its page names the person only by a short form of their name.
+  person_named_by_short_name: 'Check the photo: its page names the person only by a shorter form of their name, so it waits for a person before it posts. Check it really is them.',
+  // ENG-2444 — a portrait found by its page's caption: nothing in the photo itself confirms who it is.
+  named_person_page_portrait: 'Check the photo: it is a portrait found by its page\'s caption, not confirmed from the photo itself, so it waits for a person before it posts. Check it really is them, and that it suits the slide.',
   depicts_unverified_person: 'Check it: the person in it is not one the story mentions.',
   exact_event_not_confirmed: 'Check it: it could not be confirmed to show this exact event.',
 }
@@ -208,6 +246,8 @@ const INSTEAD_TEXT: Array<{ code: string; painted: string; layered: string }> = 
   { code: 'no_illustrations_text_card', painted: 'The request asked for no illustrations, so the slide is text only.', layered: 'The request asked for no illustrations, so the slide is text only.' },
   // ENG-1358 — a photo-style picture failed its check and no illustration could replace it.
   { code: 'photo_style_picture_refused', painted: 'An AI photo-style picture failed its check for people, signs or places and could not be redrawn as an illustration, so it was dropped.', layered: 'An AI photo-style picture failed its check for people, signs or places and could not be redrawn as an illustration, so the slide is text only.' },
+  // ENG-2431 (Andre, 27 Nov) — a slide naming a real venue or landmark is drawn; among photos, held for a person.
+  { code: 'landmark_drawn_among_photos', painted: 'This slide names a real place such as a stadium or landmark, so its picture is a drawing: a realistic AI picture of it would look like a real photo. It waits for approval, as the rest of the carousel is photos.', layered: 'This slide names a real place such as a stadium or landmark, so its picture is a drawing: a realistic AI picture of it would look like a real photo. It waits for approval, as the rest of the carousel is photos.' },
   // ENG-1358 — it failed its check (or could not be read) and an illustration was drawn in its place.
   // ENG-2292 — the painter's drawn backup, in a carousel of photos: held for a person.
   { code: 'drawn_in_photo_carousel', painted: 'An AI photo-style picture failed its check for people, signs or places, so a simple drawing was made instead. It waits for approval, as the rest of the carousel is photos.', layered: 'An AI photo-style picture failed its check for people, signs or places, so a simple drawing was made instead. It waits for approval, as the rest of the carousel is photos.' },
@@ -288,9 +328,9 @@ function httpUrl(value: unknown): string | undefined {
   return url && hostOf(url) ? url : undefined
 }
 
+/** ENG-2401 — the caption's reading of a credit (`creditedOutlet`), so an older record's headline never names the outlet. */
 function outletOf(credit: string, url: string | undefined, deskOutlet: string): string {
-  const fromCredit = credit.replace(/\s+/g, ' ').replace(/^photo\s*:\s*/i, '').trim()
-  return (fromCredit || deskOutlet || (url ? hostOf(url) : '')).replace(/^www\./i, '').slice(0, 80)
+  return (creditedOutlet(credit) || creditedOutlet(deskOutlet) || (url ? hostOf(url) : '')).replace(/^www\./i, '').slice(0, 80)
 }
 
 function isMainReason(code: string): code is MainReasonCode {
@@ -333,6 +373,8 @@ interface SlideRecord {
   aiPhotoStyle: boolean
   /** ENG-1893 — where the further panel photos came from (painted snapshots only). */
   extraPhotos: Array<{ outlet: string; url?: string }>
+  /** ENG-2447 — the slide's picture was edited on request (its record carries the edit's people check). */
+  edited: boolean
 }
 
 function readSlide(value: unknown, index: number): SlideRecord | null {
@@ -354,6 +396,7 @@ function readSlide(value: unknown, index: number): SlideRecord | null {
       desk: {},
       aiPhotoStyle: slideShipsAiPhotoStylePicture(value),
       extraPhotos: [],
+      edited: slide.edit_people_check !== undefined,
     }
   }
   // Painted snapshot (`render-ai-reference-carousel`).
@@ -384,7 +427,41 @@ function readSlide(value: unknown, index: number): SlideRecord | null {
       const url = httpUrl(extra.source_url)
       return { outlet: outletOf(text(extra.credit), url, '') || 'web', ...(url ? { url } : {}) }
     }),
+    edited: slide.edit_people_check !== undefined,
   }
+}
+
+const CLEANED_CODES = new Set(['photo_cleaned_by_ai', 'photo_upscaled_by_ai'])
+/** The codes of a slide that shipped text only (no picture): `no_real_photo_text_only` and the painter's own three. */
+const TEXT_ONLY_CODES = new Set(['no_real_photo_text_only', 'painted_photoreal_text_only', 'photo_style_unread_text_only', 'style_text_only_slide'])
+
+/** ENG-2447 — the tag a slide's picture carries in review, from its outcome and its record. PURE. */
+function pictureTag(slide: SlideRecord, outcome: SlidePhotoOutcome): SlidePictureTag | undefined {
+  if (outcome === 'no_picture_by_design') return undefined
+  // Review of #2887 — the brand's product painted from its own photo is painted from a photo; an AI picture stays "AI"
+  // though it was edited since.
+  if (slide.reasonCode === BRAND_PRODUCT_REASON && outcome !== 'photo') return 'painted_from_photo'
+  if (outcome === 'ai_photo_style') return 'ai'
+  if (slide.edited) return 'edited'
+  if (outcome === 'photo') return slide.codes.some((code) => CLEANED_CODES.has(code)) ? 'cleaned' : 'real'
+  if (outcome === 'photo_redrawn') return 'painted_from_photo'
+  // A slide that shipped with no picture at all (text only) is tagged nothing.
+  if (outcome === 'no_photo' && slide.codes.some((code) => TEXT_ONLY_CODES.has(code))) return undefined
+  return 'ai'
+}
+
+/** ENG-2447 — the runner-up photos the desk kept on a placed slide's record. PURE. */
+function runnerUpsOf(desk: Record<string, unknown>): SlideRunnerUp[] {
+  if (desk.outcome !== 'placed' || !Array.isArray(desk.runner_ups)) return []
+  return desk.runner_ups.flatMap((entry) => {
+    const runnerUp = record(entry)
+    // Review of #2887 — https only, as the swap route takes it (and an http preview is blocked on the page).
+    const imageUrl = httpUrl(runnerUp.image_url)?.startsWith('https://') ? httpUrl(runnerUp.image_url) : undefined
+    const url = httpUrl(runnerUp.source_url)
+    const candidateId = text(runnerUp.candidate_id)
+    if (!imageUrl || !candidateId) return []
+    return [{ candidateId, imageUrl, outlet: outletOf(text(runnerUp.credit), url, text(runnerUp.outlet)) || 'web', ...(url ? { url } : {}) }]
+  }).slice(0, 3)
 }
 
 type GateVerdict = { passed: boolean; codes: string[] }
@@ -412,15 +489,27 @@ function gateByPosition(
   return out
 }
 
+/**
+ * ENG-2456 — why the right-person check refused a photo (`person_check` on a refused photo), in place of the plain
+ * "did not show the right person": each completes "the photos found …".
+ */
+const PERSON_CHECK_TEXT: Record<string, string> = {
+  page_text_does_not_name_person: 'were on pages that do not name the person',
+  matcher_does_not_confirm_person: 'were not recognised as the person named',
+}
+
 function refusalPhrases(slide: SlideRecord, gateCodes: string[]): string[] {
   const deskRejected = slide.desk.outcome === 'no_photo_passed' && Array.isArray(slide.desk.rejected)
-    ? slide.desk.rejected.flatMap((entry) => strings(record(entry).failed))
+    ? slide.desk.rejected.flatMap((entry) => {
+        const row = record(entry)
+        const person = typeof row.person_check === 'string' ? PERSON_CHECK_TEXT[row.person_check] : undefined
+        return strings(row.failed).map((code) => (code === 'right_person' && person ? { phrase: person } : code))
+      })
     : []
   const phrases: string[] = []
   for (const code of [...gateCodes, ...deskRejected]) {
-    if (!isRefusal(code)) continue
-    const phrase = REFUSAL_TEXT[code]
-    if (!phrases.includes(phrase)) phrases.push(phrase)
+    const phrase = typeof code === 'string' ? (isRefusal(code) ? REFUSAL_TEXT[code] : undefined) : code.phrase
+    if (phrase && !phrases.includes(phrase)) phrases.push(phrase)
   }
   return phrases.slice(0, MAX_REFUSALS)
 }
@@ -491,15 +580,28 @@ export function slidePhotoReasons(
   const gates = gateByPosition(snapshot, selected)
   const out: SlidePhotoReason[] = []
   const noteNotFollowed = new Set<number>()
+  const records = new Map<number, SlideRecord>()
   slides.forEach((value, index) => {
     const slide = readSlide(value, index)
     if (!slide) return
     if (slide.codes.includes(PHOTO_NOTE_NOT_FOLLOWED_CODE)) noteNotFollowed.add(slide.position)
+    records.set(slide.position, slide)
     const gate = gates.get(slide.position)
 
     // ENG-2326 — first: the picture is the brand's own product, painted from its photo or the photo itself.
     if (slide.reasonCode === BRAND_PRODUCT_REASON && slide.assetType === 'real_photo' && slide.rendered) {
       out.push({ position: slide.position, outcome: ({ photo: 'photo', painted: 'ai_photo_style', drawn: 'no_photo' } as const)[brandProductShown(slide)], why: brandProductWhy(slide) })
+      return
+    }
+    // ENG-2446 — a likeness drawn from the person's real photo (its AI caption line aside) is a drawing from that photo.
+    if (slide.reasonCode === REDRAWN_REASON) {
+      const url = slide.redrawFrom?.url
+      out.push({
+        position: slide.position,
+        outcome: 'photo_redrawn',
+        from: { outlet: outletOf(slide.redrawFrom?.credit ?? '', url, '') || 'web', ...(url ? { url } : {}) },
+        why: MAIN_REASON_TEXT[REDRAWN_REASON],
+      })
       return
     }
     // ENG-1358 — the picture that ships is a photo-style AI picture: labelled so, whatever else the record says.
@@ -509,16 +611,6 @@ export function slidePhotoReasons(
     }
     if (slide.reasonCode === 'layout_has_no_picture') {
       out.push({ position: slide.position, outcome: 'no_picture_by_design', why: MAIN_REASON_TEXT.layout_has_no_picture })
-      return
-    }
-    if (slide.reasonCode === REDRAWN_REASON) {
-      const url = slide.redrawFrom?.url
-      out.push({
-        position: slide.position,
-        outcome: 'photo_redrawn',
-        from: { outlet: outletOf(slide.redrawFrom?.credit ?? '', url, '') || 'web', ...(url ? { url } : {}) },
-        why: MAIN_REASON_TEXT[REDRAWN_REASON],
-      })
       return
     }
     if (slide.assetType === 'real_photo' && isMainReason(slide.reasonCode) && PHOTO_REASONS.has(slide.reasonCode)) {
@@ -550,5 +642,11 @@ export function slidePhotoReasons(
     .map((reason) => (noteNotFollowed.has(reason.position)
       ? { ...reason, why: `${reason.why} ${reason.outcome === 'no_picture_by_design' ? PHOTO_NOTE_NO_PICTURE_TEXT : PHOTO_NOTE_NOT_FOLLOWED_TEXT}` }
       : reason))
+    .map((reason) => {
+      const slide = records.get(reason.position)
+      const tag = slide ? pictureTag(slide, reason.outcome) : undefined
+      const runnerUps = slide && reason.outcome === 'photo' ? runnerUpsOf(slide.desk) : []
+      return { ...reason, ...(tag ? { tag } : {}), ...(runnerUps.length > 0 ? { runnerUps } : {}) }
+    })
     .sort((a, b) => a.position - b.position)
 }

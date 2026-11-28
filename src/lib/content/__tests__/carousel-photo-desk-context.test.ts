@@ -19,12 +19,18 @@ const mocks = vi.hoisted(() => ({
   discoverPerplexityVisualSources: vi.fn(),
   fetchUsableSourcePhoto: vi.fn(),
   runPhotoDeskSearch: vi.fn(),
+  planBriefs: vi.fn(),
   findRepeatedCarouselPictures: vi.fn(),
   styleUrls: vi.fn(async (): Promise<string[]> => []),
   /** Reference images served by URL (the pixel reading's downloads); anything else is fetched as before. */
   referenceImages: new Map<string, { base64: string; mime: string }>(),
 }))
 
+// ENG-2444 — the picture brief is a model call: these renders run without one, unless a test gives briefs.
+vi.mock('@/lib/content/carousel-picture-brief', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-picture-brief')>()),
+  planCarouselPictureBriefs: (...args: unknown[]) => mocks.planBriefs(...args),
+}))
 // ENG-1358 — the photo-style story picture's check reads every picture clean here: no model call.
 vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
@@ -135,6 +141,7 @@ let sourcePhoto: Buffer
 beforeEach(async () => {
   vi.clearAllMocks()
   vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+  mocks.planBriefs.mockResolvedValue({ status: 'skipped', briefs: [] })
   mocks.loadBrandIdentity.mockResolvedValue({
     name: 'Test Brand', referenceImageUrls: [], adHocReferenceCount: 0, visualIdentity: {}, palette: [], colors: null,
     paletteDirective: 'Navy and white.', lensVoiceBrief: null, logoPlacement: null,
@@ -164,6 +171,7 @@ beforeEach(async () => {
     visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [{ focus: 'event', status: 'completed', pages: 1 }] },
     commons: { status: 'completed', queries: ['Blue Line'], photos: [] },
     openverse: { status: 'completed', queries: [], photos: [] },
+    google: { status: 'skipped', queries: [], photos: [] },
     libraryQueries: { status: 'completed', bySlide: new Map() },
     searchedFor: [2, 3, 4],
     candidates: [
@@ -224,6 +232,21 @@ describe('ENG-891 — the photo desk in the context load', () => {
     expect([...search.coveredSlides({ match: initial.initialMatch, measured: initial.measured })]).toEqual([1])
   })
 
+  it('ENG-2401 — a cited article\'s photo is credited to its publisher or site, never the article\'s headline', async () => {
+    const headline = 'Kanye West’s January 2 Abu Dhabi Concert: Plans for a 360-Degree Stadium Show'
+    const load = async (row: Record<string, unknown>) => {
+      mocks.resolveSourceImageUrls.mockResolvedValue([{ imageUrl: 'https://news.example/photo.jpg', sourceUrl: 'https://www.news.example/story', sourceName: headline, ...row }])
+      const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+      return context!.input.slides[0].asset
+    }
+    // As `resolveSourceImageUrls` writes a source with no publisher name: its site.
+    expect(await load({ outlet: 'news.example' })).toMatchObject({ reasonCode: 'verified_source_relevant_image', credit: 'Photo: news.example', photoDesk: { outlet: 'news.example' } })
+    // With a publisher name, that name.
+    expect((await load({ outlet: 'The National' })).credit).toBe('Photo: The National')
+    // A row with no outlet at all still names the page's site, never its headline.
+    expect((await load({})).credit).toBe('Photo: news.example')
+  })
+
   it('ENG-977 fix-up — "only my figures, no web search": the desk searches nothing outside and no cited photo is used; the slides are the style\'s artwork', async () => {
     const brief = { generation_context: { operatorBrief: "The operator's request:\nMake a 4-slide carousel. Only my figures, no web search." } }
     const empty = { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] }
@@ -233,6 +256,7 @@ describe('ENG-891 — the photo desk in the context load', () => {
       visualSearch: { provider: 'openrouter', model: '', status: 'skipped', requestedImages: 0, candidatePages: [] },
       commons: { status: 'skipped', queries: [], photos: [] },
       openverse: { status: 'skipped', queries: [], photos: [] },
+      google: { status: 'skipped', queries: [], photos: [] },
       libraryQueries: { status: 'skipped', bySlide: new Map() },
       searchedFor: [],
       candidates: params.verifiedCandidates,
@@ -263,6 +287,74 @@ describe('ENG-891 — the photo desk in the context load', () => {
     expect(call.outsideSearch).toBeUndefined()
     expect(call.verifiedCandidates.map((candidate) => candidate.id)).toEqual(['verified-source-image-1'])
     expect(context!.photoDesk?.outside_ruled_out).toBeUndefined()
+  })
+
+  it('ENG-2444 — the picture briefs: a person brief names the slide\'s person, the desk gets the briefs, the matcher a soft hint, the record the briefs', async () => {
+    const brief = (position: number, kind: string, subject: string, people: string[]) =>
+      ({ position, kind, subject, people, because: '', occasion: null, occasionRequired: false, queries: [`${subject} photo`] })
+    mocks.planBriefs.mockResolvedValue({
+      status: 'completed',
+      briefs: [brief(2, 'person', 'Mattar Al Tayer at the Blue Line', ['Mattar Al Tayer']), brief(3, 'object', 'a Blue Line train', [])],
+    })
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+    })
+    expect(mocks.planBriefs).toHaveBeenCalledTimes(1)
+    expect(mocks.planBriefs.mock.calls[0][0]).toMatchObject({ articleTitle: 'Blue Line story', slides: [{ position: 1, headline: 'Headline 1' }, { position: 2 }, { position: 3 }, { position: 4 }] })
+    const call = mocks.runPhotoDeskSearch.mock.calls[0][0] as {
+      briefs?: Map<number, { subject: string }>
+      requirements: Array<{ position: number; kind: string; personEntities?: string[]; reasonCodes: string[] }>
+      slides: Array<{ position: number; body?: string; photoWanted?: string }>
+    }
+    expect([...(call.briefs?.keys() ?? [])]).toEqual([2, 3])
+    expect(call.requirements.find((requirement) => requirement.position === 2)).toMatchObject({ kind: 'named_person', personEntities: ['Mattar Al Tayer'] })
+    expect(call.requirements.find((requirement) => requirement.position === 2)?.reasonCodes).toContain('picture_brief_names_person')
+    expect(call.requirements.find((requirement) => requirement.position === 3)?.kind).not.toBe('named_person')
+    const slide3 = call.slides.find((slide) => slide.position === 3)
+    expect(slide3?.body).toContain('Picture brief: a Blue Line train')
+    expect(slide3?.photoWanted).toBeUndefined()
+    expect(context!.photoDesk?.picture_briefs).toMatchObject({ status: 'completed', slides: [{ position: 2, kind: 'person', people: ['Mattar Al Tayer'] }, { position: 3, kind: 'object' }] })
+    expect(context!.photoDesk?.google).toEqual({ status: 'skipped', queries: [], photos: 0 })
+  })
+
+  it('ENG-2444 phase 2c — a violent photo is refused unless the brand\'s Agent Config allows game and film violence; the desk gets the social reader', async () => {
+    const WS = '11111111-2222-4333-8444-555555555555'
+    const workspaceClient = (agentConfig: unknown): SupabaseClient => {
+      const rows: Record<string, unknown> = {
+        content_outputs: { id: 'output-1', carousel_copy: { slides: [1, 2, 3, 4].map((n) => ({ content: { headline: `Headline ${n}`, body: `Body copy for slide ${n}.` } })) } },
+        runs: { client_workspace_id: WS, metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel', photoPolicy: 'real_photos' } }, news: { title: 'Blue Line story', summary: 'The Blue Line opens.', date: '2026-09-20', sources: [] } },
+        client_workspaces: { agent_config: agentConfig },
+      }
+      return {
+        from: (table: string) => {
+          const chain = { select: () => chain, eq: () => chain, single: async () => ({ data: rows[table] ?? null, error: null }), maybeSingle: async () => ({ data: rows[table] ?? null, error: null }) }
+          return chain
+        },
+      } as unknown as SupabaseClient
+    }
+    const violent = { ...analysis('visual-search-image-1'), violence: true }
+    const sharpMeasurement = { width: 1600, height: 1067, dhash: 'ffffffffffffffff', sharpness: 900, window: { width: 1080, height: 945 }, coverScale: 0.89 }
+    const base = mocks.runPhotoDeskSearch.getMockImplementation()!
+    mocks.runPhotoDeskSearch.mockImplementation(async (params: Parameters<typeof base>[0]) => {
+      const result = await base(params) as { imageMatch: { analyses: unknown[] }; measured: Map<string, unknown> }
+      const match = { ...result.imageMatch, analyses: [analysis('verified-source-image-1'), violent] }
+      return { ...result, initialMatch: match, imageMatch: match, measured: new Map([...result.measured, ['visual-search-image-1', { bytes: sourcePhoto, measurement: sharpMeasurement }]]) }
+    })
+    const load = (agentConfig: unknown) => loadHtmlCarouselContext('run-1', workspaceClient(agentConfig), WS, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+    const off = await load({ carouselPhotoViolence: false })
+    expect(off!.input.slides[1].asset.photoDesk).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'visual-search-image-1', failed: ['violence'] }] })
+    expect(off!.photoDesk?.violence_allowed).toBeUndefined()
+    expect(typeof (mocks.runPhotoDeskSearch.mock.calls[0][0] as { socialPosts?: { read?: unknown } }).socialPosts?.read).toBe('function')
+    // Andre, 27 Nov: allowed unless the workspace turns it off, so a config without the setting allows it.
+    const on = await load({ customInstructions: '' })
+    expect(on!.input.slides[1].asset).toMatchObject({ assetType: 'real_photo', photoDesk: { outcome: 'placed', candidate_id: 'visual-search-image-1', checks: { violence: true } } })
+    expect(on!.photoDesk?.violence_allowed).toBe(true)
+  })
+
+  it('ENG-2444 — no brief is asked on an illustrations-only deck', async () => {
+    await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'illustrations_only' }), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+    expect(mocks.planBriefs).not.toHaveBeenCalled()
   })
 
   it('ENG-2038 — on a "no illustrations" ask, a slide no photo passed is no longer text-only: the painter paints the set\'s picture, with the desk\'s record', async () => {
@@ -360,6 +452,7 @@ describe('ENG-891 — the photo desk in the context load', () => {
       visualSearch: { provider: 'openrouter', model: 'test', status: 'skipped', requestedImages: 0, candidatePages: [] },
       commons: { status: 'skipped', queries: [], photos: [] },
       openverse: { status: 'skipped', queries: [], photos: [] },
+      google: { status: 'skipped', queries: [], photos: [] },
       libraryQueries: { status: 'skipped', bySlide: new Map() },
       searchedFor: [],
       candidates: params.verifiedCandidates,
@@ -497,6 +590,7 @@ describe('ENG-891 — the photo desk in the context load', () => {
       visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [] },
       commons: { status: 'completed', queries: [], photos: [] },
       openverse: { status: 'completed', queries: [], photos: [] },
+      google: { status: 'skipped', queries: [], photos: [] },
       libraryQueries: { status: 'completed', bySlide: new Map() },
       searchedFor: [2, 3, 4],
       candidates: [...params.verifiedCandidates, exterior2, floor],
@@ -571,6 +665,7 @@ describe('ENG-891 — the photo desk in the context load', () => {
       visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [] },
       commons: { status: 'completed', queries: [], photos: [] },
       openverse: { status: 'completed', queries: [], photos: [] },
+      google: { status: 'skipped', queries: [], photos: [] },
       libraryQueries: { status: 'completed', bySlide: new Map() },
       searchedFor: [2, 3, 4],
       candidates: [...params.verifiedCandidates, copy],
@@ -629,6 +724,7 @@ describe('ENG-891 — the photo desk in the context load', () => {
       visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [] },
       commons: { status: 'completed', queries: [], photos: [] },
       openverse: { status: 'completed', queries: [], photos: [] },
+      google: { status: 'skipped', queries: [], photos: [] },
       libraryQueries: { status: 'completed', bySlide: new Map() },
       searchedFor: [2, 3, 4],
       candidates: [...params.verifiedCandidates, second],
@@ -755,6 +851,7 @@ describe('ENG-1893 — a several-panel slide takes a different passing photo in 
       visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [] },
       commons: { status: 'completed', queries: [], photos: [] },
       openverse: { status: 'completed', queries: [], photos: [] },
+      google: { status: 'skipped', queries: [], photos: [] },
       libraryQueries: { status: 'completed', bySlide: new Map() },
       searchedFor: [1],
       candidates: [

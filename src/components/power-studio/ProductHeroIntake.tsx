@@ -12,6 +12,7 @@ import {
   type ProductHeroRatio,
 } from '@/lib/ai/product-hero-brief'
 import { uploadImageReference } from '@/components/power-studio/power-studio-run-image'
+import { HEIC_ACCEPT } from '@/lib/media/heic-shared'
 import {
   PRODUCT_HERO_TEMPLATE_ID,
   createProjectFromProductHeroSnapshot,
@@ -353,7 +354,7 @@ export function ProductHeroIntake({
                   <input
                     aria-label="Upload product photo"
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,image/*"
+                    accept={`image/jpeg,image/png,image/webp,image/*,${HEIC_ACCEPT}`}
                     disabled={Boolean(busy)}
                     onChange={event => {
                       const file = event.target.files?.[0]

@@ -1236,7 +1236,15 @@ async function executeAgentToolInScope(
       })
       return finalizeToolFailure(registration, 'invalid_registered_output')
     }
-    return registration.renderSafeResult(validatedResult.data) as ToolExecutionResult
+    const safeResult = registration.renderSafeResult(validatedResult.data) as ToolExecutionResult
+    // ENG-2358 — an MCP stills run gets the safe result plus the stills' `paths` (registered layer
+    // only): the MCP route signs them into links and never shows a path (`stillsAnswer`). Chat's
+    // gallery reads them before the contract too (the inspection handler). The model never gets them.
+    if (toolName === 'find_video_stills' && context?.stillsIdempotencyKey && safeResult.success) {
+      const paths = (validatedResult.data as { data?: { paths?: unknown } }).data?.paths
+      return paths ? { ...safeResult, data: { ...(safeResult.data as Record<string, unknown>), paths } } : safeResult
+    }
+    return safeResult
   } catch (error) {
     if (error instanceof ToolNotEnabledError) {
       return finalizeToolFailure(

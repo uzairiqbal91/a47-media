@@ -16,6 +16,7 @@ import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '@/types/database'
 import { assertUrlSafeToFetch } from '@/lib/net/safe-fetch'
+import { HeicUnreadable, heicToJpeg, isHeicBytes } from '@/lib/media/heic'
 
 /**
  * Bounded download of an output Higgsfield finished. The clip-reel helper only accepts `video/*`,
@@ -209,7 +210,7 @@ export async function saveUploadedReference(
     throw new ClipRefused('That picture is over 25 MB. Please use a smaller file.', 413)
   }
   // Every writer (the form, a big upload, a link's picture) keeps a picture the models can take.
-  const bytes = await withinReferenceBounds(args.bytes)
+  const bytes = await withinReferenceBounds(await heicAsJpeg(args.bytes))
   const meta = await pictureMetadata(bytes)
   const mimeType = meta?.format === 'jpeg' ? 'image/jpeg' : meta?.format === 'png' ? 'image/png' : meta?.format === 'webp' ? 'image/webp' : null
   if (!meta || !mimeType) throw new ClipRefused(NOT_A_PICTURE)
@@ -525,7 +526,7 @@ export async function saveUploadedClip(
   }
 }
 
-const NOT_A_PICTURE = 'Please upload a JPEG, PNG or WebP picture.'
+const NOT_A_PICTURE = 'Please upload a JPEG, PNG, WebP or HEIC picture.'
 
 /** A picture's header, or null when the bytes are no picture sharp can read: the person's file, not our failure. */
 async function pictureMetadata(bytes: Buffer): Promise<sharp.Metadata | null> {
@@ -566,6 +567,17 @@ export async function shrinkReferencePicture(bytes: Buffer): Promise<Buffer> {
   }
   console.warn('[studio] a reference picture is still over 4 MB after shrinking', { bytes: out.byteLength })
   return out
+}
+
+/** ENG-1117: an iPhone HEIC photo is kept as a JPEG; storage and the models never see HEIC. */
+async function heicAsJpeg(bytes: Buffer): Promise<Buffer> {
+  if (!isHeicBytes(bytes)) return bytes
+  try {
+    return (await heicToJpeg(bytes)).bytes
+  } catch (err) {
+    if (err instanceof HeicUnreadable) throw new ClipRefused(err.message)
+    throw err
+  }
 }
 
 /** Shrunk only when it has to be: a small logo keeps its own file (and its PNG) untouched. */

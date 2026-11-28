@@ -1,6 +1,7 @@
 'use client'
 
 import { clipContentType, DIRECT_PICTURE_ABOVE_BYTES, pictureContentType } from '@/lib/studio/clips'
+import { HEIC_TOO_BIG_MESSAGE, HEIC_UPLOAD_MAX_BYTES, looksLikeHeicFile } from '@/lib/media/heic-shared'
 import { createClient as createBrowserClient } from '@/lib/supabase/client'
 import { withUploadType } from '@/lib/storage/typed-file'
 import type { StudioModel } from '@/lib/studio/models'
@@ -139,8 +140,10 @@ export const studioApi = {
    * at 4.5 MB, then checked, converted and measured by Studio. Finalizing twice is safe.
    */
   uploadClip: (file: File) => uploadDirect(file, clipContentType(file.name, file.type) ?? file.type),
-  /** A picture: over 4 MB it goes straight to storage the same way (ENG-838), otherwise as a form. */
+  /** A picture: over 4 MB it goes straight to storage the same way (ENG-838), otherwise as a form. HEIC always goes as a form. */
   upload: (file: File) => {
+    // A HEIC photo is converted to JPEG by the form route; storage itself never takes HEIC (ENG-1117).
+    if (looksLikeHeicFile(file) && file.size > HEIC_UPLOAD_MAX_BYTES) return Promise.reject(new Error(HEIC_TOO_BIG_MESSAGE))
     if (file.size > DIRECT_PICTURE_ABOVE_BYTES) return uploadDirect(file, pictureContentType(file.name, file.type))
     const form = new FormData()
     form.append('file', file)

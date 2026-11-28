@@ -589,6 +589,8 @@ describe('every gate refuses with its own code', () => {
     ['painted_picture_unchecked', 'painted_picture_unchecked', 'could not be checked for a real-photo look'],
     // ENG-2292 — the drawn backup shipped in a carousel of photos.
     ['drawn_in_photo_carousel', 'drawn_in_photo_carousel', 'a drawing in a carousel of photos'],
+    // ENG-2431 — a landmark drawn among photos: the same hold, its own words.
+    ['landmark_drawn_among_photos', 'drawn_in_photo_carousel', 'names a real place such as a stadium or landmark'],
     // ENG-1501 — two slides still show the same picture after the deck's repeat repaint.
     ['artwork_repeats_cover_subject', 'painted_picture_repeated', 'Two slides show the same picture'],
     ['artwork_repeats_other_slide', 'painted_picture_repeated', 'Two slides show the same picture'],
@@ -599,9 +601,17 @@ describe('every gate refuses with its own code', () => {
     ['logo_over_words', 'logo_over_words', 'The logo covers some words on one slide'],
     // ENG-2337 — its own reason and words, never "hard to read against the picture".
     ['undrawable_script', 'slide_script_not_drawn', 'in a script we can\'t draw properly'],
+    // ENG-2413 (Andre, 26 Nov) — a template slide's second line ends on "…": a person shortens it first.
+    ['secondary_body_shortened', 'secondary_line_shortened', 'was too long for its space and ends with "…" — shorten its words'],
+    // ENG-2430 (Andre, 27 Nov) — a template cover's own headline cut to fit ("KETTLE"): a person shortens it first.
+    ['cover_headline_cut', 'cover_headline_cut', 'only part of it shows — shorten the headline'],
     // ENG-1893 — a still from the piece's own video on a slide naming a person, its face unconfirmed.
     ['source_video_frame_unconfirmed', 'source_video_frame_needs_check', 'check the photo before it publishes'],
     ['named_person_portrait', 'portrait_not_event_photo', 'The photo is a portrait, not a photo of the event — check it really is them, and that it suits the slide'],
+    // ENG-2402 — a photo whose page names the person only by a short form of their name.
+    ['person_named_by_short_name', 'short_name_needs_check', 'was found under a shorter form of the person\'s name — check it really is them'],
+    // ENG-2444 — a portrait on a slide naming no event, which only its own page names.
+    ['named_person_page_portrait', 'page_portrait_needs_check', 'is a portrait found by its page\'s caption, not confirmed from the photo itself — check it really is them'],
     // ENG-2231 — an AI likeness of a real person no real photo was found for.
     ['ai_person_likeness', 'painted_person_needs_review', 'an AI-made image of a real person'],
     // ENG-2231 (closing-slide gap) — a picture note named someone nobody could confirm: the picture has no person.
@@ -637,6 +647,44 @@ describe('every gate refuses with its own code', () => {
     expect(rpcCalls).toHaveLength(0)
   })
 
+  it('ENG-2430 — a cut cover headline is named before the template hold it always comes with', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: { status: 'needs_review', renderedCount: 2, expectedCount: 2, reasonCodes: ['html_fallback', 'cover_headline_cut'], safeSummary: 'x' },
+        },
+      },
+    } as never)
+    const { client } = makeClient({ specName: 'Carousel 5', connection: { postforme_account_id: 'acct-1' } })
+    const result = await publishContentOutputHeadless(client as never, input())
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('cover_headline_cut')
+  })
+
+  it('ENG-2413 review — a shortened second line never hides a graver hold: the changed face or the template slide is named', async () => {
+    for (const [graver, held] of [['edited_real_face_changed', 'edited_real_face_changed'], ['html_fallback', 'template_fallback_needs_review']] as const) {
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+        ...CAROUSEL_OUTPUT,
+        carousel_copy: {
+          slides: [{ headline: 'a' }, { headline: 'b' }],
+          render_metadata: {
+            renderer: 'ai_reference',
+            qa_snapshot: { status: 'needs_review', renderedCount: 2, expectedCount: 2, reasonCodes: ['secondary_body_shortened', graver], safeSummary: 'x' },
+          },
+        },
+      } as never)
+      const { client } = makeClient({ specName: 'Carousel 5', connection: { postforme_account_id: 'acct-1' } })
+      const result = await publishContentOutputHeadless(client as never, input())
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.refusal.code).toBe(held)
+    }
+  })
+
   it('ENG-2231 — an AI likeness\'s hold is named before every other slide problem (a template slide included)', async () => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
@@ -665,6 +713,8 @@ describe('every gate refuses with its own code', () => {
   it.each([
     ['ai_person_likeness', 'painted_person_needs_review', 'an AI-made image of a real person'],
     ['named_person_portrait', 'portrait_not_event_photo', 'a portrait of a person, not a photo of the event'],
+    ['person_named_by_short_name', 'short_name_needs_check', 'a photo found under a shorter form of the person\'s name'],
+    ['named_person_page_portrait', 'page_portrait_needs_check', 'a portrait found by its page\'s caption, not confirmed from the photo itself'],
   ])('ENG-2231 / ENG-2385 — an API key (no person in front of the piece) never posts %s, approved or not', async (code, held, shows) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
@@ -699,6 +749,10 @@ describe('every gate refuses with its own code', () => {
     ['painted_text_mismatch', 'painted_words_mismatch'],
     // ENG-2385 — a portrait on an event slide.
     ['named_person_portrait', 'portrait_not_event_photo'],
+    // ENG-2402 — a photo found under a short form of the name.
+    ['person_named_by_short_name', 'short_name_needs_check'],
+    // ENG-2444 — a portrait only its own page names.
+    ['named_person_page_portrait', 'page_portrait_needs_check'],
   ])('ENG-1712 — a carousel a PERSON approved (they looked at the slides) is not held for %s again', async (code, held) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
@@ -1150,6 +1204,28 @@ describe('every gate refuses with its own code', () => {
     expect(result.http).toMatchObject({ status: 409, body: { code: 'not_approved' } })
     // Refused BEFORE the claim, so no row is stranded at `uploading`.
     expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('ENG-2338 — an approval withdrawn after the guard passed and before publishing starts: refused, nothing posts', async () => {
+    // The guard saw `approved`; by the time `beginPublishing` reads the piece it is a `draft` again,
+    // and it refuses instead of returning quietly. Nothing has been claimed or sent.
+    const piece = { id: 'piece-1', current_approval_id: 'appr-1' }
+    vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: true, piece } as never)
+    vi.mocked(beginPublishing).mockRejectedValueOnce(
+      new PublishBlockedError('not_approved', 'piece is draft; its approval was withdrawn before publishing started, so nothing was posted'),
+    )
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' }, regulated: true })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(beginPublishing).toHaveBeenCalledWith(client, OUTPUT_ID, expect.anything(), piece)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('compliance_blocked')
+    expect(result.refusal.reason).toMatch(/approval was withdrawn/)
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'not_approved' } })
+    expect(rpcCalls).toHaveLength(0)
+    expect(createPost).not.toHaveBeenCalled()
   })
 
   it('already_in_flight — the atomic claim was lost to a concurrent caller', async () => {

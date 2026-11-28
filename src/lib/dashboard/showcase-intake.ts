@@ -1,4 +1,5 @@
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
+import { parseShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
 import { isGenjutsuModel, genjutsuCreditCost, genjutsuBillableSeconds, genjutsuMaxSourceSeconds } from '@/lib/ai/genjutsu-rules'
 import { AI_VIDEO_MODELS, calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { parseSupabaseVideoUrl, repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
@@ -511,6 +512,8 @@ export type PublishedShowcaseSource = {
   source_published_at: string | null
   reference_image_url?: string | null
   model_key?: string | null
+  /** ENG-1316: missing until the `use_case` migration is applied. */
+  use_case?: string | null
 }
 
 /**
@@ -594,6 +597,7 @@ export function publishedShowcaseCard(row: PublishedShowcaseSource, rank: number
     height: row.settings.height ?? 720,
     publishedAt: row.source_published_at ?? new Date(0).toISOString(),
     rank,
+    useCase: parseShowcaseUseCase(row.use_case),
     referenceUrl: refImage ?? undefined,
     assets: assets.length > 0 ? assets : undefined,
     videoPrefill: {

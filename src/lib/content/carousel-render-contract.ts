@@ -137,7 +137,15 @@ export interface CarouselSlideAssetDecision {
    * on a drawn one. Set beside `figureBan` (which still keeps an unchecked stock photo off the slide); the figure
    * ban itself stands down (`isNamedPersonSlideAsset`). The slide carries `ai_person_likeness`, a publish hold.
    */
-  personLikeness?: { names: string[]; depiction: import('@/lib/content/no-photo-picture-subject').PersonLikenessDepiction }
+  personLikeness?: {
+    names: string[]
+    depiction: import('@/lib/content/no-photo-picture-subject').PersonLikenessDepiction
+    /**
+     * ENG-2446 — a real photo of the person the render found (never placed): a slide the painter reads as drawn draws
+     * them from it, so the drawing looks like them.
+     */
+    photo?: import('@/lib/content/carousel-likeness-reference').LikenessPhoto
+  }
   /**
    * ENG-2231 (closing-slide gap) — the render checked this slide's editor picture note for real people (and set
    * `personLikeness`, or the figure ban and its hold, from it). A painter hands a picture note on only to a slide
@@ -173,7 +181,26 @@ export interface CarouselSlideAssetDecision {
    * photo, what it shows, why this slide, and the words printed on the product. `use`: `reference` — the painter
    * paints the product from it; `photo` — the photo itself is placed (a window, a real-photo deck, the layered page).
    */
-  brandProduct?: { assetId: string; product: string; why: string; labelWords?: string[]; visibleParts?: string[]; use: 'reference' | 'photo' }
+  brandProduct?: {
+    assetId: string
+    product: string
+    why: string
+    labelWords?: string[]
+    visibleParts?: string[]
+    use: 'reference' | 'photo'
+    /** ENG-2421 — the slide's words are about something else (a step, a tool, a place): that is the scene, with the product in frame. */
+    scene?: true
+    /**
+     * ENG-2421 (Andre, 27 Nov) — the part its words are about that the saved photo does not show (a chug lid, a straw
+     * lid): the WHOLE product from the photo, framed or angled toward it, never a separate made-up part.
+     */
+    focus?: string
+    /**
+     * ENG-2330 (Andre, 27 Nov) — other items of the brand its words name that no saved photo shows ("Camp Mug"): left out
+     * of the picture, which shows only the photo's product. Never invented.
+     */
+    without?: string[]
+  }
 }
 
 /** ENG-1893 — one further photo of a several-panel slide (`CarouselSlideAssetDecision.extraPhotos`). */

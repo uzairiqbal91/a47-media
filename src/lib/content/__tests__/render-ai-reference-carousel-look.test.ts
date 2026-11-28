@@ -35,6 +35,11 @@ const mocks = vi.hoisted(() => ({
   anchorPlan: vi.fn(),
 }))
 
+// ENG-2444 — the picture brief is a model call: these renders run without one.
+vi.mock('@/lib/content/carousel-picture-brief', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-picture-brief')>()),
+  planCarouselPictureBriefs: async () => ({ status: 'skipped', briefs: [] }),
+}))
 // ENG-2241 — the deck's picture plan has its own tests (carousel-picture-plan.test.ts); here it plans nothing.
 vi.mock('@/lib/content/carousel-picture-plan', () => ({ planCarouselPictures: vi.fn(async () => ({ status: 'skipped', bySlide: new Map() })) }))
 vi.mock('@/lib/content/carousel-ai-models', async (original) => {

@@ -106,7 +106,7 @@ import { currentSignedLinks, keepSignedLinks } from '@/lib/storage/keep-signed-l
 import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 import { PieceStyleBlock, styleSwitchVersions } from './PieceStyleBlock'
 import { renderInFlight } from '@/lib/content/render-in-flight'
-import { CarouselFixSlides } from './CarouselFixSlides'
+import { CarouselFixSlides, type SlideSwapAsk } from './CarouselFixSlides'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -1889,6 +1889,11 @@ function CarouselDetail({
   useEffect(() => {
     if (window.location.hash === '#fix-slides') setOpenFixSlides(true)
   }, [])
+  // ENG-2447 — the last swap tapped under "Why each photo" (sent by Fix slides), and each slide's photo reasons, read
+  // again with the piece after a round.
+  const [swapAsk, setSwapAsk] = useState<SlideSwapAsk | null>(null)
+  const [photoReasons, setPhotoReasons] = useState(slidePhotos)
+  useEffect(() => { setPhotoReasons(slidePhotos) }, [slidePhotos])
   const refreshForSlideFix = useCallback(async () => {
     const response = await fetch(`/api/content-feed/${contentId}/detail`, { cache: 'no-store' })
     if (!response.ok) return
@@ -1898,6 +1903,8 @@ function CarouselDetail({
     const selected = refreshed.renderVariants.find((variant) => variant.isSelected)
     if (selected) setItems((prev) => prev.map((it, index) => ({ ...it, image: selected.imageUrls[index] || it.image })))
     setCopySlides((refreshed.carouselCopy?.slides as DetailSlide[] | undefined) ?? [])
+    // ENG-2447 — and each slide's photo, tag and swaps, so a swapped slide shows its new photo.
+    if (Array.isArray(refreshed.slidePhotos)) setPhotoReasons(refreshed.slidePhotos)
   }, [contentId])
 
   const refreshVariantsAfterTargetedEdit = useCallback(async () => {
@@ -2035,7 +2042,20 @@ function CarouselDetail({
               before deciding. */}
           {/* ENG-980 — the brand's own claims, near Sources: labelled for the team, never printed. */}
           <PieceBrandClaims claims={brandClaims} />
-          <PieceSources sources={sources} slidePhotos={slidePhotos} />
+          <PieceSources
+            sources={sources}
+            slidePhotos={photoReasons}
+            // ENG-2447 — a swap is a Fix slides round with the chosen runner-up, sent and followed by that panel: offered
+            // only where Fix slides is.
+            {...(!readOnly && !previewVariantId && variants.find((variant) => variant.isSelected)?.method === 'ai_reference'
+              ? {
+                  onSwap: async (position: number, candidateId: string) => {
+                    setSwapAsk({ position, candidateId, at: Date.now() })
+                    return null
+                  },
+                }
+              : {})}
+          />
           {/* ENG-1178 — an approved carousel can become a photo slideshow video. */}
           {reviewStatus && <SlideshowButton contentId={contentId} reviewStatus={reviewStatus} />}
           {/* ENG-1179 — an approved carousel can take a reel as slide 1. */}
@@ -2062,6 +2082,7 @@ function CarouselDetail({
           selectedVariantId={variants.find((variant) => variant.isSelected)?.id ?? null}
           onRefresh={refreshForSlideFix}
           defaultOpen={openFixSlides}
+          swapAsk={swapAsk}
         />
       )}
       {!readOnly && (
@@ -3731,7 +3752,19 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   source_photo_watermarked: {
     label: 'Source photo carried a watermark',
-    detail: 'A candidate photo for this slide had a publisher\u2019s masthead, logo or watermark printed on it, so it was refused and the slide took the next candidate or a generated picture. Nothing to fix on the slide; the record names the mark.',
+    detail: 'A candidate photo for this slide had a publisher\u2019s masthead, logo or watermark printed on it, so it was not placed as found. An outlet\u2019s mark may be removed and the cleaned photo checked and used instead (a stock agency\u2019s never is); otherwise the slide took the next candidate or a generated picture. The record names the mark.',
+  },
+  person_drawn_from_photo: {
+    label: 'Drawn from a real photo of the person',
+    detail: 'This slide\u2019s style set is drawn, so the person it names was drawn in that style from a real photo of them (credited in the caption as an illustration based on that photo). It shipped as a clear drawing, so it is not held. It still carries the AI-image label. Check it looks like them if in doubt.',
+  },
+  photo_cleaned_by_ai: {
+    label: 'Outlet\u2019s text removed from the photo',
+    detail: 'This real photo carried an outlet\u2019s headline, logo or watermark. AI removed only that printed text, then a check compared it with the original: same photograph, same faces, nothing in the scene changed. The credit still names the outlet. Look at it against the original (source link) if in doubt.',
+  },
+  photo_upscaled_by_ai: {
+    label: 'Small photo enlarged with AI',
+    detail: 'This real photo was too small for the slide, so AI enlarged it to 2K, then a check compared it with the original: same photograph, same faces, nothing in the scene changed. Look at the face closely before approving.',
   },
   layout_has_no_picture: {
     label: 'No picture by design',
@@ -3768,6 +3801,18 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   named_person_portrait: {
     label: 'Portrait, not a photo of the event',
     detail: 'This slide names a person and mentions an event, and no photo of that event was found. The photo is a portrait of the person, not a photo of the event, so the piece will not post on its own until a person approves it. Check it really is them, and that it suits the slide.',
+  },
+  named_person_page_portrait: {
+    label: 'Check the photo: portrait found by its page',
+    detail: 'This slide names a person, and the page this portrait came from names them, but nothing in the photo itself confirms who it is. The piece will not post on its own until a person checks it really is them, and that it suits the slide.',
+  },
+  page_portrait_second_site: {
+    label: 'Confirmed by a second site\u2019s photo',
+    detail: 'The portrait on this slide was found by its page\u2019s caption, and a photo from a second site, whose page names the same person, was judged the same face. Nobody recognised who it is from the photo itself, so it still waits for a person to check it really is them.',
+  },
+  person_named_by_short_name: {
+    label: 'Check the photo: found under a shorter name',
+    detail: 'This slide names a person, and the page this photo came from names them only by a shorter form of their name (for example without a middle or family name). The piece will not post on its own until a person checks it really is them.',
   },
   operator_supplied_photo: {
     label: 'Operator\u2019s own photo placed',
@@ -3893,6 +3938,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   ai_picture_named_subject: {
     label: 'AI picture of a named product or place',
     detail: 'No real photo was found for this slide, so its picture was made by AI in a photographic style, showing the real product, vehicle, building or place the slide names. It is not a real photo of it, and AI often gets logos and names slightly wrong. Check it looks right, including any logo or name on it, or use Find a photo or upload a real photo, before approving.',
+  },
+  brand_product_not_shown: {
+    label: 'Product not shown',
+    detail: 'This slide is about one of your products that none of your saved product photos shows, so it was painted with no product rather than a made-up one. Add a photo of that product in Brand Setup and redo the slide, or change its words, before approving.',
   },
   other_product_photo_dropped: {
     label: 'A found photo was left off',
@@ -4097,6 +4146,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   copy_fit_below_threshold: {
     label: 'Copy was scaled down',
     detail: 'The text had to be reduced beyond the preferred scale to fit the reference layout.',
+  },
+  secondary_body_shortened: {
+    label: 'Second line of text was shortened',
+    detail: 'A second block of text on this template slide was too long for its box, even at its smallest size, so it ends with "…". Shorten that text, or re-render, before approving.',
+  },
+  cover_headline_cut: {
+    label: 'Cover headline was cut',
+    detail: 'The cover was drawn with your template, and its headline did not fit even at the smallest readable size, so only part of it shows. Shorten the headline, or re-render, before approving.',
   },
   headline_over_other_content: {
     label: 'Headline runs over other content',

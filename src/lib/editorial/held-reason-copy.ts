@@ -141,10 +141,25 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'the logo covers some words on one slide, and we did not find a clear place to move it to — have a look before it goes out',
     phrase: 'the logo covered words on one slide and no clear place was found for it',
   },
+  [HELD_REASONS.brandProductNotShown]: {
+    card: 'Made, but held for you: one slide is about a product of yours that none of your saved product photos shows, so it shows no product. Add a photo of it in Brand Setup, or change the slide, before it goes out.',
+    note: 'one slide is about a product none of your saved product photos shows, so it shows no product — add a photo of it in Brand Setup or change the slide before it goes out',
+    phrase: 'a slide was about a product none of the saved product photos shows',
+  },
   [HELD_REASONS.slideScriptNotDrawn]: {
     card: 'Made, but held for you: one slide has words in a script we can\'t draw properly. Retry that slide or change its words before it goes out.',
     note: 'one slide has words in a script we can\'t draw properly — retry that slide or change its words before it goes out',
     phrase: 'one slide had words in a script we could not draw properly',
+  },
+  [HELD_REASONS.secondaryLineShortened]: {
+    card: 'Made, but held for you: a second line of text on one slide was too long for its space, so it ends with "…". Shorten its words before it goes out.',
+    note: 'a second line of text on one slide was too long for its space and ends with "…" — shorten its words before it goes out',
+    phrase: 'a second line of text on one slide was too long and was shortened',
+  },
+  [HELD_REASONS.coverHeadlineCut]: {
+    card: 'Made, but held for you: the cover\'s headline was too long for its space even at the smallest readable size, so only part of it shows. Shorten the headline before it goes out.',
+    note: 'the cover\'s headline was too long for its space even at the smallest readable size, so only part of it shows — shorten the headline before it goes out',
+    phrase: 'the cover\'s headline was too long and only part of it shows',
   },
   [HELD_REASONS.sourceVideoFrameNeedsCheck]: {
     card: 'Made, but held for you: one slide shows a still from the video this piece was made from, and the person it names could not be confirmed in it. Check the photo before it goes out.',
@@ -155,6 +170,16 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     card: 'Made, but held for you: the photo on one slide is a portrait, not a photo of the event. Check it really is them, and that it suits the slide.',
     note: 'the photo on one slide is a portrait, not a photo of the event — check it really is them, and that it suits the slide',
     phrase: 'a slide\'s photo was a portrait, not a photo of the event',
+  },
+  [HELD_REASONS.shortNameNeedsCheck]: {
+    card: 'Made, but held for you: the photo on one slide was found under a shorter form of the person\'s name. Check it really is them.',
+    note: 'the photo on one slide was found under a shorter form of the person\'s name — check it really is them',
+    phrase: 'a slide\'s photo was found under a shorter form of the person\'s name',
+  },
+  [HELD_REASONS.pagePortraitNeedsCheck]: {
+    card: 'Made, but held for you: the photo on one slide is a portrait found by its page\'s caption, not confirmed from the photo itself. Check it really is them, and that it suits the slide.',
+    note: 'the photo on one slide is a portrait found by its page\'s caption, not confirmed from the photo itself — check it really is them, and that it suits the slide',
+    phrase: 'a slide\'s photo was a portrait found by its page\'s caption, not confirmed from the photo itself',
   },
   [HELD_REASONS.paintedPictureRepeated]: {
     card: 'Made, but held for you: two slides show the same picture. Have a look before it goes out.',

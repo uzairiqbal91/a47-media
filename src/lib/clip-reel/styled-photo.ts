@@ -15,8 +15,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { MIN_IMAGE_MATCH_SCORE, matchCarouselImages, type CarouselImageCandidate, type CarouselImageMatchResult, type CarouselImageMatchSlide } from '@/lib/content/carousel-image-matcher'
 import { assignWithPhotoDesk, type CandidatePhotoMeasurement, type MeasuredCandidate } from '@/lib/content/carousel-photo-desk'
+import { loadCarouselPhotoViolence } from '@/lib/workspace/carousel-photo-violence'
 import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
-import { deriveCarouselSubjectRequirements } from '@/lib/content/carousel-subject-requirement'
+import { deriveCarouselSubjectRequirements, PERSON_NAMED_BY_SHORT_NAME, REEL_SOURCE_PHOTO_ID_PREFIX } from '@/lib/content/carousel-subject-requirement'
 import { resolveSourceImageUrls } from '@/lib/content/source-image'
 import type { Source } from '@/lib/content/sources'
 
@@ -61,6 +62,8 @@ export function deskPick(params: {
   candidates: CarouselImageCandidate[]
   measured: Map<string, MeasuredCandidate>
   requirements: Parameters<typeof assignWithPhotoDesk>[0]['requirements']
+  /** ENG-2444 phase 2c — the workspace allows game and film violence (Agent Config); absent: a violent frame is refused. */
+  allowViolence?: boolean
 }) {
   if (params.match.status !== 'matched') return undefined
   const gate = new Map(params.match.gateResults.map((g) => [`${g.slidePosition}:${g.candidateId}`, g]))
@@ -71,10 +74,17 @@ export function deskPick(params: {
     return ids.has(s.candidateId) && (!g || g.passed) && s.totalScore >= MIN_IMAGE_MATCH_SCORE
   })
   const measurements = new Map<string, CandidatePhotoMeasurement>([...params.measured].map(([id, entry]) => [id, entry.measurement]))
-  return assignWithPhotoDesk({
-    slides: [params.slide], candidates: shown, eligible, analyses: params.match.analyses, measurements,
+  const deal = (pairs: typeof eligible) => assignWithPhotoDesk({
+    slides: [params.slide], candidates: shown, eligible: pairs, analyses: params.match.analyses, measurements,
     windowFor: () => PHOTO_WINDOW, requirements: params.requirements, minScore: MIN_IMAGE_MATCH_SCORE,
-  }).assignments[0]
+    ...(params.allowViolence ? { allowViolence: true } : {}),
+  })
+  const first = deal(eligible)
+  // ENG-2402 — a photo whose page names the person only by a short form of their name waits for a person on a carousel;
+  // a reel has no such check, so it never takes one: the next photo, or the reel's usual fallback.
+  const shortNamed = new Set(first.verdicts.filter((verdict) => verdict.checks.right_person === PERSON_NAMED_BY_SHORT_NAME).map((verdict) => verdict.candidateId))
+  if (shortNamed.size === 0) return first.assignments[0]
+  return deal(eligible.filter((score) => !shortNamed.has(score.candidateId))).assignments[0]
 }
 
 const hostOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' } }
@@ -87,18 +97,24 @@ export async function pickStoryPhoto(params: {
   sources: readonly Source[]
   /** False: only the story's own photos (too little time left for a web and library search). */
   searchOutside?: boolean
+  /** ENG-2444 phase 2c — the reel's workspace: its Agent Config says whether game and film violence may be shown. */
+  workspaceId?: string | null
   deps?: Deps
 }): Promise<PickedPhoto> {
-  const { data } = params.newsId
-    ? await params.service.from('news').select('image_scrape_url').eq('news_id', params.newsId).maybeSingle()
-    : { data: null }
+  const [{ data }, allowViolence] = await Promise.all([
+    params.newsId
+      ? params.service.from('news').select('image_scrape_url').eq('news_id', params.newsId).maybeSingle()
+      : Promise.resolve({ data: null }),
+    loadCarouselPhotoViolence(params.service, params.workspaceId),
+  ])
+  const violence = allowViolence ? { allowViolence: true } : {}
   const own = (data as { image_scrape_url?: string | null } | null)?.image_scrape_url
   // At most four sources are read (each can take a publisher's full timeout).
   const fromSources = await (params.deps?.resolveSources ?? resolveSourceImageUrls)(params.sources.slice(0, MAX_CANDIDATES - 1), MAX_CANDIDATES - 1).catch(() => [])
   const seen = new Set<string>()
   const candidates: CarouselImageCandidate[] = [
     ...(own ? [{ id: 'story', imageUrl: own, sourceUrl: params.sources[0]?.url ?? own }] : []),
-    ...fromSources.map((s, i) => ({ ...s, id: `source-${i + 1}` })),
+    ...fromSources.map((s, i) => ({ ...s, id: `${REEL_SOURCE_PHOTO_ID_PREFIX}${i + 1}` })),
   ].filter((c) => /^https:\/\//i.test(c.imageUrl) && !seen.has(c.imageUrl) && Boolean(seen.add(c.imageUrl))).slice(0, MAX_CANDIDATES)
   const slide = { position: 1, headline: params.headline, body: params.body }
   const requirements = deriveCarouselSubjectRequirements({ articleTitle: params.headline, articleSummary: params.body, slides: [slide], verifiedSources: params.sources.map((s) => ({ title: s.title })) })
@@ -114,7 +130,7 @@ export async function pickStoryPhoto(params: {
     webIdPrefix: 'web-',
     isOperatorCandidate: () => false,
     // The web and the libraries are searched only when the story's own photos pass no check.
-    coveredSlides: ({ match, measured }) => new Set(deskPick({ slide, match, candidates, measured, requirements }) ? [1] : []),
+    coveredSlides: ({ match, measured }) => new Set(deskPick({ slide, match, candidates, measured, requirements, ...violence }) ? [1] : []),
     ...(params.searchOutside === false ? { outsideSearch: false as const } : {}),
   }).catch(() => null)
   // Never an unchecked photo: a desk that could not run leaves the page as text.
@@ -124,7 +140,7 @@ export async function pickStoryPhoto(params: {
   if (!all.length) return { photo: null, reason: 'No photo of this story was found.' }
   if (!matched.analyses.length) return { photo: null, reason: 'The photos found could not be opened, so this page shows text.' }
   const analysis = new Map(matched.analyses.map((a) => [a.candidateId, a]))
-  const chosenScore = deskPick({ slide, match: matched, candidates: all, measured: desk.measured, requirements })
+  const chosenScore = deskPick({ slide, match: matched, candidates: all, measured: desk.measured, requirements, ...violence })
   if (!chosenScore) {
     const closest = [...matched.scores].sort((a, b) => b.totalScore - a.totalScore)[0]
     const looked = closest ? analysis.get(closest.candidateId)?.visualSummary : undefined

@@ -74,8 +74,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { blockedByCancelledPlanItem, readAutoApprovalChecks } from '@/lib/editorial/sweep/approve-from-plan'
-import { NAMED_PERSON_PORTRAIT, SOURCE_VIDEO_FRAME_UNCONFIRMED } from '@/lib/content/carousel-subject-requirement'
-import { AI_PERSON_LIKENESS_CODE, PERSON_CHECK_CODES, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, PICTURE_PERSON_UNDECIDED_CODE } from '@/lib/content/no-photo-picture-subject'
+import { NAMED_PERSON_PAGE_PORTRAIT, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, SOURCE_VIDEO_FRAME_UNCONFIRMED } from '@/lib/content/carousel-subject-requirement'
+import { AI_PERSON_LIKENESS_CODE, PERSON_CHECK_CODES, PERSON_CHECK_SHOWS, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, PICTURE_PERSON_UNDECIDED_CODE } from '@/lib/content/no-photo-picture-subject'
 import { activeLessonFindings, lessonCheckHold } from '@/lib/learning/lesson-check'
 import { loadActiveLessonIds } from '@/lib/learning/lessons'
 import {
@@ -422,8 +422,15 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: SOURCE_VIDEO_FRAME_UNCONFIRMED, hold: HELD_REASONS.sourceVideoFrameNeedsCheck, carouselOnly: false, message: 'One slide shows a still from the video this piece was made from, and the person it names could not be confirmed in it — check the photo before it publishes.' },
   // ENG-2385 (Andre, 26 Nov) — a portrait of the person on a slide that mentions an event: a person looks before it posts unattended.
   { qaCode: NAMED_PERSON_PORTRAIT, hold: HELD_REASONS.portraitNotEventPhoto, carouselOnly: false, message: 'The photo is a portrait, not a photo of the event — check it really is them, and that it suits the slide, before it publishes.' },
+  // ENG-2402 — a photo whose page names the person only by a short form of their name ("Rupa Biswas" for "Rupa Biswas Sen").
+  { qaCode: PERSON_NAMED_BY_SHORT_NAME, hold: HELD_REASONS.shortNameNeedsCheck, carouselOnly: false, message: 'One slide\'s photo was found under a shorter form of the person\'s name — check it really is them before it publishes.' },
+  // ENG-2444 (Andre, 27 Nov) — a portrait on a slide naming no event, which only its own page names as the person.
+  { qaCode: NAMED_PERSON_PAGE_PORTRAIT, hold: HELD_REASONS.pagePortraitNeedsCheck, carouselOnly: false, message: 'One slide\'s photo is a portrait found by its page\'s caption, not confirmed from the photo itself — check it really is them, and that it suits the slide, before it publishes.' },
   // ENG-2337 — words in a script the template cannot draw (Urdu and Arabic it can). Before the template hold it always comes with.
   { qaCode: 'undrawable_script', hold: HELD_REASONS.slideScriptNotDrawn, carouselOnly: true, message: 'One slide has words in a script we can\'t draw properly — retry that slide or change its words before it publishes.' },
+  // ENG-2430 (Andre, 27 Nov) — a template cover whose own headline was cut to fit ("KETTLE"). Before the template hold it
+  // always comes with, so Today names the cut headline.
+  { qaCode: 'cover_headline_cut', hold: HELD_REASONS.coverHeadlineCut, carouselOnly: false, message: 'The cover\'s headline was too long for its space even at the smallest readable size, so only part of it shows — shorten the headline before it publishes.' },
   // ENG-615 — a refused slide was drawn with the brand template. ENG-985 — or one whose painted picture
   // looked like a real photo of people or signs, drawn text-only.
   { qaCode: 'html_fallback', hold: HELD_REASONS.templateFallbackNeedsReview, carouselOnly: false, message: 'One slide was drawn with your template because the image tool would not draw it, drew its words off the edge, or painted a picture that looked like a real photo — have a look before it publishes.' },
@@ -438,6 +445,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'edited_person_unchecked', hold: HELD_REASONS.editedPersonUnchecked, carouselOnly: false, message: 'This post was edited, and it could not be checked for a drawn person — have a look before it publishes.' },
   // ENG-2292 (Andre, 23 Nov) — the drawn backup shipped among photos: one picture style, or a person approves it.
   { qaCode: 'drawn_in_photo_carousel', hold: HELD_REASONS.drawnInPhotoCarousel, carouselOnly: true, message: 'One slide is a drawing in a carousel of photos, because its photo-style picture failed its check — retry it or approve it before it publishes.' },
+  // ENG-2431 (Andre, 27 Nov) — a slide naming a real venue or landmark is drawn, never an AI photo of it: among photos, held the same way.
+  { qaCode: 'landmark_drawn_among_photos', hold: HELD_REASONS.drawnInPhotoCarousel, carouselOnly: true, message: 'One slide is a drawing in a carousel of photos, because it names a real place such as a stadium or landmark and we never make a realistic AI photo of one — approve it before it publishes.' },
   { qaCode: 'painted_artwork_reads_as_photo', hold: HELD_REASONS.paintedArtworkLooksLikePhoto, carouselOnly: true, message: 'One slide was meant to be painted artwork, not a photo, but it looks like a real photograph — have a look before it publishes.' },
   // ENG-985 — only when the text-only template could not be drawn: the photo-like paint shipped.
   { qaCode: 'painted_photoreal_people_or_signs', hold: HELD_REASONS.paintedArtworkLooksLikePhoto, carouselOnly: true, message: 'One slide was painted as a photo of people or invented writing (or, on an artwork slide, signs or buildings) with no real photo behind it — have a look before it publishes.' },
@@ -452,6 +461,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'slide_words_hard_to_read', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'Some words on one slide are hard to read against the picture behind them — have a look before it publishes.' },
   // ENG-2376 — the stamped logo covers words of the copy, and no clear place was found for it.
   { qaCode: 'logo_over_words', hold: HELD_REASONS.logoOverWords, carouselOnly: true, message: 'The logo covers some words on one slide, and we did not find a clear place to move it to — have a look before it publishes.' },
+  // ENG-2330 (Andre, 27 Nov) — a product slide whose product no saved photo shows is painted with none: a person fixes it.
+  { qaCode: 'brand_product_not_shown', hold: HELD_REASONS.brandProductNotShown, carouselOnly: true, message: 'One slide is about a product of yours that none of your saved product photos shows, so it shows no product — add a photo of it in Brand Setup or change the slide before it publishes.' },
   { qaCode: 'painted_text_mismatch', hold: HELD_REASONS.paintedWordsMismatch, carouselOnly: true, message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },
   { qaCode: 'style_text_only_slide', hold: HELD_REASONS.textOnlySlideNeedsReview, carouselOnly: true, message: 'One slide came out as text only where the style shows a picture — have a look before it publishes.' },
   // ENG-2229 — a deck-layout slide that should have had a picture got none (no photo, and none could be drawn).
@@ -464,6 +475,9 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'deck_text_over_template', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'The words on one slide run over its picture because they needed more room than the style gives them — have a look before it publishes.' },
   // ENG-2229 — the deck layout had to cut words to fit a slide.
   { qaCode: 'deck_words_cut', hold: HELD_REASONS.paintedWordsCut, carouselOnly: true, message: 'Some words on one slide did not fit and were cut — have a look before it publishes.' },
+  // ENG-2413 (Andre, 26 Nov) — a template's second line was too long for its box and ends on "…": a person shortens
+  // it before an unattended post goes out. Low in the list, with the other cut words, so a graver hold is the one named.
+  { qaCode: 'secondary_body_shortened', hold: HELD_REASONS.secondaryLineShortened, carouselOnly: false, message: 'A second line of text on one slide was too long for its space and ends with "…" — shorten its words before it publishes.' },
   { qaCode: 'word_check_unavailable', hold: HELD_REASONS.wordCheckUnavailable, carouselOnly: true, message: 'The words painted on one slide could not be checked against its copy — have a look before it publishes.' },
   { qaCode: 'painted_text_cut_at_edge', hold: HELD_REASONS.paintedWordsCut, carouselOnly: true, message: 'Words painted on one slide run off its edge — have a look before it publishes.' },
 ]
@@ -789,9 +803,11 @@ export async function preparePublish(
     // The key can approve a piece itself, so its approval proves no person looked: refused outright.
     const personCheck = input.machineActor === true ? PERSON_CHECK_CODES.find((code) => qa.reasonCodes.includes(code)) : undefined
     if (personCheck !== undefined) {
-      const [held, shows] = personCheck === NAMED_PERSON_PORTRAIT
-        ? [HELD_REASONS.portraitNotEventPhoto, 'a portrait of a person, not a photo of the event']
-        : [HELD_REASONS.paintedPersonNeedsReview, 'an AI-made image of a real person']
+      const held = personCheck === NAMED_PERSON_PORTRAIT
+        ? HELD_REASONS.portraitNotEventPhoto
+        : personCheck === PERSON_NAMED_BY_SHORT_NAME ? HELD_REASONS.shortNameNeedsCheck
+          : personCheck === NAMED_PERSON_PAGE_PORTRAIT ? HELD_REASONS.pagePortraitNeedsCheck : HELD_REASONS.paintedPersonNeedsReview
+      const shows = PERSON_CHECK_SHOWS[personCheck]
       const message = `This post shows ${shows}. A person must check it and post it from A47.`
       return refuse(held, 'carousel_qa', message, {
         status: 409,
@@ -1070,7 +1086,7 @@ export async function preparePublish(
       input.actorUserId,
       captionToPublish,
     )
-    if (clearance.regulated) await beginPublishing(service, contentOutputId, input.actorUserId)
+    if (clearance.regulated) await beginPublishing(service, contentOutputId, input.actorUserId, clearance.piece)
   } catch (e) {
     const mapped = publishBlockedToHttp(e)
     if (mapped) {

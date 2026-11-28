@@ -98,7 +98,27 @@ import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 import { pickBrandWhenNoneNamed } from '@/lib/mcp/pick-brand'
 import { AD_SHOTS_MAX, cleanAdMusic, listAdLibrary, planAd, type AdBrief } from '@/lib/ads/plan-ad'
 import { loadReelNoOnScreenText, withBrandReelRules } from '@/lib/ads/reel-brand-rules'
-import { saveAdPlan } from '@/lib/ads/saved-ad-plan'
+import {
+  firstPlanForStillsQuote,
+  newestStillsPlanForBrief,
+  saveAdPlan,
+  setPlanEnhancedPrompt,
+} from '@/lib/ads/saved-ad-plan'
+import {
+  makePlanStills,
+  planStillsConfirmed,
+  planStillsMadeView,
+  planStillsQuoteView,
+  planStillsReplayView,
+  preparePlanStills,
+  REVIEW_STILL_ACTIONS,
+  reviewStills,
+  STILL_HOLD_CENTS,
+  STILL_TYPICAL_CENTS,
+  STILLS_PLANS_UNREAD,
+  STILLS_REEL_ONLY,
+  stillsQuoteFor,
+} from '@/lib/mcp/plan-stills'
 import { loadAdVoiceLook, makeAd } from '@/lib/mcp/make-ad'
 import { loadPlanAdBrandMusic } from '@/lib/mcp/plan-ad-music'
 import { searchAdLibrary, searchAdLibraryInputSchema } from '@/lib/mcp/search-ad-library'
@@ -155,6 +175,10 @@ const adBriefSchema = z.object({
   quoteId: z.string().uuid().optional(),
   confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
   workspaceId: z.string().trim().uuid().optional(),
+  // ENG-2390: a Reel's stills first (staff only, as Reel mode is). The stills quote and its yes.
+  stills: z.boolean().optional(),
+  stillsQuoteRef: z.string().trim().regex(/^[0-9a-f]{16}$/).optional(),
+  confirmedStillsCents: z.number().int().min(0).max(100_000).optional(),
 })
 const ITEM_UI = {
   ui: {
@@ -305,17 +329,19 @@ const handler = createMcpHandler(
       'plan_ad',
       {
         title: 'Plan an ad',
-        description: `Staff only: mode reel plans an organic Reel, an unpaid post meant to be watched and shared, 15 to 20 seconds, on the template's look: hook by 2 seconds, a promise, a change every 2 to 3 seconds, a rehook, the best moment late, a send line and a last frame that loops back to the first; promise, rehook and send are its lines (left out, each template has its own), and offer and cta are not used. shots in a Reel are its beats, one beat per shot in order, fitted to the time before the loop; the shot rules below still apply, and a list that breaks one is refused. Each shot keeps its own onScreen text (said, or its line, when someone speaks); the hook opens the first shot, a promise the brief gives follows it, the rehook goes mid-Reel and the send line closes the last shot (left out, they are neutral lines, not the template's own), and the loop still returns to the opening framing. Without shots, a Reel captions most of its length: a problem from the brief shows after the promise, and a beat with no caption of its own keeps the one before on screen. With workspaceId, a Reel's prompt also lists that brand's never-say answer, and when the brand's Reels show no on-screen text the plan has no captions and notes says so; spoken lines stay. In a Reel, person also takes "No speech", "Hands only" or "No people at all": they narrow the template's cast (never widen it), nobody speaks, and every shot that would show a face, or with no people a hand, is swapped for a product-only shot, or for a shot of the animal when the brief names one as the character (for example "No people at all. A kitten is the only character."); notes says so. setting (Reel or ad) is where it happens, in a few words, for example a golden-hour campsite; it replaces the style's own setting in the prompt. cast (none, hands only, one person, two people; Reel or ad) says who may be on screen: it narrows the template's cast and never widens it, so pov or versus with hands only shows only hands, with none only the product, nobody speaks, the shots that would show a face (or, with none, a person or hand) are swapped, and a line with no caption of its own is shown on screen; notes says so, and a hook pattern that needs a face is refused. category (skincare-beauty, food-drink, fashion-footwear) words the texture template and the H6 opening for the product: food and drink are poured, cut or pulled apart, never a drop on skin. packaging none is for a product sold with no pack (a loaf, a plant, a cut flower): the product photo line then asks for its exact shape, surface and colour, with no label, packaging text or front-of-pack shot; left out, the product is treated as packed. With no mode it plans an ad, for clicks and sales. Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. Over 20 seconds, talking head and presenter use their 30 second beat list; other templates stop at 20, and a longer ask is clamped with a note. A length over 30 seconds is planned at 30 seconds. Nothing is stitched on. notes also says when the hook pattern or style does not suit the template. The image template returns startImage (shape Portrait, quality High) and three captions instead of startVideo and beats, and it is not enhanced: pass prompt and startImage to start_image. The captions are not added to the image: tell the person to add them in Canva or another editor. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A slideshow keeps its still photographs, so a hook pattern changes the caption only. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. music is the background music in a few words: describe only the instruments, the feel and a rough tempo (for example warm fingerpicked acoustic guitar, soft brushed drum). Never name an artist, a band, a song or a well-known track, not even as "in the style of" or "like": a named song or artist can get the video refused for copyright. Left out, the brand's own music is used (its saved music, or one that suits its brand voice), and without a brand the style's own; plan.music names the line and where it came from. Every music line ends with an original-composition, no-singing sentence. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. startVideo.negativePrompt is our shared list of AI mistakes the video must avoid (warped hands, a pack that melts or changes shape, gibberish text and the like); a soft product (a balm, jelly, cream, or any skincare brief) is told to spread on contact; pass it as is, and start_video adds it anyway when it gets the planId. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents and the plan's planId, so its captions and end card are burned in after the video is saved; without planId the video has no captions. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. With workspaceId and neither set, the brand's product photo (from its last make_ad ad) is planned as @Image 1 and start_video with the planId sends it when no image is attached; notes says so, or says the ad has no product photo (it is then drawn from the words alone). missing lists brief fields that got a stand-in. planCheck (video ads and Reels, not image or slideshow) is a free check of the plan against what check_ad looks for: each issue names the check_ad check, where it happens and a fix, and is also in notes; a spoken beat with no caption is already given its spoken line as the caption. In an ad, 2 or more beats with no caption warn, and a captions fix names the brief fields (a hook line, a problem, a claim, an offer, a call to action) that would caption them: ask the person for those before you quote the video. shots (a competitor ad's measured shots: startSec, endSec, action, camera, onScreen, line, image) replace the template's timing, fitted to durationSec; on a talking template each shot says its onScreen text, or its line when given, so the speech matches the captions; in an ad the first shot needs on-screen text (in a Reel the hook is its caption); the product or result shows by 3 s, and the last shot shows the product. Step numbers in shot text ("1.", "Step 2", "1/4") are fine; any other number must appear in the brief or in sourceText (the brief's or product page's own words, pasted as given, such as the brand's steps). If the shots break a rule, plan_ad returns an error naming the shot and the word or rule, and nothing is planned or quoted: fix the shots and call it again. Enhance is on unless enhance: false. Without confirmedUsageCents, enhanced.usage quotes it (it holds up to ${formatUsageDollars(PLAN_AD_ENHANCE_QUOTE_CENTS)} and keeps only what the rewrite costs) and nothing is charged; ask once, then call plan_ad again with the same arguments, that quoteId, and that confirmedUsageCents. The same quoteId again returns the first result and does not charge again. Always pass workspaceId when you plan for a client brand: it is a brand workspace you own or, for staff, any. With it, a video plan reads that brand's lessons from its ad reviews: hook, caption, copy and format lessons are listed in notes (apply them when you pick the hook pattern, hook line and claim), banned emoji, hashtags or exclamation marks are removed from the captions, and lessonIds lists the lessons used. Image and slideshow plans read no lessons. Enhance also uses that brand's look and its ad lessons, and enhanced.lessonIds lists them; Without workspaceId, the plan uses this account's only brand and names it in notes, or asks which brand when they have several or none; where brands are not open to this account yet, Enhance uses your own brand and no lessons. A workspace you cannot use is refused before any quote or charge. Then enhanced.prompt is the prompt reworded by our Seedance enhancer with the brand's colours, setting and tone, keeping every time, @Image reference and rule; if anything was lost, enhanced.prompt is the plan's prompt, enhanced.lost says why and the usage is returned. Show both prompts and let the person choose. The plan itself is free and starts nothing. ${MCP_REPLY_GUIDE}`,        inputSchema: adBriefSchema,
+        description: `Staff only: mode reel plans an organic Reel, an unpaid post meant to be watched and shared, 15 to 20 seconds, on the template's look: hook by 2 seconds, a promise, a change every 2 to 3 seconds, a rehook, the best moment late, a send line and a last frame that loops back to the first; promise, rehook and send are its lines (left out, each template has its own), and offer and cta are not used. shots in a Reel are its beats, one beat per shot in order, fitted to the time before the loop; the shot rules below still apply, and a list that breaks one is refused. Each shot keeps its own onScreen text (said, or its line, when someone speaks); the hook opens the first shot, a promise the brief gives follows it, the rehook goes mid-Reel and the send line closes the last shot (left out, they are neutral lines, not the template's own), and the loop still returns to the opening framing. stills: true (a Reel only, off unless asked) makes one 9:16 still per shot from the brand's product photo before any video, so the person sees the Reel before paying for it: the first call quotes the stills in stills (about ${formatUsageDollars(STILL_TYPICAL_CENTS)} each, a hold of up to ${formatUsageDollars(STILL_HOLD_CENTS)} each, the unused part returned, a failed still refunded) and gives no planId; ask, then call plan_ad again with the same arguments, that stillsQuoteRef and confirmedStillsCents. The stills are then made, saved in the library and on the plan as waiting, and the plan's planId comes back: show each still with get_generation_link, then call review_stills to approve, redo or stop. Until then the reply has no startVideo: never start a video for it without the planId. start_video refuses that planId until the stills are approved, and then opens and ends on still 1. After review_stills stop, the same arguments start over with new stills. A plan for a brand with no product photo is refused with no charge. Without shots, a Reel captions most of its length: a problem from the brief shows after the promise, and a beat with no caption of its own keeps the one before on screen. With workspaceId, a Reel's prompt also lists that brand's never-say answer, and when the brand's Reels show no on-screen text the plan has no captions and notes says so; spoken lines stay. In a Reel, person also takes "No speech", "Hands only" or "No people at all": they narrow the template's cast (never widen it), nobody speaks, and every shot that would show a face, or with no people a hand, is swapped for a product-only shot, or for a shot of the animal when the brief names one as the character (for example "No people at all. A kitten is the only character."); notes says so. setting (Reel or ad) is where it happens, in a few words, for example a golden-hour campsite; it replaces the style's own setting in the prompt. cast (none, hands only, one person, two people; Reel or ad) says who may be on screen: it narrows the template's cast and never widens it, so pov or versus with hands only shows only hands, with none only the product, nobody speaks, the shots that would show a face (or, with none, a person or hand) are swapped, and a line with no caption of its own is shown on screen; notes says so, and a hook pattern that needs a face is refused. category (skincare-beauty, food-drink, fashion-footwear) words the texture template and the H6 opening for the product: food and drink are poured, cut or pulled apart, never a drop on skin. packaging none is for a product sold with no pack (a loaf, a plant, a cut flower): the product photo line then asks for its exact shape, surface and colour, with no label, packaging text or front-of-pack shot; left out, the product is treated as packed. With no mode it plans an ad, for clicks and sales. Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. Over 20 seconds, talking head and presenter use their 30 second beat list; other templates stop at 20, and a longer ask is clamped with a note. A length over 30 seconds is planned at 30 seconds. Nothing is stitched on. notes also says when the hook pattern or style does not suit the template. The image template returns startImage (shape Portrait, quality High) and three captions instead of startVideo and beats, and it is not enhanced: pass prompt and startImage to start_image. The captions are not added to the image: tell the person to add them in Canva or another editor. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A slideshow keeps its still photographs, so a hook pattern changes the caption only. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. music is the background music in a few words: describe only the instruments, the feel and a rough tempo (for example warm fingerpicked acoustic guitar, soft brushed drum). Never name an artist, a band, a song or a well-known track, not even as "in the style of" or "like": a named song or artist can get the video refused for copyright. Left out, the brand's own music is used (its saved music, or one that suits its brand voice), and without a brand the style's own; plan.music names the line and where it came from. Every music line ends with an original-composition, no-singing sentence. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. startVideo.negativePrompt is our shared list of AI mistakes the video must avoid (warped hands, a pack that melts or changes shape, gibberish text and the like); a soft product (a balm, jelly, cream, or any skincare brief) is told to spread on contact; pass it as is, and start_video adds it anyway when it gets the planId. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents and the plan's planId, so its captions and end card are burned in after the video is saved; without planId the video has no captions. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. With workspaceId and neither set, the brand's product photo (from its last make_ad ad) is planned as @Image 1 and start_video with the planId sends it when no image is attached; notes says so, or says the ad has no product photo (it is then drawn from the words alone). missing lists brief fields that got a stand-in. planCheck (video ads and Reels, not image or slideshow) is a free check of the plan against what check_ad looks for: each issue names the check_ad check, where it happens and a fix, and is also in notes; a spoken beat with no caption is already given its spoken line as the caption. In an ad, 2 or more beats with no caption warn, and a captions fix names the brief fields (a hook line, a problem, a claim, an offer, a call to action) that would caption them: ask the person for those before you quote the video. shots (a competitor ad's measured shots: startSec, endSec, action, camera, onScreen, line, image) replace the template's timing, fitted to durationSec; on a talking template each shot says its onScreen text, or its line when given, so the speech matches the captions; in an ad the first shot needs on-screen text (in a Reel the hook is its caption); the product or result shows by 3 s, and the last shot shows the product. Step numbers in shot text ("1.", "Step 2", "1/4") are fine; any other number must appear in the brief or in sourceText (the brief's or product page's own words, pasted as given, such as the brand's steps). If the shots break a rule, plan_ad returns an error naming the shot and the word or rule, and nothing is planned or quoted: fix the shots and call it again. Enhance is on unless enhance: false. Without confirmedUsageCents, enhanced.usage quotes it (it holds up to ${formatUsageDollars(PLAN_AD_ENHANCE_QUOTE_CENTS)} and keeps only what the rewrite costs) and nothing is charged; ask once, then call plan_ad again with the same arguments, that quoteId, and that confirmedUsageCents. The same quoteId again returns the first result and does not charge again. Always pass workspaceId when you plan for a client brand: it is a brand workspace you own or, for staff, any. With it, a video plan reads that brand's lessons from its ad reviews: hook, caption, copy and format lessons are listed in notes (apply them when you pick the hook pattern, hook line and claim), banned emoji, hashtags or exclamation marks are removed from the captions, and lessonIds lists the lessons used. Image and slideshow plans read no lessons. Enhance also uses that brand's look and its ad lessons, and enhanced.lessonIds lists them; Without workspaceId, the plan uses this account's only brand and names it in notes, or asks which brand when they have several or none; where brands are not open to this account yet, Enhance uses your own brand and no lessons. A workspace you cannot use is refused before any quote or charge. Then enhanced.prompt is the prompt reworded by our Seedance enhancer with the brand's colours, setting and tone, keeping every time, @Image reference and rule; if anything was lost, enhanced.prompt is the plan's prompt, enhanced.lost says why and the usage is returned. Show both prompts and let the person choose. The plan itself is free and starts nothing. ${MCP_REPLY_GUIDE}`,        inputSchema: adBriefSchema,
         annotations: { readOnlyHint: false },
       },
-      async ({ enhance = true, confirmedUsageCents, quoteId, workspaceId: namedWorkspaceId, ...input }, ctx) => {
+      async ({ enhance = true, confirmedUsageCents, quoteId, workspaceId: namedWorkspaceId, stills: wantStills = false, stillsQuoteRef, confirmedStillsCents, ...input }, ctx) => {
+        const began = Date.now()
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         const { publisherId } = actor
         const reelRefused = await reelModeRefusal(publisherId, input.mode)
         if (reelRefused) return { isError: true as const, content: [{ type: 'text' as const, text: reelRefused }] }
-        // The yes to Enhance charges; the plan and the quote are free.
-        if (enhance && confirmedUsageCents !== undefined) {
+        if (wantStills && input.mode !== 'reel') return { isError: true as const, content: [{ type: 'text' as const, text: STILLS_REEL_ONLY }] }
+        // The yes to Enhance or to the stills charges; the plan and the quotes are free.
+        if ((enhance && confirmedUsageCents !== undefined) || (wantStills && confirmedStillsCents !== undefined)) {
           if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
           if (await guestSpendRefused(publisherId)) return textResult(CANNOT_SPEND)
         }
@@ -377,7 +403,10 @@ const handler = createMcpHandler(
           : result.plan
         const noted = photo.note ? { ...lessoned, notes: [...lessoned.notes, photo.note] } : lessoned
         const plan = pickedBrand ? { ...noted, notes: [`For ${pickedBrand}.`, ...noted.notes] } : noted
-        if (plan.medium === 'image') return textResult(JSON.stringify(plan))
+        if (plan.medium === 'image') {
+          if (wantStills) return { isError: true as const, content: [{ type: 'text' as const, text: STILLS_REEL_ONLY }] }
+          return textResult(JSON.stringify(plan))
+        }
         // ENG-2364: a brand's Reel keeps to its never-say list in the footage, and shows no on-screen text
         // when the brand's "Reels: no on-screen text" setting is on. A failed read plans without them.
         const video = plan.mode === 'reel' && workspaceId
@@ -386,21 +415,80 @@ const handler = createMcpHandler(
             noOnScreenText: await loadReelNoOnScreenText(await createServiceClient(), workspaceId).catch(() => false),
           })
           : plan
+        // ENG-2390: stills first. Refused before any quote when the plan has no product photo or readable shots.
+        const stillsPlan = wantStills
+          ? preparePlanStills(publisherId, video, brief, workspaceId, { personImage: input.personImage, productImage: input.productImage })
+          : null
+        if (stillsPlan && !stillsPlan.ok) return { isError: true as const, content: [{ type: 'text' as const, text: stillsPlan.text }] }
+        const stillsAsk = { stillsQuoteRef, confirmedStillsCents }
+        // The newest plan already kept for this brief's stills: a yes returns it, and a stop means starting over.
+        const newest = stillsPlan?.ok
+          ? await newestStillsPlanForBrief(await createServiceClient(), publisherId, stillsPlan.prepared.baseRef).catch(() => 'error' as const)
+          : null
+        if (newest === 'error') return { isError: true as const, content: [{ type: 'text' as const, text: STILLS_PLANS_UNREAD }] }
+        const prepared = stillsPlan?.ok ? stillsQuoteFor(stillsPlan.prepared, newest) : null
         // ENG-2007 part 2: a video plan is kept, and start_video takes its planId for the captions.
-        const keep = async (enhancedPrompt: string | null) => {
-          const planId = await saveAdPlan(await createServiceClient(), {
+        // ENG-2390: a stills plan is kept only once its stills are made, waiting for approval.
+        const keep = async (enhancedPrompt: string | null): Promise<Record<string, unknown>> => {
+          if (prepared && !planStillsConfirmed(prepared, stillsAsk)) return { stills: planStillsQuoteView(prepared, stillsAsk) }
+          // A yes already kept returns that plan as it stands; nothing is made or kept again.
+          if (prepared && newest && newest.stills.status !== 'stopped' && newest.stills.quoteRef === prepared.quote.ref) {
+            if (enhancedPrompt && !newest.enhanced) await setPlanEnhancedPrompt(await createServiceClient(), publisherId, newest.id, enhancedPrompt).catch(() => undefined)
+            return { planId: newest.id, stills: planStillsReplayView(newest.stills) }
+          }
+          const made = prepared ? await makePlanStills(publisherId, prepared, { startedAt: began }) : null
+          // Stills still being made by an earlier call under the same keys: no plan yet, so a retry keeps one.
+          if (made?.busy) return { stills: planStillsMadeView(made, false) }
+          const savedId = await saveAdPlan(await createServiceClient(), {
             publisherId,
             workspaceId: workspaceId ?? null,
             brief,
             plan: video,
             enhancedPrompt,
+            ...(made ? { stills: made.stills } : {}),
           }).catch(() => null)
-          return planId ? { planId } : {}
+          if (!made) return savedId ? { planId: savedId } : {}
+          // Two yeses that raced each kept a plan: the first one kept for this quote is the one both return.
+          const first = savedId ? await firstPlanForStillsQuote(await createServiceClient(), publisherId, prepared!.quote.ref).catch(() => null) : null
+          if (first && first !== 'error' && first.id !== savedId) return { planId: first.id, stills: planStillsReplayView(first.stills) }
+          return { ...(savedId ? { planId: savedId } : {}), stills: planStillsMadeView(made, savedId !== null) }
         }
-        if (!enhance) return textResult(JSON.stringify({ ...video, ...(await keep(null)) }))
+        // A stills plan with no planId yet shows no startVideo, so nothing can be started before the stills are approved.
+        const shown = (extra: Record<string, unknown>) => {
+          const { startVideo: _startVideo, ...withoutStart } = video
+          return JSON.stringify({ ...(prepared && !extra.planId ? withoutStart : video), ...extra })
+        }
+        if (!enhance) return textResult(shown(await keep(null)))
         const outcome = await enhancePlanForPublisher(publisherId, video, input.product, confirmedUsageCents, { quoteId, workspaceId })
         if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.message }] }
-        return textResult(JSON.stringify({ ...video, enhanced: outcome.enhanced, ...(await keep(outcome.enhanced.source === 'plan' ? null : outcome.enhanced.prompt)) }))
+        return textResult(shown({ enhanced: outcome.enhanced, ...(await keep(outcome.enhanced.source === 'plan' ? null : outcome.enhanced.prompt)) }))
+      },
+    )
+
+    server.registerTool(
+      'review_stills',
+      {
+        title: 'Review a Reel\'s stills',
+        description: `Staff only (ENG-2390): the stills step of a Reel planned with plan_ad stills: true. Pass the plan's planId and an action. show lists the stills (shot, time, status, id) for free. approve checks still 1 (the video's first and last frame) is made and exactly 9:16 and that no still is still being made; a missing or failed later still is named in the reply (tell the person: that shot follows its words alone). Then start_video may render the plan: it returns the references start_video uses (still 1 as the first and the last frame, so the Reel loops); pass them, the plan's prompt and startVideo to estimate_video_cost, then to start_video with the planId and confirmedUsageCents. redo makes some or all stills again: shots lists the shot numbers (left out, every still) and note says what to change, in a few words (it goes on each redone still and steers the video). A redo is quoted first and nothing is charged until the same call comes back with its stillsQuoteRef and confirmedUsageCents; each still is ${formatUsageDollars(STILL_TYPICAL_CENTS)} or so, holds up to ${formatUsageDollars(STILL_HOLD_CENTS)} and gives back what it did not use, and a still that fails is refunded. stop ends the plan: no video is ever made from it and only the stills were charged. Approved and stopped are final; run plan_ad again to start over. Never start the video before the person approves. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({
+          planId: z.string().trim().uuid(),
+          action: z.enum(REVIEW_STILL_ACTIONS),
+          shots: z.array(z.number().int().min(1).max(AD_SHOTS_MAX)).min(1).max(AD_SHOTS_MAX).optional(),
+          note: z.string().trim().min(1).max(300).optional(),
+          stillsQuoteRef: z.string().trim().regex(/^[0-9a-f]{16}$/).optional(),
+          confirmedUsageCents: z.number().int().min(0).max(100_000).optional(),
+        }),
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (input.action === 'redo' && input.confirmedUsageCents !== undefined) {
+          if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+          if (await guestSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        }
+        const result = await reviewStills(await createServiceClient(), actor.publisherId, input)
+        return result.error ? { isError: true as const, content: [{ type: 'text' as const, text: result.text }] } : textResult(result.text)
       },
     )
 

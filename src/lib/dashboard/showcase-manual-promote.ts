@@ -16,6 +16,7 @@ import {
   type PromoteShowcaseInput,
 } from '@/lib/dashboard/showcase-promote-publish'
 import { foreignObjectIn, namesForeignObject } from '@/lib/storage/owned-media-url'
+import { writeWithUseCase, type ShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
 
 export {
   extractGenerationReferences,
@@ -168,6 +169,7 @@ export async function promoteToPublishedShowcase(
         referenceImageUrl,
         referenceImageUrls: input.referenceImageUrls,
         sourceVideoUrl: input.sourceVideoUrl ?? null,
+        useCase: input.useCase ?? null,
       },
     })
     return payload as { success: true; id: string; title: string; modelKey: string }
@@ -184,6 +186,7 @@ export type QueueGenerationForShowcaseReviewInput = {
   actorIsStaff?: boolean
   generationId: string
   title?: string
+  useCase?: ShowcaseUseCase | null
 }
 
 export async function queueGenerationForShowcaseReview(
@@ -230,9 +233,7 @@ export async function queueGenerationForShowcaseReview(
   const nowIso = new Date().toISOString()
   const initialStatus: 'held' | 'preview' = isAlready1080p ? 'held' : 'preview'
 
-  const { error: insertError } = await service
-    .from('showcase_intake')
-    .insert({
+  const { error: insertError } = await writeWithUseCase({
       id: showcaseId,
       source_id: sourceId,
       status: initialStatus,
@@ -265,7 +266,8 @@ export async function queueGenerationForShowcaseReview(
       reviewed_by: input.actorId,
       reviewed_at: nowIso,
       source_published_at: nowIso,
-    })
+      use_case: input.useCase ?? null,
+    }, (row) => service.from('showcase_intake').insert(row))
 
   if (insertError) {
     throw new Error(`Failed to queue generation for showcase review: ${insertError.message}`)

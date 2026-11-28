@@ -70,4 +70,19 @@ describe('ConnectedApps (ENG-1986)', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('ChatGPT')).toBeInTheDocument()
   })
+
+  it('staff mode (ENG-2103): shows the given person\'s apps without a fetch and disconnects through the staff route', async () => {
+    const personId = '33333333-3333-4333-8333-333333333333'
+    const fetchMock = vi.fn().mockResolvedValueOnce(response({ disconnected: true, revoked: 1 }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<ConnectedApps staff={{ publisherId: personId, email: 'person@example.com', initialApps: [chatgpt] }} />)
+
+    expect(screen.getByText('Connected apps for person@example.com')).toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Disconnect ChatGPT' }))
+    expect(screen.getByText(/stops working with this person’s account within an hour/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Disconnect app' }))
+    expect(fetchMock).toHaveBeenLastCalledWith(`/api/mission-control/connected-apps/${personId}/${chatgpt.clientId}`, { method: 'DELETE' })
+    expect(await screen.findByText('This person has no connected apps.')).toBeInTheDocument()
+  })
 })

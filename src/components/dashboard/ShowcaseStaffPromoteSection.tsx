@@ -12,6 +12,40 @@ import { suggestShowcaseTitle } from '@/lib/dashboard/showcase-intake'
 import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 import { promoteToShowcaseAction, queueForShowcaseReviewAction } from '@/app/dashboard/showcase-review/actions'
 import { modelDisplayTitle } from '@/components/dashboard/CreatorNewDirectionHome'
+import { ShowcaseUseCaseSelect } from '@/components/dashboard/ShowcaseUseCaseSelect'
+import type { ShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
+import {
+  SHOWCASE_UPLOAD_ACCEPT,
+  showcaseUploadContentType,
+  showcaseUploadProblem,
+} from '@/lib/dashboard/showcase-upload'
+import { createClient as createBrowserClient } from '@/lib/supabase/client'
+import { withUploadType } from '@/lib/storage/typed-file'
+
+/**
+ * ENG-1316: send the file straight to storage. A server action's body caps at about 4.5 MB on
+ * Vercel, so the file never goes through one. Returns the storage path for the publish action.
+ */
+async function uploadShowcaseVideo(file: File): Promise<string> {
+  const contentType = showcaseUploadContentType(file)
+  const problem = showcaseUploadProblem({ contentType, bytes: file.size })
+  if (problem) throw new Error(problem)
+  const res = await fetch('/api/showcase/uploads', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ contentType, bytes: file.size }),
+    signal: AbortSignal.timeout(60_000),
+  })
+  const slot = (await res.json().catch(() => null)) as { bucket?: string; path?: string; token?: string; error?: string } | null
+  if (!res.ok || !slot?.bucket || !slot.path || !slot.token) {
+    throw new Error(slot?.error || `The upload couldn’t start (${res.status}). Try again.`)
+  }
+  const { error } = await createBrowserClient()
+    .storage.from(slot.bucket)
+    .uploadToSignedUrl(slot.path, slot.token, withUploadType(file, contentType))
+  if (error) throw new Error(`The upload stopped: ${error.message}. Try again.`)
+  return slot.path
+}
 
 export function ShowcaseStaffPromoteSection({
   generations,
@@ -37,8 +71,13 @@ export function ShowcaseStaffPromoteSection({
   const [manualRatio, setManualRatio] = useState('16:9')
   const [manualDuration, setManualDuration] = useState('5')
   const [manualAudio, setManualAudio] = useState(true)
+  const [manualUseCase, setManualUseCase] = useState<ShowcaseUseCase | null>(null)
+  const [fileProblem, setFileProblem] = useState<string | null>(null)
+  // The file already sent for this pick, so a retry after a failed publish doesn't upload it twice.
+  const [uploaded, setUploaded] = useState<{ file: File; path: string } | null>(null)
+  const [stage, setStage] = useState<'idle' | 'uploading' | 'publishing'>('idle')
 
-  const handlePromoteGeneration = (gen: StaffCompletedGeneration, customTitle: string) => {
+  const handlePromoteGeneration = (gen: StaffCompletedGeneration, customTitle: string, useCase: ShowcaseUseCase | null) => {
     setPromotingId(gen.id)
     setStatusMessage(null)
     startTransition(async () => {
@@ -52,6 +91,7 @@ export function ShowcaseStaffPromoteSection({
         if (gen.duration) formData.set('duration', String(gen.duration))
         formData.set('generateAudio', gen.generateAudio ? 'true' : 'false')
         if (gen.referenceImageUrl) formData.set('referenceImageUrl', gen.referenceImageUrl)
+        if (useCase) formData.set('useCase', useCase)
 
         const result = await promoteToShowcaseAction(formData)
         if (!result.ok) throw new Error(result.error)
@@ -68,7 +108,7 @@ export function ShowcaseStaffPromoteSection({
     })
   }
 
-  const handleQueueForReview = (gen: StaffCompletedGeneration, customTitle: string) => {
+  const handleQueueForReview = (gen: StaffCompletedGeneration, customTitle: string, useCase: ShowcaseUseCase | null) => {
     setPromotingId(gen.id)
     setStatusMessage(null)
     startTransition(async () => {
@@ -76,6 +116,7 @@ export function ShowcaseStaffPromoteSection({
         const formData = new FormData()
         formData.set('generationId', gen.id)
         formData.set('title', customTitle.trim() || suggestShowcaseTitle(gen.prompt, null, gen.model))
+        if (useCase) formData.set('useCase', useCase)
 
         const res = await queueForShowcaseReviewAction(formData)
         setStatusMessage({
@@ -106,6 +147,13 @@ export function ShowcaseStaffPromoteSection({
       setStatusMessage({ text: 'Please enter a prompt describing the video', error: true })
       return
     }
+    if (manualVideoFile) {
+      const problem = showcaseUploadProblem({ contentType: showcaseUploadContentType(manualVideoFile), bytes: manualVideoFile.size })
+      if (problem) {
+        setStatusMessage({ text: problem, error: true })
+        return
+      }
+    }
 
     setPromotingId('manual')
     setStatusMessage(null)
@@ -118,9 +166,16 @@ export function ShowcaseStaffPromoteSection({
         formData.set('aspectRatio', manualRatio)
         formData.set('duration', manualDuration)
         formData.set('generateAudio', manualAudio ? 'true' : 'false')
+        if (manualUseCase) formData.set('useCase', manualUseCase)
 
         if (manualVideoFile) {
-          formData.set('videoFile', manualVideoFile)
+          let path = uploaded?.file === manualVideoFile ? uploaded.path : null
+          if (!path) {
+            setStage('uploading')
+            path = await uploadShowcaseVideo(manualVideoFile)
+            setUploaded({ file: manualVideoFile, path })
+          }
+          formData.set('uploadedVideoPath', path)
         } else if (manualVideoUrl.trim()) {
           formData.set('videoUrl', manualVideoUrl.trim())
         }
@@ -131,8 +186,14 @@ export function ShowcaseStaffPromoteSection({
           formData.set('referenceImageUrl', manualRefUrl.trim())
         }
 
+        setStage('publishing')
         const result = await promoteToShowcaseAction(formData)
-        if (!result.ok) throw new Error(result.error)
+        if (!result.ok) {
+          // The server refused the upload itself and removed it, so the next try sends the file again.
+          if (/upload|MB|MP4/.test(result.error)) setUploaded(null)
+          throw new Error(result.error)
+        }
+        setUploaded(null)
         setStatusMessage({ text: 'Manual video burned with A47 logo and published to showcase!' })
         // Clear manual inputs
         setManualTitle('')
@@ -141,6 +202,7 @@ export function ShowcaseStaffPromoteSection({
         setManualVideoFile(null)
         setManualRefUrl('')
         setManualRefFile(null)
+        setManualUseCase(null)
         router.refresh()
       } catch (err) {
         setStatusMessage({
@@ -149,6 +211,7 @@ export function ShowcaseStaffPromoteSection({
         })
       } finally {
         setPromotingId(null)
+        setStage('idle')
       }
     })
   }
@@ -199,8 +262,8 @@ export function ShowcaseStaffPromoteSection({
                     defaultTitle={suggestedTitle}
                     isPromoting={promotingId === gen.id}
                     disabled={isPending}
-                    onPromote={(title) => handlePromoteGeneration(gen, title)}
-                    onQueueForReview={(title) => handleQueueForReview(gen, title)}
+                    onPromote={(title, useCase) => handlePromoteGeneration(gen, title, useCase)}
+                    onQueueForReview={(title, useCase) => handleQueueForReview(gen, title, useCase)}
                   />
                 )
               })}
@@ -237,6 +300,13 @@ export function ShowcaseStaffPromoteSection({
               </div>
             </div>
 
+            <ShowcaseUseCaseSelect
+              id="manual-use-case"
+              value={manualUseCase}
+              onChange={setManualUseCase}
+              className="sm:max-w-[calc(50%-0.5rem)]"
+            />
+
             <div>
               <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Prompt Used</label>
               <Textarea
@@ -251,13 +321,23 @@ export function ShowcaseStaffPromoteSection({
 
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Upload Video File</label>
+                <label htmlFor="manual-video-file" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Upload Video File</label>
                 <input
+                  id="manual-video-file"
                   type="file"
-                  accept="video/mp4,video/quicktime,video/webm"
-                  onChange={(e) => setManualVideoFile(e.target.files?.[0] ?? null)}
+                  accept={SHOWCASE_UPLOAD_ACCEPT}
+                  aria-describedby="manual-video-file-hint"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null
+                    setManualVideoFile(file)
+                    setUploaded(null)
+                    setFileProblem(file ? showcaseUploadProblem({ contentType: showcaseUploadContentType(file), bytes: file.size }) : null)
+                  }}
                   className="mt-1 block w-full text-xs text-muted-foreground file:mr-2 file:rounded-md file:border-0 file:bg-muted file:px-3 file:py-1.5 file:text-xs file:font-semibold"
                 />
+                <p id="manual-video-file-hint" className={`mt-1 text-xs ${fileProblem ? 'text-destructive' : 'text-muted-foreground'}`}>
+                  {fileProblem ?? 'MP4 or MOV, up to 50 MB.'}
+                </p>
               </div>
 
               <div>
@@ -337,8 +417,10 @@ export function ShowcaseStaffPromoteSection({
             </div>
 
             <div className="pt-2">
-              <Button type="submit" disabled={isPending} className="w-full sm:w-auto">
-                {promotingId === 'manual' ? 'Burning Logo & Publishing…' : 'Burn Logo & Publish to Showcase'}
+              <Button type="submit" disabled={isPending || Boolean(fileProblem)} className="w-full sm:w-auto">
+                {stage === 'uploading'
+                  ? 'Uploading video…'
+                  : promotingId === 'manual' ? 'Burning Logo & Publishing…' : 'Burn Logo & Publish to Showcase'}
               </Button>
             </div>
           </form>
@@ -360,10 +442,11 @@ function GenerationCard({
   defaultTitle: string
   isPromoting: boolean
   disabled: boolean
-  onPromote: (title: string) => void
-  onQueueForReview: (title: string) => void
+  onPromote: (title: string, useCase: ShowcaseUseCase | null) => void
+  onQueueForReview: (title: string, useCase: ShowcaseUseCase | null) => void
 }) {
   const [title, setTitle] = useState(defaultTitle)
+  const [useCase, setUseCase] = useState<ShowcaseUseCase | null>(null)
   const [shownRatio, setShownRatio] = useState<string | null>(null)
   const is1080p = gen.resolution?.toLowerCase() === '1080p'
   // ENG-1350: label the shape the video really has; "adaptive" or a missing setting says nothing useful.
@@ -427,6 +510,13 @@ function GenerationCard({
           />
         </div>
 
+        <ShowcaseUseCaseSelect
+          id={`use-case-gen-${gen.id}`}
+          value={useCase}
+          onChange={setUseCase}
+          labelClassName="type-micro uppercase text-muted-foreground"
+        />
+
         <div>
           <label className="type-micro uppercase text-muted-foreground">Prompt</label>
           <p className="line-clamp-3 text-xs text-muted-foreground" title={gen.prompt}>
@@ -440,7 +530,7 @@ function GenerationCard({
           type="button"
           size="sm"
           disabled={disabled}
-          onClick={() => onQueueForReview(title)}
+          onClick={() => onQueueForReview(title, useCase)}
           className="w-full text-xs font-medium"
         >
           {isPromoting
@@ -454,7 +544,7 @@ function GenerationCard({
           size="sm"
           variant="ghost"
           disabled={disabled}
-          onClick={() => onPromote(title)}
+          onClick={() => onPromote(title, useCase)}
           className="w-full type-micro text-muted-foreground hover:text-foreground"
         >
           Direct Burn & Publish

@@ -241,6 +241,17 @@ export function isPaintedSamplePath(path: string | null | undefined): boolean {
   return Boolean(path && /\/style-sets\/[0-9a-f-]{36}\/[A-E]\/v\d+\//i.test(path))
 }
 
+/**
+ * ENG-2411 — everything a style round stores (every letter's painted slides, every version) lives
+ * under a `style-sets/` folder, and a brand photo never does. Such a row is the round's own
+ * preview, never a brand photo, whether or not its letter was saved as a set.
+ * `STYLE_SET_STORAGE_LIKE` is the same rule as a SQL `LIKE` pattern.
+ */
+export const STYLE_SET_STORAGE_LIKE = '%/style-sets/%'
+export function isStyleSetStoragePath(path: string | null | undefined): boolean {
+  return Boolean(path && path.includes('/style-sets/'))
+}
+
 /** The ids among `assetIds` that are painted samples ({@link isPaintedSamplePath}). Empty on a read error. */
 export async function paintedSampleAssetIds(client: SupabaseClient, assetIds: string[]): Promise<Set<string>> {
   if (assetIds.length === 0) return new Set()

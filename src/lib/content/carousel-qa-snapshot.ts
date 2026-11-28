@@ -31,6 +31,12 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   'source_video_frame_unconfirmed',
   // ENG-2385 — a portrait of the person on a slide that mentions an event: held the same way.
   'named_person_portrait',
+  // ENG-2444 — a portrait on a slide naming no event that only its own page names: held the same way.
+  'named_person_page_portrait',
+  // ENG-2444 — and confirmed by a second site's photo of the same face (beside it, never instead of it).
+  'page_portrait_second_site',
+  // ENG-2402 — a photo whose page names the person only by a short form of their name: held the same way.
+  'person_named_by_short_name',
   // ENG-720 — the generated picture drew a figure on a named-person slide and was refused; or the
   // check that would have caught one did not run, so the picture shipped unchecked.
   'generated_figure_refused',
@@ -418,6 +424,14 @@ export const PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE = 'photo_style_picture_illustr
  * photos breaks the one-picture-style rule (ENG-2233), so a person approves it before it posts.
  */
 export const DRAWN_IN_PHOTO_CAROUSEL_CODE = 'drawn_in_photo_carousel'
+/**
+ * ENG-2431 (Andre, 27 Nov) — the slide's AI picture is drawn because its words name a real venue or landmark (Anfield,
+ * Zayed Sports City Stadium): a photo-style picture of one reads as a real photo of it. On the story picture's asset, so
+ * the paint keeps the register it was made in.
+ */
+export const LANDMARK_DRAWN_CODE = 'landmark_drawn'
+/** ENG-2431 — that drawing in a carousel of photos: held for a person, as ENG-2292's drawing among photos is. */
+export const LANDMARK_DRAWN_AMONG_PHOTOS_CODE = 'landmark_drawn_among_photos'
 
 export function noPhotoPictureRegister(params: {
   photoPolicy?: string | null
@@ -428,6 +442,8 @@ export function noPhotoPictureRegister(params: {
    * pictures are drawn to match, unless the operator said "no illustrations".
    */
   styleSetDrawn?: boolean
+  /** ENG-2431 — the slide's words name a real venue or landmark (`landmarksNamedIn`): drawn, unless "no illustrations". */
+  namesLandmark?: boolean
 }): NoPhotoPictureRegister {
   if (params.styleSetDrawn && !params.noIllustrations) return 'illustration'
   // ENG-2038 (Andre, 11 Nov: AI pictures look like real photos everywhere, never a real person) — only
@@ -442,7 +458,17 @@ export function noPhotoPictureRegister(params: {
     // The layered check swapped this slide's story picture for an illustration: it stays one.
     || codes.includes(PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE)
     || paintsNoPictureByRequest(codes)) return 'illustration'
+  if ((params.namesLandmark || codes.includes(LANDMARK_DRAWN_CODE)) && !params.noIllustrations) return 'illustration'
   return 'photographic'
+}
+
+/**
+ * ENG-2431 — the slide is drawn ONLY because it names a landmark, on a slide that would otherwise be photo-style: a
+ * drawing among photos, held for a person (Andre, 27 Nov). PURE.
+ */
+export function landmarkDrawnAmongPhotos(params: Parameters<typeof noPhotoPictureRegister>[0]): boolean {
+  if (!(params.namesLandmark || params.reasonCodes?.includes(LANDMARK_DRAWN_CODE)) || params.noIllustrations) return false
+  return noPhotoPictureRegister({ ...params, namesLandmark: false, reasonCodes: params.reasonCodes?.filter((code) => code !== LANDMARK_DRAWN_CODE) }) === 'photographic'
 }
 
 /** "slide 2", "slides 2 and 3", "slides 1, 3 and 4" — undefined for none. */
@@ -530,6 +556,8 @@ export const COPY_FIT_SCALE_THRESHOLD = 0.94
 export const COPY_FIT_BELOW_THRESHOLD_CODE = 'copy_fit_below_threshold'
 /** ENG-2219 — a template headline's letters run past its box over other content, and no room or size cleared them. */
 export const HEADLINE_OVER_CONTENT_CODE = 'headline_over_other_content'
+/** ENG-2413 — a template slide's second text block was too long for its box even at its smallest: it ends on "…". */
+export const SECONDARY_BODY_SHORTENED_CODE = 'secondary_body_shortened'
 /** ENG-2337 — words in a right-to-left script or letter the template cannot draw: held for a person. */
 export const UNDRAWABLE_SCRIPT_CODE = 'undrawable_script'
 
@@ -628,6 +656,7 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     // ENG-857 — two text blocks still overlap (the renderer moved what the canvas allowed).
     if (metric.textOverlap === true) reasons.push('text_blocks_overlap')
     if (metric.undrawableScript === true) reasons.push(UNDRAWABLE_SCRIPT_CODE)
+    if (metric.secondaryBodyShortened === true) reasons.push(SECONDARY_BODY_SHORTENED_CODE)
     if (metric.headlineOverflow === true) reasons.push('headline_overflow')
     if (metric.bodyOverflow === true) reasons.push('body_overflow')
     // ENG-890 — type set smaller BY DESIGN (the cover's meaning floor, the operator's own words) is
@@ -671,6 +700,13 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
       reasons.push(...decision.reason_codes.filter(
         (reason): reason is string => typeof reason === 'string' && ADVERSE_ASSET_REASON_CODES.has(reason),
       ))
+      // ENG-2431 — a landmark drawn among photos is held for a person: only when it shipped, and another slide of the deck
+      // does show a photo (a real one, or a photo-style AI picture). A deck drawn throughout has no photos to stand out from.
+      const amongPhotos = decisions.some((other) => number(other.position) !== position && other.image_rendered !== false
+        && (other.asset_type === 'real_photo' || (other.asset_type === 'ai_fallback' && other.image_register === 'photographic')))
+      if (decision.reason_codes.includes(LANDMARK_DRAWN_AMONG_PHOTOS_CODE) && decision.image_rendered !== false && amongPhotos) {
+        reasons.push(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)
+      }
     }
     if (typeof decision.reason_code === 'string' && ADVERSE_ASSET_REASON_CODES.has(decision.reason_code)) {
       reasons.push(decision.reason_code)

@@ -84,7 +84,7 @@ export function platformName(id: string): string {
 export const CHANNEL_CONNECT_NOTES: Partial<Record<ChannelPlatformId, string>> = {
   instagram: 'Pick one Instagram business account and the Facebook Page linked to it. Don’t use Select All.',
   facebook: 'Pick one Facebook Page. Don’t use Select All. Personal profiles can’t be connected.',
-  linkedin: 'Pick one LinkedIn page, or your own profile. Don’t use Select All.',
+  linkedin: 'Pick one LinkedIn page, or your own profile. If LinkedIn brings back several, we’ll ask which one to use. Pages another brand already uses are skipped.',
 }
 
 export interface ChannelReturnMessage {
@@ -117,7 +117,7 @@ export function channelReturnMessage(params: URLSearchParams): ChannelReturnMess
     if (error === 'not_authenticated') {
       return { tone: 'error', message: 'You were signed out of A47. Sign in, then connect the channel again.' }
     }
-    const alreadyConnected = alreadyOnPostformeMessageFromError(error)
+    const alreadyConnected = alreadyOnPostformeMessageFromError(error, params)
     if (alreadyConnected) return { tone: 'error', message: alreadyConnected }
     return { tone: 'error', message: 'That channel didn’t connect. Try again, or ask A47 for help.' }
   }

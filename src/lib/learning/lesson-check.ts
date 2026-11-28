@@ -37,7 +37,7 @@ import { callOpenRouterWithFinishReason, HAIKU_MODEL } from '@/lib/ai/openrouter
 import { splitSourcesTail } from '@/lib/social/fit-caption'
 import { hasUntrustedSourcesMarker } from '@/lib/content/sources'
 import { CAROUSEL_BODY_CAP, CAROUSEL_CAPTION_CAP, CAROUSEL_HEADLINE_CAP } from '@/lib/content/slop/seam-fields'
-import { carouselWordCount, isCompleteCarouselProse } from '@/lib/content/carousel-copy-fit'
+import { carouselWordCount, duplicatesAnEarlierHeadline, isCompleteCarouselProse } from '@/lib/content/carousel-copy-fit'
 import { isExactCopyDeck } from '@/lib/content/carousel-copy-meaning'
 import { isMissingLessonColumnError, learningCompletion, lessonRemainder, loadWorkspaceLessons, readModelJsonObject, readRunLessonRefs } from './lessons'
 import type { LessonBan, LessonBanPattern, WorkspaceLesson } from './types'
@@ -391,6 +391,7 @@ const REWRITE_SYSTEM = `You make the smallest edit to a social media post so tha
 - Change only what the broken lessons require. Keep every fact, number and name.
 - Add no hashtags, no emojis and no Sources list.
 - A slide field may get shorter, never longer.
+- Each slide keeps its own point: never give a slide the same headline as another slide.
 
 Return ONLY JSON: {"caption": "<the full new caption, only if you changed it>", "slides": [{"n": 1, "headline": "<full new headline>", "body": "<full new body>"}]}. Include only what you changed; {} when you changed nothing.`
 
@@ -407,6 +408,7 @@ const TARGETED_REWRITE_SYSTEM = `A social media post still breaks the client's p
 - A slide field may grow, but never past the word limit shown beside it. A field shown without a limit may only get shorter.
 - If a lesson cannot be followed with the post's own content, leave that text unchanged; a person will fix it. When nothing can be fixed that way, return {}.
 - Keep every fact, number and name. Add no hashtags, no emojis and no Sources list.
+- Each slide keeps its own point: never give a slide the same headline as another slide.
 
 Return ONLY JSON: {"caption": "<the full new caption, only if you changed it>", "slides": [{"n": 1, "headline": "<full new headline>", "body": "<full new body>"}]}. Include only what you changed; {} when you changed nothing.`
 
@@ -567,6 +569,10 @@ export function applyLessonRewrite(
   const changedSlides = new Set<number>()
   if (options.allowSlides && Array.isArray(record.slides)) {
     const slides = slidesOf(next)
+    const headlinesBefore = slides.map((slide) => ({
+      content: { ...(slide.content as SlideContent) },
+      source: sourceContentOf(slide) ? { ...(sourceContentOf(slide) as SlideContent) } : null,
+    }))
     for (const item of record.slides) {
       if (!item || typeof item !== 'object') continue
       const index = Number((item as { n?: unknown }).n) - 1
@@ -590,6 +596,24 @@ export function applyLessonRewrite(
       }
       const highlight = str(content.highlight_phrase)
       if (highlight && !str(content.headline).includes(highlight)) content.highlight_phrase = ''
+    }
+    // ENG-2449 (production 4a04bbfc, 25 Nov) — this rewrite runs after the copy fit's duplicate check, and turned slide
+    // 2's "Who ordered it" into slide 3's "Who gets the payment". Once every edit is in, a rewritten headline that now
+    // repeats another slide's, where the old one did not, goes back to the old one (with its phrase and the writer's copy).
+    const headlineAt = (at: number) => str((slides[at].content as SlideContent | undefined)?.headline)
+    const others = (index: number, read: (at: number) => string) => slides.flatMap((_, at) => (at === index ? [] : [read(at)])).filter(Boolean)
+    for (const position of [...changedSlides].sort((a, b) => a - b)) {
+      const index = position - 1
+      const before = headlinesBefore[index]
+      if (headlineAt(index) === str(before.content.headline)) continue
+      const wasDuplicate = duplicatesAnEarlierHeadline(str(before.content.headline), others(index, (at) => str(headlinesBefore[at].content.headline)))
+      if (wasDuplicate || !duplicatesAnEarlierHeadline(headlineAt(index), others(index, headlineAt))) continue
+      const content = slides[index].content as SlideContent
+      content.headline = before.content.headline
+      content.highlight_phrase = before.content.highlight_phrase
+      const source = sourceContentOf(slides[index])
+      if (source && before.source) source.headline = before.source.headline
+      if (str(content.body) === str(before.content.body)) changedSlides.delete(position)
     }
   }
   return { copy: next, caption, slides: [...changedSlides].sort((a, b) => a - b) }

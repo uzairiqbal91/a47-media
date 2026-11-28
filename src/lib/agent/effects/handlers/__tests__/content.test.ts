@@ -1065,6 +1065,23 @@ describe('content effect handlers', () => {
     }))
   })
 
+  it('ENG-2447: an ask for a real photo is refused before any spend, naming the photo search to call instead', async () => {
+    const caps = capabilities()
+    const api = effects({})
+    const handler = createContentEffectHandlers(caps).edit_carousel_image!
+
+    await expect(handler(context('edit_carousel_image', 'edit_image', {
+      content_output_id: OUTPUT_ID,
+      variant_id: '90000000-0000-4000-8000-000000000009',
+      slide_number: 2,
+      instruction: 'Replace the picture with an authentic photo of MS Dhoni lifting the trophy.',
+      selection: { type: 'bbox', x1: 0, y1: 0, x2: 999, y2: 999 },
+    }, api))).rejects.toThrow(/change_carousel_slides \(action "redo", slides \[2\]\) with search_again true/)
+
+    expect(api.beginSubmission).not.toHaveBeenCalled()
+    expect(caps.editCarouselImage).not.toHaveBeenCalled()
+  })
+
   it('ENG-732: a mismatched output/variant pair is refused BEFORE the submission starts, naming the editable variant', async () => {
     const caps = capabilities()
     const api = effects({})

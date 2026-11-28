@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
 import { PlainButton } from '@/components/ui/plain-button'
+import { HEIC_ACCEPT, HEIC_TOO_BIG_MESSAGE, HEIC_UPLOAD_MAX_BYTES, looksLikeHeicFile } from '@/lib/media/heic-shared'
 
 export interface ClientVideoReference {
   id: string
@@ -48,14 +49,16 @@ export const REFERENCE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 export const MAX_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024
 const VIDEO_TYPES = ['video/mp4', 'video/quicktime']
 const AUDIO_TYPES = ['audio/mpeg', 'audio/wav', 'audio/x-wav']
-const ACCEPTED_TYPES = [...REFERENCE_IMAGE_TYPES, ...VIDEO_TYPES, ...AUDIO_TYPES].join(',')
+/** What the picker offers for pictures: HEIC too, which the upload route stores as JPEG (ENG-1117). */
+export const REFERENCE_IMAGE_ACCEPT = [...REFERENCE_IMAGE_TYPES, HEIC_ACCEPT].join(',')
+const ACCEPTED_TYPES = [REFERENCE_IMAGE_ACCEPT, ...VIDEO_TYPES, ...AUDIO_TYPES].join(',')
 const MAX_BYTES = { image: MAX_REFERENCE_IMAGE_BYTES, video: 50 * 1024 * 1024, audio: 15 * 1024 * 1024 }
 const SEEDANCE_20_LIMITS = seedanceReferenceLimits('seedance-2-0')
 // Three video previews must fit the router's combined 512,000-character budget.
 const MAX_THUMBNAIL_CHARS = 160_000
 
 function fileCategory(file: File): ClientVideoReference['type'] | null {
-  if (REFERENCE_IMAGE_TYPES.includes(file.type)) return 'image'
+  if (REFERENCE_IMAGE_TYPES.includes(file.type) || looksLikeHeicFile(file)) return 'image'
   if (VIDEO_TYPES.includes(file.type)) return 'video'
   if (AUDIO_TYPES.includes(file.type)) return 'audio'
   return null
@@ -127,12 +130,30 @@ export function ReferenceImagePreview({ url, alt, className, disabled, compact =
   return <img src={previewUrl} alt={alt} className={className} onError={() => setFailed(true)} />
 }
 
+/**
+ * A HEIC photo (iPhone's default) as a form upload: storage never takes HEIC, so upload-frame
+ * converts it to JPEG and keeps only that (ENG-1117). Returns the stored JPEG's read URL.
+ */
+export async function uploadHeicReferenceImage(file: File, isActive: () => boolean = () => true): Promise<string> {
+  if (file.size > HEIC_UPLOAD_MAX_BYTES) throw new Error(HEIC_TOO_BIG_MESSAGE)
+  const form = new FormData()
+  form.append('file', file)
+  const res = await fetch('/api/v1/ai-videos/upload-frame', { method: 'POST', body: form })
+  const data = await res.json().catch(() => ({})) as { url?: unknown; error?: unknown }
+  if (!isActive()) throw new Error('Upload cancelled')
+  if (!res.ok || typeof data.url !== 'string' || !data.url) {
+    throw new Error(typeof data.error === 'string' && data.error ? data.error : 'Could not upload that HEIC photo')
+  }
+  return data.url
+}
+
 /** Shared with Manual's first/last frame slots; endpoints remain the authority on file content. */
 export async function uploadVideoReferenceFile(
   file: File,
   type: ClientVideoReference['type'],
   isActive: () => boolean = () => true,
 ): Promise<UploadedReferenceFile> {
+  if (type === 'image' && looksLikeHeicFile(file)) return { url: await uploadHeicReferenceImage(file, isActive) }
   if (type === 'image') {
     const signRes = await fetch('/api/v1/ai-videos/upload-frame', {
       method: 'POST',
@@ -263,14 +284,14 @@ function referenceSeconds(durationSec: number | undefined): string | null {
 
 export function VideoReferenceUploader({
   references, onChange, requireVisualCompanionForAudio, disabled, validateVideoMetadata, onUploadingChange,
-  formatHint = 'IMG: jpg/png/webp (≤10MB) · VID: mp4/mov (≤50MB) · AUD: wav/mp3 (≤15MB)',
+  formatHint = 'IMG: jpg/png/webp (≤10MB), heic (≤4MB) · VID: mp4/mov (≤50MB) · AUD: wav/mp3 (≤15MB)',
   presentation = 'chips',
   limits = SEEDANCE_20_LIMITS,
   validateImageFile,
 }: VideoReferenceUploaderProps) {
   const maxTotal = limits.maxTotal
   const maxCounts = { image: limits.maxImages, video: limits.maxVideos, audio: limits.maxAudio }
-  const acceptedTypes = limits.maxAudio > 0 ? ACCEPTED_TYPES : [...REFERENCE_IMAGE_TYPES, ...VIDEO_TYPES].join(',')
+  const acceptedTypes = limits.maxAudio > 0 ? ACCEPTED_TYPES : [REFERENCE_IMAGE_ACCEPT, ...VIDEO_TYPES].join(',')
   const inputRef = useRef<HTMLInputElement>(null)
   const busy = useRef(false)
   const mounted = useRef(true)

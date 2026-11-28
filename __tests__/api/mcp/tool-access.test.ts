@@ -201,6 +201,7 @@ describe('POST /api/mcp tool access', () => {
       'start_image',
       'check_ad',
       'search_ad_library',
+      'review_stills',
       ...DESK_TOOL_NAMES_STILLS_OFF,
     ]))
     for (const name of STILLS_TOOL_NAMES) expect(names).not.toContain(name)
@@ -223,6 +224,7 @@ describe('POST /api/mcp tool access', () => {
       'my_brand',
       'check_ad',
       'plan_ad',
+      'review_stills',
       'list_ad_templates',
       'search_ad_library',
     ]))
@@ -267,7 +269,8 @@ describe('POST /api/mcp tool access', () => {
     installClient(true)
     const staffNames = await listNames()
     expect(staffNames).toEqual(expect.arrayContaining([...MCP_DESK_TOOLS.map((tool) => tool.name), ...STILLS_TOOL_NAMES]))
-    expect(staffNames).toHaveLength(61)
+    // ENG-2390: review_stills is one more staff tool.
+    expect(staffNames).toHaveLength(62)
 
     // Still staff only: a non-staff account neither sees nor can call them.
     installClient(false)
@@ -345,7 +348,7 @@ describe('POST /api/mcp tool access', () => {
     const staffBearer = await bearerFor(PUBLISHER_ID)
     const staffNames = await listNames(staffBearer)
     // ENG-2145: setup_brand_from_store retired. ENG-2358: the two stills tools are off here.
-    expect(staffNames).toHaveLength(59)
+    expect(staffNames).toHaveLength(60)
     for (const name of STILLS_TOOL_NAMES) expect(staffNames).not.toContain(name)
     expect(staffNames).toEqual(expect.arrayContaining([
       ...MCP_B2C_TOOL_NAMES,

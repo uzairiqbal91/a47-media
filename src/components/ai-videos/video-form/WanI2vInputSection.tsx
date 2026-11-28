@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import type { WanI2vMedia } from '@/lib/ai/wan-video-inputs'
 import { cn } from '@/lib/utils'
 import { FrameUploadSlot } from './FrameUploadSlot'
-import { ACCEPTED_AUDIO_TYPES, ACCEPTED_VIDEO_TYPES } from './image-constants'
+import { ACCEPTED_AUDIO_TYPES, ACCEPTED_IMAGE_TYPES, ACCEPTED_VIDEO_TYPES } from './image-constants'
 import { PlainButton } from '@/components/ui/plain-button'
 
 export interface WanUploadResult {
@@ -114,11 +114,11 @@ export function WanI2vInputSection({ media, onChange, uploads }: {
 
     {mode !== 'first_clip' ? <div className="flex flex-wrap gap-3">
       <FrameUploadSlot label="Start image" url={firstFrame?.url ?? null} isUploading={false}
-        accept="image/jpeg,image/png,image/webp" helpText="JPEG, PNG, or WebP up to 4 MB."
+        accept={ACCEPTED_IMAGE_TYPES} helpText="JPEG, PNG, WebP, or iPhone HEIC up to 4 MB."
         onUpload={async file => update('first_frame', { type: 'first_frame', ...(await uploads.image(file)) })}
         onClear={() => update('first_frame')} />
       {mode === 'first_last_frame' && <FrameUploadSlot label="End image" url={lastFrame?.url ?? null} isUploading={false}
-        accept="image/jpeg,image/png,image/webp" helpText="JPEG, PNG, or WebP up to 4 MB."
+        accept={ACCEPTED_IMAGE_TYPES} helpText="JPEG, PNG, WebP, or iPhone HEIC up to 4 MB."
         onUpload={async file => update('last_frame', { type: 'last_frame', ...(await uploads.image(file)) })}
         onClear={() => update('last_frame')} />}
     </div> : <div className="space-y-3">
@@ -133,7 +133,7 @@ export function WanI2vInputSection({ media, onChange, uploads }: {
         }} />
       {firstClip && <p className="text-xs text-muted-foreground">{firstClip.name}</p>}
       <FrameUploadSlot label="Optional final image" url={lastFrame?.url ?? null} isUploading={false}
-        accept="image/jpeg,image/png,image/webp" helpText="JPEG, PNG, or WebP up to 4 MB."
+        accept={ACCEPTED_IMAGE_TYPES} helpText="JPEG, PNG, WebP, or iPhone HEIC up to 4 MB."
         onUpload={async file => update('last_frame', { type: 'last_frame', ...(await uploads.image(file)) })}
         onClear={() => update('last_frame')} />
     </div>}

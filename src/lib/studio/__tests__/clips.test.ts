@@ -12,7 +12,9 @@ import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-th
 import { randomBytes } from 'node:crypto'
 import sharp from 'sharp'
 import { ClipRefused, clipContentType, clipUploadType, incomingClipPath, isIncomingPicture, parseIncomingClipPath, clipAcceptTypes, pictureContentType, pictureUploadType } from '../clips'
-import { clipVideoFilter, convertClip, REFERENCE_MAX_BYTES, saveIncomingReference, sniffClip, stripAudioTrack, sweepIncomingClips } from '../storage'
+import { clipVideoFilter, convertClip, REFERENCE_MAX_BYTES, saveIncomingReference, saveUploadedReference, sniffClip, stripAudioTrack, sweepIncomingClips } from '../storage'
+import { HEIC_UNREADABLE_MESSAGE } from '@/lib/media/heic'
+import { CORRUPT_HEIC, HEIC_FIXTURE } from '@/lib/media/__tests__/fixtures/heic-fixture'
 
 const USER = '11111111-2222-3333-4444-555555555555'
 const OTHER = '99999999-8888-7777-6666-555555555555'
@@ -338,5 +340,37 @@ describe('a picture over 4 MB sent straight to storage (ENG-838)', () => {
     expect(notPicture.removed).toEqual([`incoming/${USER}/${ID}.png`])
     const missing = storageWith(null)
     await expect(saveIncomingReference(missing.client, { userId: USER, incomingPath: `incoming/${USER}/${ID}.png`, id: ID })).rejects.toThrow(/didn’t finish. Add the picture again/)
+  })
+})
+
+describe('saveUploadedReference with an iPhone HEIC photo (ENG-1117)', () => {
+  function storage() {
+    const uploads: { path: string; bytes: Buffer; contentType: string }[] = []
+    const bucket = {
+      upload: async (path: string, bytes: Buffer, opts: { contentType: string }) => {
+        uploads.push({ path, bytes, contentType: opts.contentType })
+        return { error: null }
+      },
+    }
+    return { uploads, client: { storage: { from: () => bucket } } as never }
+  }
+
+  it('keeps the photo as a JPEG, with a thumbnail, and never stores the HEIC', async () => {
+    const { client, uploads } = storage()
+    const saved = await saveUploadedReference(client, { userId: USER, bytes: HEIC_FIXTURE, id: ID })
+    expect(saved).toMatchObject({ storagePath: `uploads/${USER}/${ID}.jpg`, mimeType: 'image/jpeg', width: 320, height: 240 })
+    expect(uploads.map((u) => [u.path, u.contentType])).toEqual([
+      [`uploads/${USER}/${ID}.jpg`, 'image/jpeg'],
+      [`uploads/${USER}/${ID}.thumb.webp`, 'image/webp'],
+    ])
+    expect((await sharp(uploads[0].bytes).metadata()).format).toBe('jpeg')
+  })
+
+  it('refuses a damaged HEIC in the person’s words, storing nothing', async () => {
+    const { client, uploads } = storage()
+    const err = await saveUploadedReference(client, { userId: USER, bytes: CORRUPT_HEIC, id: ID }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ClipRefused)
+    expect((err as Error).message).toBe(HEIC_UNREADABLE_MESSAGE)
+    expect(uploads).toEqual([])
   })
 })

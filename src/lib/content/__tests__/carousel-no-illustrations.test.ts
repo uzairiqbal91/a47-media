@@ -26,6 +26,11 @@ const mocks = vi.hoisted(() => ({
   fetchUsableSourcePhoto: vi.fn(),
   loadWorkspaceLessons: vi.fn(),
 }))
+// ENG-2444 — the picture brief is a model call: these renders run without one.
+vi.mock('@/lib/content/carousel-picture-brief', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-picture-brief')>()),
+  planCarouselPictureBriefs: async () => ({ status: 'skipped', briefs: [] }),
+}))
 // ENG-981 — the workspace's lessons, as the loader reads them.
 vi.mock('@/lib/learning/lessons', async (original) => ({
   ...(await original<typeof import('@/lib/learning/lessons')>()),

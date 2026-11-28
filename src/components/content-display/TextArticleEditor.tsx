@@ -435,7 +435,10 @@ function SelectionRewritePopover({
     }
 
     const dom = editor.view.dom
-    dom.addEventListener('mousedown', beginMouseSelecting)
+    // CAPTURE phase. Since prosemirror-view 1.43 the library runs mouse selection itself and sets
+    // the selection INSIDE its own mousedown handler (a double-click selects its word right there),
+    // which would otherwise run first and open the popover mid-gesture (ENG-2429).
+    dom.addEventListener('mousedown', beginMouseSelecting, true)
     // Keydown is bound to the EDITOR, not the window: Shift is also held to type a capital letter
     // into the instruction input, and that must never be read as the start of a selection.
     dom.addEventListener('keydown', onEditorKeyDown)
@@ -449,7 +452,7 @@ function SelectionRewritePopover({
     editor.on('selectionUpdate', update)
     return () => {
       editor.off('selectionUpdate', update)
-      dom.removeEventListener('mousedown', beginMouseSelecting)
+      dom.removeEventListener('mousedown', beginMouseSelecting, true)
       dom.removeEventListener('keydown', onEditorKeyDown)
       window.removeEventListener('mouseup', endMouseSelecting)
       window.removeEventListener('keyup', onKeyUp)

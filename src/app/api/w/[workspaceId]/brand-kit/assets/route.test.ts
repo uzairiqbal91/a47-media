@@ -50,20 +50,29 @@ function makeClient(opts: {
   const ranges: Array<{ table: string; from: number; to: number }> = []
   const b: Record<string, unknown> = {}
   let table = ''
+  // ENG-2417 — the gallery reads its pictures in two parts: a query's style-set filter and set join are honoured
+  // (`in_set` marks a fixture row a saved set shows).
+  let styleFilter: 'without' | 'only' | null = null
+  let inSetOnly = false
+  const painted = (row: Record<string, unknown>) => String(row.storage_path ?? '').includes('/style-sets/')
+  const assetRows = () => (opts.listRows ?? []).filter((row) =>
+    (styleFilter === 'without' ? !painted(row) || row.kind !== 'image' : styleFilter === 'only' ? painted(row) : true) && (!inSetOnly || row.in_set === true))
   const rowsFor = (t: string) =>
     t === 'brand_kit_assets'
-      ? (opts.listRows ?? [])
+      ? assetRows()
       : t === 'brand_kit_asset_sources'
         ? (opts.sourceRows ?? [])
         : t === 'brand_kit_ingest_runs'
           ? (opts.runRows ?? [])
           : []
-  b.from = (t: string) => { table = t; touchedTables.add(t); return b }
-  b.select = () => b
+  b.from = (t: string) => { table = t; touchedTables.add(t); styleFilter = null; inSetOnly = false; return b }
+  b.select = (columns?: string) => { if (columns?.includes('brand_kit_reference_set_items!inner')) inSetOnly = true; return b }
+  b.like = (column: string) => { if (column === 'storage_path') styleFilter = 'only'; return b }
   b.eq = () => b
   // ENG-1893 — the set list leaves one-off looks out (`neq`); the copied-picture read uses `not`.
   b.neq = () => b
   b.not = () => b
+  b.or = (expression: string) => { if (expression.includes('style-sets')) styleFilter = 'without'; return b }
   b.in = () => b
   b.is = () => b
   b.order = () => b
@@ -243,6 +252,30 @@ describe('GET brand-kit/assets — the usable flag reaches the UI (R15)', () => 
     ])
   })
 
+  it('ENG-2416 — a style round\'s painted slide is a style preview, never "Uploaded by you"; it stays for its set card', async () => {
+    const c = makeClient({
+      listRows: [
+        { id: 'painted', storage_path: 'ws/kit/style-sets/72ba9cba-8631-489c-8eb3-afd8846e4ff7/B/v1/2.png', kind: 'image', source_url: null, ingest_run_id: null, is_usable: true, width: null, height: null, in_set: true },
+        // ENG-2417 — a round's preview no saved set shows is never read: it takes no room in the gallery.
+        { id: 'unused', storage_path: 'ws/kit/style-sets/72ba9cba-8631-489c-8eb3-afd8846e4ff7/C/v1/0.png', kind: 'image', source_url: null, ingest_run_id: null, is_usable: true, width: null, height: null },
+        // A painted slide made the logo stays: it is the brand's logo, not a preview.
+        { id: 'logo', storage_path: 'ws/kit/style-sets/72ba9cba-8631-489c-8eb3-afd8846e4ff7/D/v1/0.png', kind: 'logo', source_url: null, ingest_run_id: null, is_usable: true, width: null, height: null },
+        { id: 'own', storage_path: 'ws/kit/own.png', kind: 'image', source_url: null, ingest_run_id: null, is_usable: true, width: null, height: null },
+      ],
+    })
+    actorWith(c.client)
+    const res = await GET({} as never, { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.assets.map((asset: { id: string }) => asset.id).sort()).toEqual(['logo', 'own', 'painted'])
+    expect(body.assets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'painted', uploaded: false, stylePreview: true }),
+      expect.objectContaining({ id: 'own', uploaded: true, stylePreview: false }),
+      expect.objectContaining({ id: 'logo', kind: 'logo' }),
+    ]))
+    expect(body.uploads.assetIds).toEqual(['own'])
+  })
+
   it('ENG-1893 — slides copied for a one-off chat look are not shown among the brand\'s pictures', async () => {
     loadOneOffOnlyAssetIds.mockResolvedValueOnce(new Set(['copied']))
     const c = makeClient({
@@ -391,8 +424,9 @@ describe('GET brand-kit/assets — every source, not the sources inside one page
     expect(body.assets).toHaveLength(1240)
     expect(body.sources).toHaveLength(8)
     expect(body.truncated).toBe(false)
-    const assetPages = c.ranges.filter((r) => r.table === 'brand_kit_assets').map((r) => [r.from, r.to])
-    expect(assetPages).toEqual([[0, 999], [1000, 1999]])
+    // The pictures' pages, then the one page of set previews (ENG-2417: none here).
+    const assetPages = c.ranges.filter((r) => r.table === 'brand_kit_assets').map((r) => [r.from, r.to]).sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    expect(assetPages).toEqual([[0, 999], [0, 999], [1000, 1999]])
   })
 
   it('says when the workspace holds more than one response carries', async () => {

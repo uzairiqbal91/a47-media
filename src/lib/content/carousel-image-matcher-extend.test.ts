@@ -41,8 +41,8 @@ type Reading = {
 const READINGS: Record<string, Reading> = {
   'https://news/source-a': { slides: { 1: { relevance: 0.9, entity: 0.8, sameEvent: true }, 2: { relevance: 0.3 } } },
   'https://news/source-b': { slides: { 1: { relevance: 0.4 }, 2: { relevance: 0.8, entity: 0.5 } } },
-  'https://web/web-1': { slides: { 1: { relevance: 0.7 }, 2: { relevance: 0.95, entity: 0.8, sameEvent: true } } },
-  'https://web/web-2': { slides: { 3: { relevance: 0.9, sameEvent: true } }, watermarked: true },
+  'https://web-1.example/': { slides: { 1: { relevance: 0.7 }, 2: { relevance: 0.95, entity: 0.8, sameEvent: true } } },
+  'https://web-2.example/': { slides: { 3: { relevance: 0.9, sameEvent: true } }, watermarked: true },
 }
 
 function answer(userText: string): string {
@@ -76,7 +76,7 @@ function answer(userText: string): string {
 
 const candidate = (id: string, sourceUrl: string): CarouselImageCandidate => ({ id, imageUrl: `${sourceUrl}.jpg`, sourceUrl })
 const SOURCE = [candidate('verified-source-image-1', 'https://news/source-a'), candidate('verified-source-image-2', 'https://news/source-b')]
-const WEB = [candidate('visual-search-image-1', 'https://web/web-1'), candidate('visual-search-image-2', 'https://web/web-2')]
+const WEB = [candidate('visual-search-image-1', 'https://web-1.example/'), candidate('visual-search-image-2', 'https://web-2.example/')]
 const SLIDES = [
   { position: 1, headline: 'The court rules' },
   { position: 2, headline: 'The minister responds' },
@@ -118,7 +118,7 @@ describe('extendCarouselImageMatch', () => {
 
     expect(visionMock).toHaveBeenCalledTimes(2)
     expect(sentUrls(0)).toEqual(['https://news/source-a', 'https://news/source-b'])
-    expect(sentUrls(1)).toEqual(['https://web/web-1', 'https://web/web-2'])
+    expect(sentUrls(1)).toEqual(['https://web-1.example/', 'https://web-2.example/'])
     expect((visionMock.mock.calls[1][1] as unknown[]).length).toBe(2)
     // The source photos were fetched once, for call 1 only.
     expect(photoMock.mock.calls.map(([url]) => url).filter((url) => String(url).startsWith('https://news/'))).toHaveLength(2)
@@ -216,7 +216,7 @@ describe('extendCarouselImageMatch', () => {
     // The batches run in parallel, so which calls the model first is not fixed: the failure is
     // tied to web-2's batch by its content, never by call order.
     visionMock.mockImplementation(async (_system: string, _images: unknown, userText: string) => {
-      if (userText.includes('https://web/web-2')) throw new Error('timeout')
+      if (userText.includes('https://web-2.example/')) throw new Error('timeout')
       return answer(userText)
     })
     const partial = await extendCarouselImageMatch({ slides: SLIDES, previous: first, previousCandidates: SOURCE, newCandidates: WEB, requirements: REQUIREMENTS, batchSize: 1 })
@@ -233,7 +233,7 @@ describe('extendCarouselImageMatch', () => {
   })
 
   it('the named-person gate runs over the merged set: a web photo of someone else is refused', async () => {
-    READINGS['https://web/web-3'] = { slides: { 2: { relevance: 0.99, entity: 0.9, sameEvent: true } }, entities: ['Rafizi Ramli'], people: true }
+    READINGS['https://web-3.example/'] = { slides: { 2: { relevance: 0.99, entity: 0.9, sameEvent: true } }, entities: ['Rafizi Ramli'], people: true }
     const requirements = [
       generic(1),
       {
@@ -251,21 +251,21 @@ describe('extendCarouselImageMatch', () => {
       slides: SLIDES,
       previous: first,
       previousCandidates: SOURCE,
-      newCandidates: [candidate('visual-search-image-3', 'https://web/web-3')],
+      newCandidates: [candidate('visual-search-image-3', 'https://web-3.example/')],
       requirements,
     })
     expect(merged.assignments.find((row) => row.slidePosition === 2)?.candidateId).not.toBe('visual-search-image-3')
     expect(merged.gateResults.find((gate) => gate.candidateId === 'visual-search-image-3' && gate.slidePosition === 2)?.passed).toBe(false)
-    delete READINGS['https://web/web-3']
+    delete READINGS['https://web-3.example/']
   })
 })
 
 describe('ENG-1893 — the matcher hands its own video\'s still to the gate as one, and the slide carries the review code', () => {
   it('a podcast still (two people, no name read) passes on the guest\'s slide, flagged; a web photo read the same is refused', async () => {
     READINGS['https://youtu.be/pod?t=12'] = { slides: { 1: { relevance: 0.95, entity: 0.3, sameEvent: true } }, people: true }
-    READINGS['https://web/two-people'] = { slides: { 1: { relevance: 0.95, entity: 0.3, sameEvent: true } }, people: true }
+    READINGS['https://two-people.example/'] = { slides: { 1: { relevance: 0.95, entity: 0.3, sameEvent: true } }, people: true }
     const still: CarouselImageCandidate = { id: 'video-still-1', imageUrl: 'https://storage/still-12.jpg', sourceUrl: 'https://youtu.be/pod?t=12', sourceName: 'Still from Aurum Story (YouTube)', pageText: 'Why gold is back — Aurum Story — Daniel Ng' }
-    const web = candidate('visual-search-image-9', 'https://web/two-people')
+    const web = candidate('visual-search-image-9', 'https://two-people.example/')
     const guest: CarouselSubjectRequirement = {
       position: 1, kind: 'named_person', protectedEntities: ['Daniel Ng'], identityEntities: ['Daniel Ng'], storyEntities: ['Daniel Ng'], requiresExactEvent: false, reasonCodes: [],
     }
@@ -277,7 +277,7 @@ describe('ENG-1893 — the matcher hands its own video\'s still to the gate as o
     const unnamed = await matchCarouselImages([SLIDES[0]], [{ ...still, pageText: 'Why gold is back — Aurum Story' }], [guest])
     expect(unnamed.assignments).toEqual([])
     delete READINGS['https://youtu.be/pod?t=12']
-    delete READINGS['https://web/two-people']
+    delete READINGS['https://two-people.example/']
   })
 
   it('a still cut at the guest\'s own quote carries the gate\'s quoted-speaker code to the photo desk (staging 6b882550)', async () => {

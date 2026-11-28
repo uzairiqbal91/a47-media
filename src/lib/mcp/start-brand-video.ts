@@ -6,6 +6,9 @@
  * ENG-2349: a video from a plan_ad `planId`, filed under a brand, is an ad. It gets the same automatic
  * check as a make_ad ad (`enqueueAutoCheck`, behind `AD_AUTO_CHECK_ENABLED`), with the inputs it was
  * started with, so a staff brand's remake starts from the same plan and inputs. A47 pays the check.
+ *
+ * ENG-2390: a plan with stills is refused until they are approved (review_stills), before any quote or
+ * charge; once approved it opens and ends on still 1 instead of carrying the product photo.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
@@ -22,6 +25,7 @@ import {
 import { saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
 import { captionsFromSavedPlan, loadAdPlan, PLAN_NOT_FOUND, saveCaptionsFromPlan, type SavedAdPlan } from '@/lib/ads/saved-ad-plan'
 import { withPlanProductPhoto } from '@/lib/mcp/brand-product-photo'
+import { stillsForStart, STILLS_RENDER_LINE } from '@/lib/mcp/plan-stills'
 import { startVideo } from '@/lib/mcp/start-media'
 import { GUEST_WORKSPACE_RETRY } from '@/lib/mcp/guest-workspace-gate'
 import { checkGuestWorkspace, guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
@@ -127,6 +131,9 @@ export async function startVideoForBrand(
   // A planId that is not this person's video plan stops here, before any quote or charge.
   const saved = planId ? await (deps.loadPlan ?? loadAdPlan)(service, publisherId, planId).catch(() => null) : null
   if (planId && !saved) return { text: PLAN_NOT_FOUND, error: true }
+  // ENG-2390: a plan with stills renders only once a person approved them, and then from them.
+  const fromStills = saved ? stillsForStart(saved, video) : { kind: 'none' as const }
+  if (fromStills.kind === 'refuse') return { text: fromStills.text, error: true }
   // ENG-2365: a plan carries its brand's product, offer and lessons. A guest who now only reviews that brand may not make it.
   if (saved?.workspaceId) {
     const guest = await checkGuestWorkspace(service, publisherId, saved.workspaceId)
@@ -143,7 +150,9 @@ export async function startVideoForBrand(
 
   // ENG-2259: the plan's product photo goes in as @Image 1 when nothing was attached; the quote says either way.
   // ENG-2268: a video from an ad plan always carries the shared never list, even when the caller left it out.
-  const photo = saved ? withPlanProductPhoto(video, saved.brief) : { video, line: null }
+  const photo = fromStills.kind === 'render'
+    ? { video: fromStills.video, line: STILLS_RENDER_LINE }
+    : saved ? withPlanProductPhoto(video, saved.brief) : { video, line: null }
   const toStart = saved
     ? { ...photo.video, negativePrompt: withAdNeverList(video.negativePrompt) }
     : photo.video

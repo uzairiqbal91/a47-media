@@ -497,8 +497,14 @@ export const HELD_REASONS = {
   slideWordsHardToRead: 'slide_words_hard_to_read',
   /** ENG-2376 — the logo sits on words of a slide's copy, and no clear place was found for it. */
   logoOverWords: 'logo_over_words',
+  /** ENG-2330 — a painted slide is about one of the brand's products that no saved photo shows: it shows no product. */
+  brandProductNotShown: 'brand_product_not_shown',
   /** ENG-2337 — a slide's words are in a script the template cannot draw. */
   slideScriptNotDrawn: 'slide_script_not_drawn',
+  /** ENG-2413 — a template slide's second line of text was too long for its box and ends on "…". */
+  secondaryLineShortened: 'secondary_line_shortened',
+  /** ENG-2430 — a template cover's headline did not fit even whole at the readable minimum and was drawn cut. */
+  coverHeadlineCut: 'cover_headline_cut',
   /**
    * ENG-1893 — a slide shows a still from the piece's own video of the person it names, but the face
    * could not be confirmed (another person in the frame, or no name read): a person checks it first.
@@ -506,6 +512,10 @@ export const HELD_REASONS = {
   sourceVideoFrameNeedsCheck: 'source_video_frame_needs_check',
   /** ENG-2385 — a slide that mentions an event shows a portrait of its person, not a photo of that event: a person checks it. */
   portraitNotEventPhoto: 'portrait_not_event_photo',
+  /** ENG-2402 — a slide's photo is of the person only by a short form of their name on its page: a person checks it is them. */
+  shortNameNeedsCheck: 'short_name_needs_check',
+  /** ENG-2444 — a slide naming no event shows a portrait only its own page names, nothing in it confirming who: a person checks it. */
+  pagePortraitNeedsCheck: 'page_portrait_needs_check',
   /**
    * ENG-893. The client's own copy (their storytelling / opinion draft) makes a claim no source
    * supports. It is kept, and flagged on the slide; the routine never approves or publishes it on its
@@ -603,9 +613,14 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.coverWordsHardToRead,
   HELD_REASONS.slideWordsHardToRead,
   HELD_REASONS.logoOverWords,
+  HELD_REASONS.brandProductNotShown,
   HELD_REASONS.slideScriptNotDrawn,
+  HELD_REASONS.secondaryLineShortened,
+  HELD_REASONS.coverHeadlineCut,
   HELD_REASONS.sourceVideoFrameNeedsCheck,
   HELD_REASONS.portraitNotEventPhoto,
+  HELD_REASONS.shortNameNeedsCheck,
+  HELD_REASONS.pagePortraitNeedsCheck,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
 ] as const

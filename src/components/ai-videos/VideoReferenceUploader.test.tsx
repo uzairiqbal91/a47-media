@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
 import { VideoReferenceUploader, ReferenceImagePreview, uploadVideoReferenceFile, type ClientVideoReference } from './VideoReferenceUploader'
+import { HEIC_TOO_BIG_MESSAGE, HEIC_UPLOAD_MAX_BYTES } from '@/lib/media/heic-shared'
 import { ReferenceUploadZone, type UploadedReference } from './ReferenceUploadZone'
 import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
 
@@ -124,6 +125,23 @@ describe('reference preview recovery', () => {
       .mockResolvedValueOnce(response({}))
       .mockImplementationOnce(async () => { active = false; return response({ url: 'https://storage.test/read/image.png' }) })
     await expect(uploadVideoReferenceFile(image(), 'image', () => active)).rejects.toThrow('Upload cancelled')
+  })
+
+  it('sends a HEIC photo as a form upload, which the server keeps as JPEG, never straight to storage (ENG-1117)', async () => {
+    fetchMock.mockImplementationOnce(async () => response({ url: 'https://storage.test/read/uploads/1.jpg?token=read' }))
+    const heic = new File([new Uint8Array(2048)], 'IMG_0001.HEIC', { type: '' })
+
+    await expect(uploadVideoReferenceFile(heic, 'image')).resolves.toEqual({ url: 'https://storage.test/read/uploads/1.jpg?token=read' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v1/ai-videos/upload-frame')
+    expect(((options.body as FormData).get('file') as File).name).toBe('IMG_0001.HEIC')
+  })
+
+  it('stops a HEIC photo over 4 MB before any upload, saying what to do', async () => {
+    const big = new File([new Uint8Array(HEIC_UPLOAD_MAX_BYTES + 1)], 'IMG_0002.heic', { type: 'image/heic' })
+    await expect(uploadVideoReferenceFile(big, 'image')).rejects.toThrow(HEIC_TOO_BIG_MESSAGE)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 

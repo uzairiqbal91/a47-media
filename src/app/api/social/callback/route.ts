@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { getAccount } from '@/lib/social/postforme-client'
+import { getAccount, redactVendorLog, type SocialAccount } from '@/lib/social/postforme-client'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import {
   FACEBOOK_CHOOSE_ONE_PAGE_ERROR,
-  SOCIAL_CONNECTION_CONFLICT,
+  TAKEN_ACCOUNT_PARAM,
+  TAKEN_BRAND_PARAM,
   alreadyOnPostformeErrorCode,
   alreadyOnPostformeErrorFromProvider,
   singleDestinationErrorCode,
@@ -18,7 +19,14 @@ import {
   clearWorkspaceConnectContext,
   readWorkspaceConnectContext,
   resolveConnectReturnUrl,
+  setConnectChoice,
 } from '@/lib/social/workspace-connect-context'
+import {
+  connectAccountName,
+  connectAccountVerdict,
+  mapPfmPlatform,
+  saveSocialConnection,
+} from '@/lib/social/connect-accounts'
 import { checkGuestConnector } from '@/lib/workspace/guest-own-account'
 
 function redirectAndClear(url: URL) {
@@ -119,128 +127,126 @@ export async function GET(req: NextRequest) {
     const expectedPlatform = connectContext?.platform ?? providerPlatform
     const accountIds = readCallbackAccountIds(req.nextUrl.searchParams, 'accountIds')
     const failedAccountIds = readCallbackAccountIds(req.nextUrl.searchParams, 'failedAccountIds')
-    // Post for Me sometimes reports an already-linked page as a failure, or as
-    // isSuccess=false, instead of as the account we asked for. Look those ids up
-    // before any generic "connection failed" so the operator hears why.
-    const genericFailure = callbackSucceeded === 'false'
-      || !!callbackError
-      || !expectedPlatform
-      || !accountIds
-      || !failedAccountIds
-      || accountIds.length === 0
-      || failedAccountIds.length > 0
-    if (genericFailure && expectedPlatform) {
-      const namedIds = [...new Set([...(accountIds ?? []), ...(failedAccountIds ?? [])])]
-      if (await findAlreadyOnPostforme(namedIds, expectedPlatform, externalId)) {
-        settingsUrl.searchParams.set('error', alreadyOnPostformeErrorCode(expectedPlatform))
-        return redirectAndClear(settingsUrl)
-      }
+    // ENG-2436: a refused connect left no trace, so the cause of a wrong "already connected"
+    // could not be told apart. One line per callback: no tokens, no other person's ids.
+    const trace = {
+      host: req.nextUrl.host,
+      hadConnectContext: !!connectContext,
+      workspaceScoped: !!workspaceContext,
+      provider: providerPlatform,
+      expectedPlatform,
+      isSuccess: callbackSucceeded,
+      // Post for Me's text names the account in the way, which may be another brand's: ids are cut.
+      providerError: callbackError ? redactVendorLog(callbackError).replace(/\bspc_[A-Za-z0-9_-]+/g, 'spc_…').slice(0, 200) : null,
+      accountCount: accountIds?.length ?? null,
+      failedCount: failedAccountIds?.length ?? null,
+    }
+    console.info('[social-callback] received', trace)
+    const finish = (outcome: string, extra: Record<string, unknown> = {}) => {
+      console.info('[social-callback] outcome', { ...trace, outcome, ...extra })
+      return redirectAndClear(settingsUrl)
     }
 
-    if (callbackSucceeded === 'false' || callbackError) {
-      const alreadyConnected = callbackError
-        ? alreadyOnPostformeErrorFromProvider(callbackError, expectedPlatform)
-        : null
-      settingsUrl.searchParams.set('error', alreadyConnected || callbackError || 'connection_cancelled')
-      return redirectAndClear(settingsUrl)
+    // Every id the provider named is read back server-side. Post for Me sometimes reports an
+    // already-linked page as a failure, or as isSuccess=false, instead of as the account we asked
+    // for, so the failed ids are read too: the person hears why.
+    const namedIds = [...new Set([...(accountIds ?? []), ...(failedAccountIds ?? [])])]
+    const looked = expectedPlatform ? await lookUpAccounts(namedIds) : new Map<string, SocialAccount | null>()
+    const verdictOf = (id: string) => connectAccountVerdict(looked.get(id) ?? null, id, expectedPlatform ?? '', externalId)
+    // ENG-2436: LinkedIn in Page mode hands back every Page the person admins, including Pages
+    // another brand already posts with. Those are skipped: never written, never disconnected.
+    const takenIds = namedIds.filter((id) => verdictOf(id) === 'taken')
+    const refuseTaken = async () => {
+      console.warn('[social-callback] refused: an account came back under another owner', { ...trace, takenCount: takenIds.length })
+      settingsUrl.searchParams.set('error', alreadyOnPostformeErrorCode(expectedPlatform ?? 'channel'))
+      for (const name of takenIds.map((id) => connectAccountName(looked.get(id) ?? null)).filter(Boolean).slice(0, 3)) {
+        settingsUrl.searchParams.append(TAKEN_ACCOUNT_PARAM, name as string)
+      }
+      const brand = takenIds.length === 1 ? await visibleBrandName(looked.get(takenIds[0]!) ?? null, user.id) : null
+      if (brand) settingsUrl.searchParams.set(TAKEN_BRAND_PARAM, brand)
+      return finish('taken', { takenCount: takenIds.length, brandNamed: !!brand })
+    }
+
+    // A failed account that is not another brand's is unexplained: it keeps the connect refused.
+    const unexplainedFailure = (failedAccountIds ?? []).some((id) => verdictOf(id) !== 'taken')
+    const onlyTakenInTheWay = takenIds.length > 0 && !unexplainedFailure
+    // Post for Me's error text is explained only when it is its "External Id already exists"
+    // refusal and the accounts it refused are taken. Any other error still refuses the connect.
+    const providerAlreadyExists = callbackError
+      ? alreadyOnPostformeErrorFromProvider(callbackError, expectedPlatform)
+      : null
+    const errorExplained = !callbackError || (!!providerAlreadyExists && onlyTakenInTheWay)
+
+    if (callbackSucceeded === 'false' || !errorExplained) {
+      if (onlyTakenInTheWay) return await refuseTaken()
+      console.warn('[social-callback] refused: Post for Me reported a failure', { ...trace, alreadyConnected: !!providerAlreadyExists })
+      settingsUrl.searchParams.set('error', providerAlreadyExists || callbackError || 'connection_cancelled')
+      return finish('provider_failure', { alreadyConnected: !!providerAlreadyExists })
     }
 
     if (!expectedPlatform || !accountIds || !failedAccountIds || accountIds.length === 0) {
+      if (onlyTakenInTheWay) return await refuseTaken()
       settingsUrl.searchParams.set('error', 'no_account_found')
-      return redirectAndClear(settingsUrl)
+      return finish('no_account_found')
     }
 
-    if (failedAccountIds.length > 0) {
+    // An account that failed for any reason but "another brand has it" is not explained, so the
+    // connect stays refused as before rather than guessing which account the person wanted.
+    if (unexplainedFailure) {
       settingsUrl.searchParams.set('error', singleDestinationRefusal(expectedPlatform) ?? 'connection_incomplete')
-      return redirectAndClear(settingsUrl)
+      return finish('failed_account')
     }
 
-    // Callback ids identify this exact OAuth attempt. Each account is then fetched
-    // server-side and checked against the external_id ownership boundary before use.
-    const fetchedAccounts = await Promise.all(accountIds.map((accountId) => getAccount(accountId)))
-    const accounts = fetchedAccounts.filter((account, index) => {
-      if (account.id !== accountIds[index]) return false
-      if (account.external_id !== externalId) return false
-      if (account.status === 'disconnected') return false
-      return mapPfmPlatform(account.platform) === expectedPlatform
-    })
+    // A returned account we could not read might be the one they wanted: try again, never guess.
+    if (accountIds.some((id) => !looked.get(id))) {
+      settingsUrl.searchParams.set('error', 'callback_failed')
+      return finish('unreadable')
+    }
 
-    if (accounts.length !== fetchedAccounts.length) {
-      // The upstream connection succeeded (Post for Me redirected here with
-      // account ids) but nothing matched the identity we looked under. The
-      // usual cause is a lost connect context: without it a workspace connect
-      // is searched for under the operator's user id rather than
-      // `workspace:<id>`, so a genuinely connected client account reads as
-      // "Not connected" on the Connectors page. Log what we searched for —
-      // otherwise the only symptom is a card that never flips.
-      const alreadyConnected = fetchedAccounts.some((account, index) => {
-        if (account.id !== accountIds[index]) return false
-        if (account.status === 'disconnected') return false
-        if (mapPfmPlatform(account.platform) !== expectedPlatform) return false
-        return account.external_id !== externalId
-      })
+    const usableIds = accountIds.filter((id) => verdictOf(id) === 'usable')
+    if (accountIds.some((id) => verdictOf(id) === 'other')) {
+      // The upstream connection succeeded but a returned account is disconnected, another
+      // account than the id, or another platform. Bind nothing rather than guess.
       console.error('[social-callback] connected upstream but nothing matched', {
-        searchedExternalId: externalId,
         hadConnectContext: !!connectContext,
         workspaceScoped: !!workspaceContext,
-        alreadyConnected,
-        accountIdsFromProvider: req.nextUrl.searchParams.get('accountIds'),
+        usableCount: usableIds.length,
+        takenCount: takenIds.length,
       })
-      settingsUrl.searchParams.set(
-        'error',
-        alreadyConnected ? alreadyOnPostformeErrorCode(expectedPlatform) : 'no_account_found',
-      )
-      return redirectAndClear(settingsUrl)
+      settingsUrl.searchParams.set('error', 'no_account_found')
+      return finish('no_account_found')
     }
 
-    // More than one destination came back. There is exactly ONE row per (publisher, workspace,
-    // platform) to put it in, so the loop below would upsert each account over the last on the same
-    // conflict key and silently bind an ARBITRARY one — the account that happened to be fetched
-    // last. Refusing and naming the fix is the only honest option: a wrong Page bound without a
-    // word is far worse than a connection that did not complete.
-    const refusal = accounts.length > 1 ? singleDestinationRefusal(expectedPlatform) : null
-    if (refusal) {
-      settingsUrl.searchParams.set('error', refusal)
-      return redirectAndClear(settingsUrl)
+    if (usableIds.length === 0) return await refuseTaken()
+
+    // More than one usable destination. There is exactly ONE row per (publisher, workspace,
+    // platform), so binding them in a loop would keep an ARBITRARY one. A brand connect asks the
+    // person which one (the server re-checks the pick); a personal connect has no picker and is
+    // refused with the platform's note, as before.
+    if (usableIds.length > 1) {
+      if (workspaceContext) {
+        settingsUrl.searchParams.set('choose', expectedPlatform)
+        const response = finish('pick', { usableCount: usableIds.length, skippedTaken: takenIds.length })
+        setConnectChoice(response, {
+          userId: user.id,
+          workspaceId: workspaceContext.workspaceId,
+          platform: expectedPlatform,
+          accountIds: usableIds,
+        })
+        return response
+      }
+      settingsUrl.searchParams.set('error', singleDestinationRefusal(expectedPlatform) ?? 'connection_incomplete')
+      return finish('several_personal', { usableCount: usableIds.length })
     }
 
-    // Sync the user's own connected accounts into social_connections
-    const serviceClient = await createServiceClient()
-    let lastConnectedPlatform = ''
-
-    for (const account of accounts) {
-      if (account.status === 'disconnected') continue
-
-      const platform = mapPfmPlatform(account.platform)
-      if (!platform) continue
-
-      const { error: upsertError } = await serviceClient
-        .from('social_connections')
-        .upsert(
-          {
-            // Workspace connections use the workspace owner as their stable DB key.
-            // This prevents a second staff operator from creating a duplicate binding.
-            publisher_id: workspaceOwnerId ?? user.id,
-            client_workspace_id: workspaceContext?.workspaceId ?? null,
-            platform,
-            connected: true,
-            platform_user_id: account.user_id ?? account.platform_user_id ?? null,
-            platform_username: account.username ?? account.platform_username ?? null,
-            postforme_account_id: account.id,
-            connected_at: new Date().toISOString(),
-          },
-          { onConflict: SOCIAL_CONNECTION_CONFLICT }
-        )
-      if (upsertError) throw upsertError
-
-      lastConnectedPlatform = platform
-    }
-
-    if (lastConnectedPlatform) {
-      settingsUrl.searchParams.set(lastConnectedPlatform, 'connected')
-    }
-
-    return redirectAndClear(settingsUrl)
+    await saveSocialConnection(await createServiceClient(), {
+      publisherId: workspaceOwnerId ?? user.id,
+      workspaceId: workspaceContext?.workspaceId ?? null,
+      platform: expectedPlatform,
+      account: looked.get(usableIds[0]!)!,
+    })
+    settingsUrl.searchParams.set(expectedPlatform, 'connected')
+    return finish('connected', { skippedTaken: takenIds.length })
   } catch (error) {
     console.error('Social callback error:', error)
     settingsUrl.searchParams.set('error', 'callback_failed')
@@ -258,13 +264,8 @@ function singleDestinationRefusal(platform: string): string | null {
   return singleDestinationNote(platform) ? singleDestinationErrorCode(platform) : null
 }
 
-/** Map Post for Me platform names to our internal platform IDs. */
-async function findAlreadyOnPostforme(
-  ids: string[],
-  expectedPlatform: string,
-  externalId: string,
-): Promise<boolean> {
-  if (ids.length === 0) return false
+/** Each id read back from Post for Me; an unreadable one is null. */
+async function lookUpAccounts(ids: string[]): Promise<Map<string, SocialAccount | null>> {
   const fetched = await Promise.all(ids.map(async (id) => {
     try {
       return await getAccount(id)
@@ -272,23 +273,31 @@ async function findAlreadyOnPostforme(
       return null
     }
   }))
-  return fetched.some((account, index) => {
-    if (!account || account.id !== ids[index]) return false
-    if (account.status === 'disconnected') return false
-    if (mapPfmPlatform(account.platform) !== expectedPlatform) return false
-    return account.external_id !== externalId
-  })
+  return new Map(ids.map((id, index) => [id, fetched[index] ?? null]))
 }
 
-function mapPfmPlatform(pfmPlatform: string): string | null {
-  const map: Record<string, string> = {
-    youtube: 'youtube',
-    tiktok: 'tiktok',
-    facebook: 'facebook',
-    instagram: 'instagram',
-    linkedin: 'linkedin',
-    twitter: 'x',
-    x: 'x',
+const WORKSPACE_EXTERNAL_ID = /^workspace:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+
+/**
+ * The name of the brand that already posts with this account: only when Post for Me holds it for
+ * that brand AND a live connection row of that brand uses it, and only when this person may open
+ * that brand. A person's own (non-brand) connection is never named.
+ */
+async function visibleBrandName(account: SocialAccount | null, userId: string): Promise<string | null> {
+  const workspaceId = account?.external_id?.match(WORKSPACE_EXTERNAL_ID)?.[1]
+  if (!account || !workspaceId) return null
+  try {
+    const { data, error } = await (await createServiceClient())
+      .from('social_connections')
+      .select('id')
+      .eq('postforme_account_id', account.id)
+      .eq('client_workspace_id', workspaceId)
+      .eq('connected', true)
+      .limit(1)
+    if (error || !data?.length) return null
+    const actor = await resolveWorkspaceActor(workspaceId, userId)
+    return actor.ok && actor.workspace.name ? actor.workspace.name : null
+  } catch {
+    return null
   }
-  return map[pfmPlatform.toLowerCase()] ?? null
 }

@@ -117,7 +117,9 @@ describe('ENG-2303 ad automation run writes the post caption', () => {
     const none = vi.fn(async () => ({ saved: true }))
     const without = await runOnce({ ok: true, brief: {} }, none)
     expect(throws).toHaveBeenCalledOnce()
-    expect(none).not.toHaveBeenCalled()
+    // ENG-2406: a brief with no caption request still gets one, from the brand voice.
+    expect(none).toHaveBeenCalledOnce()
+    expect(none).toHaveBeenCalledWith(expect.objectContaining({ generationId: 'gen-1', caption: expect.objectContaining({ rules: expect.stringContaining('asks for no particular caption') }) }))
     expect(failing.result).toEqual(without.result)
     expect(failing.starts[0]?.confirmedUsageCents).toBe(without.starts[0]?.confirmedUsageCents)
     expect(failing.chargeUsage.mock.calls.map((call) => (call as unknown[])[1])).toEqual(without.chargeUsage.mock.calls.map((call) => (call as unknown[])[1]))

@@ -110,8 +110,8 @@ const Row = forwardRef<HTMLAnchorElement, RowProps>(function Row(
   )
 })
 
-/** The launchpad and the staff pages it opens (View archived, Vendor costs, Capacity, Spend). */
-const DASHBOARD_PATHS = ['/mission-control', '/mission-control/archived', '/mission-control/costs', '/mission-control/capacity', '/mission-control/spend']
+/** The launchpad and the staff pages it opens (View archived, Vendor costs, Capacity, Connected apps, Spend). */
+const DASHBOARD_PATHS = ['/mission-control', '/mission-control/archived', '/mission-control/costs', '/mission-control/capacity', '/mission-control/connected-apps', '/mission-control/spend']
 
 export function ClientsNav({ open, onNavigate, clients, studioNewCount = 0, isExternal = false, isStaff = false }: ClientsNavProps) {
   const pathname = usePathname()

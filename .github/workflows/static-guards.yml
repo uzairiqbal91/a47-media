@@ -7,6 +7,9 @@
 #     is silently swallowed and the code proceeds, e.g. a free paid render).
 #     Documented + recurred twice:
 #       docs/solutions/code-review/pr216-credit-billing-anti-pattern-rejected.md
+#   * no two supabase/migrations/ files sharing a YYYYMMDD_NN number (ENG-2410:
+#     a shared number is how an applied migration went missing from the history).
+#     Numbers already shared are listed in scripts/lint/migration-number-baseline.json.
 #   * no raw NUL bytes in tracked markdown (git classifies those files binary, so
 #     they enter main with 0 visible insertions and are unreachable by grep).
 #
@@ -43,6 +46,8 @@ jobs:
         run: npm run docs:check
       - name: No Supabase .rpc() inside try/catch (new occurrences)
         run: npm run lint:rpc-guard
+      - name: No two migration files share a YYYYMMDD_NN number (ENG-2410)
+        run: npm run lint:migration-numbers
 
       # A tracked .md carrying a raw NUL is classified BINARY by git: it renders as
       # `Bin 0 -> N bytes` in every diff and returns no hits from grep. Two docs/solutions

@@ -35,7 +35,9 @@ import {
   type StyleLetter,
   type StylePaintState,
   type StyleSlideCheck,
+  UNSAVED_LETTER_REMOVED,
 } from '@/lib/brand/style-generation-contract'
+import { claimDedupedStylePicture } from '@/lib/brand/style-round-touch'
 import { blankExamplePng, checkLogoArea, fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide, measureExamplePage } from '@/lib/brand/style-generation-logo'
 import {
   approvedPreviewFromPiece,
@@ -75,6 +77,7 @@ import {
   requeueUnchargedVariation,
   savePaintState,
   saveStyleGeneration,
+  touchStyleRound,
   type StyleGenerationRow,
 } from '@/lib/brand/style-generation-store'
 import {
@@ -157,6 +160,8 @@ export function asRoundRefusal(error: unknown): StyleRoundRefusal | null {
 }
 
 async function loadRound(service: SupabaseClient, job: StyleGenerationJob): Promise<StyleGenerationRow> {
+  // ENG-2419 — before the read: waits out a removal of this round's unsaved letters, or keeps it off.
+  await touchStyleRound(service, job.workspaceId, job.generationId)
   const round = await readStyleGeneration(service, job.workspaceId, job.generationId)
   if (!round) throw new StyleRoundRefusal('The round was not found', 404)
   return round
@@ -660,6 +665,7 @@ async function storePaintedPng(
   round: StyleGenerationRow,
   path: string,
   png: Buffer,
+  attempt = 1,
 ): Promise<string> {
   const { error: uploadError } = await service.storage.from(BRAND_KIT_BUCKET).upload(path, png, { contentType: 'image/png', upsert: true })
   if (uploadError) throw new Error(`style generations: could not store a slide: ${uploadError.message}`)
@@ -681,9 +687,14 @@ async function storePaintedPng(
   if ((inserted.error as { code?: string } | null)?.code !== '23505') {
     throw new Error(`style generations: could not store a slide: ${inserted.error?.message ?? 'no row'}`)
   }
-  const existing = await service.from('brand_kit_assets').select('id').eq('brand_kit_id', round.brandKitId).eq('sha1', sha1).maybeSingle()
+  const existing = await service.from('brand_kit_assets').select('id, storage_path').eq('brand_kit_id', round.brandKitId).eq('sha1', sha1).maybeSingle()
   if (existing.error || !existing.data) throw new Error('style generations: could not store a slide')
-  return (existing.data as { id: string }).id
+  const found = existing.data as { id: string; storage_path: string | null }
+  // ENG-2419 — a slide of another round with these bytes may be being removed (30 days unsaved) right now.
+  if (await claimDedupedStylePicture(service, { id: found.id, storagePath: found.storage_path }, round.id)) return found.id
+  // It was: the bytes are free again, so this slide gets its own row (once; a second loss is an error).
+  if (attempt > 1) throw new Error('style generations: could not store a slide')
+  return storePaintedPng(service, round, path, png, attempt + 1)
 }
 
 async function wordCheck(png: Buffer, line: string, allowed: string[], tally: StylePaintCostTally): Promise<StyleWordCheckResult> {
@@ -1416,9 +1427,11 @@ export async function finishStyleRound(service: SupabaseClient, job: StyleGenera
   if (stillPainting) return
   // ENG-1545 — a painted set stays painted when a later version from notes fails: the round that
   // was charged must not turn `failed` (and hand back its place in the week) over a refine.
-  const ready = STYLE_LETTERS.some((letter) => {
-    const paint = stylePaintStateSchema.safeParse(currentVariation(rows, letter)?.paint_state)
-    return paint.success && paint.data.status === 'ready'
+  // Any painted version counts (the current one is painted whenever one is). ENG-2419 — so does a version
+  // removed after 30 days unsaved that had painted: its letter's newest version may be a failed refine.
+  const ready = rows.some((row) => {
+    const paint = stylePaintStateSchema.safeParse(row.paint_state)
+    return paint.success && (paint.data.status === 'ready' || paint.data.removedFrom === 'ready')
   })
   await writeRound(
     service,
@@ -1465,6 +1478,8 @@ export async function presentSignedStyleGeneration(
   /** ENG-1545 — one letter's slides from another of its versions. */
   show?: { letter: StyleLetter; version: number } | null,
 ): Promise<StyleGenerationView | null> {
+  // ENG-2419 — opening a round is activity: its unsaved letters wait another 30 days.
+  await touchStyleRound(service, workspaceId, generationId, { quiet: true })
   const round = await readStyleGeneration(service, workspaceId, generationId)
   if (!round) return null
   const variations = await listStyleVariations(service, round.id)
@@ -1472,7 +1487,8 @@ export async function presentSignedStyleGeneration(
     ...(round.inputs.reference?.slides.map((slide) => slide.path) ?? []),
     ...variations.flatMap((row) => {
       const paint = stylePaintStateSchema.safeParse(row.paint_state)
-      return paint.success ? paint.data.slides.filter((slide) => slide.ready).map((slide) => slide.path) : []
+      // ENG-2419 — a removed version's files are gone: nothing to sign.
+      return paint.success && !paint.data.removed ? paint.data.slides.filter((slide) => slide.ready).map((slide) => slide.path) : []
     }),
   ]
   const signed = new Map<string, string | null>()
@@ -1563,6 +1579,8 @@ export async function openRetry(
   if (!paint.success || paint.data.status !== 'failed') {
     throw new StyleRoundRefusal('Only a set that failed can be tried again.', 409)
   }
+  // ENG-2419 — removed after 30 days unsaved: its slides are gone, so it is a new round's to paint.
+  if (paint.data.removed) throw new StyleRoundRefusal(UNSAVED_LETTER_REMOVED, 409)
   if (round.status === 'failed') {
     // A round that failed outright gave its place in the week back. Painting it again is a new round.
     throw new StyleRoundRefusal('This round did not finish. Start a new round instead.', 409)

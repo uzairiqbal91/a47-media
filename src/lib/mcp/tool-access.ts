@@ -76,6 +76,8 @@ export const MCP_TOOL_ACCESS = {
   get_watch_result: STAFF_ONLY,
   // ENG-2358 — reads a kept `find_video_stills` answer, which is a staff-only tool.
   get_stills_result: STAFF_ONLY,
+  // ENG-2390 — a Reel's stills step after plan_ad stills: true. Reel mode is staff only.
+  review_stills: STAFF_ONLY,
   ...staffToolAccess(MCP_AUTOMATION_TOOL_NAMES),
   ...staffToolAccess(MCP_POST_IT_TOOL_NAMES),
   ...staffToolAccess(EXPECTED_AGENT_TOOLS),

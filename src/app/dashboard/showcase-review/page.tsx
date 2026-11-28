@@ -12,6 +12,8 @@ import { ShowcaseDecisionButtons } from '@/components/dashboard/ShowcaseDecision
 import { ShowcaseRunAgainDialog } from '@/components/dashboard/ShowcaseRunAgainDialog'
 import { ShowcaseHeldRefundButton } from '@/components/dashboard/ShowcaseHeldRefundButton'
 import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
+import { ShowcaseUseCaseEditor } from '@/components/dashboard/ShowcaseUseCaseSelect'
+import { parseShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
 import { openShowcaseCanvas } from './actions'
 
 function reviewLength(row: StaffShowcaseRow): string {
@@ -207,6 +209,8 @@ export default async function ShowcaseReviewPage({
                             placeholder="e.g. Sushi Bistro"
                           />
                         </div>
+
+                        <ShowcaseUseCaseEditor className="mt-3" postId={row.id} useCase={parseShowcaseUseCase(row.use_case)} />
 
                         <p className="mt-2 text-sm text-muted-foreground">
                           {reviewLength(row)} · {row.settings.width ?? '—'}×{row.settings.height ?? '—'} · {row.settings.aspectRatio ?? '—'} · sound {row.settings.generateAudio ? 'on' : 'off'}

@@ -1,8 +1,10 @@
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { CAROUSEL_STORY_PICTURE_SETTINGS } from '@/lib/content/carousel-ai-models'
+import { matchCarouselImages, type CarouselImageCandidate } from '@/lib/content/carousel-image-matcher'
 import { personLikenessOf, type CarouselRenderSlide, type CarouselSlideAssetDecision } from '@/lib/content/carousel-render-contract'
 import { AI_PERSON_LIKENESS_REFUSED_CODE, PERSON_CHECK_CODES } from '@/lib/content/no-photo-picture-subject'
 import { searchPexelsPhotos } from '@/lib/content/pexels-photos'
+import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 import { resolveAiAsset } from '@/lib/content/render-html-carousel'
 import { fetchSourcePhotoDetailed } from '@/lib/content/source-photo-validation'
 
@@ -20,6 +22,27 @@ import { fetchSourcePhotoDetailed } from '@/lib/content/source-photo-validation'
 
 export const RESCUE_STOCK_PHOTO_CODE = 'rescue_stock_photo'
 export const RESCUE_AI_PICTURE_CODE = 'rescue_ai_picture'
+/** ENG-2433 — the stock photos found did not fit the story's country or setting: the slide was drawn instead. */
+export const RESCUE_STOCK_UNFIT_CODE = 'rescue_stock_unfit'
+/** ENG-2433 — the stock photo was read beside the story and found to fit its setting (beside `rescue_stock_photo`). */
+export const RESCUE_STOCK_CHECKED_CODE = 'rescue_stock_checked'
+/** ENG-2433 — the least the matcher must find a stock photo about the slide: a generic stock frame, not a news photo. */
+const RESCUE_STOCK_MIN_RELEVANCE = 0.4
+
+/**
+ * ENG-2433 (production berita ks `5cead40d`, 27 Nov: a stock photo of a Ghanaian chief on a Malaysian school-aid story) —
+ * what a rescue stock photo is checked against before it is placed: the slide, with the story's cover beside it so the
+ * matcher knows where the story is set, and the slide's subject requirement. The photo desk's own matcher and gate
+ * (`place_mismatch`, the subject gate) decide.
+ */
+export interface RescueStockFit {
+  /** Where the story is set, in the deck's own words: its cover headline and body. */
+  story: string
+  requirements: CarouselSubjectRequirement[]
+  attribution?: CostAttribution
+  /** Tests: the matcher. */
+  match?: typeof matchCarouselImages
+}
 /** The AI picture is tried only with at least this long left before the render's deadline. */
 export const RESCUE_AI_MIN_LEFT_MS = 60_000
 const RESCUE_AI_MAX_MS = 90_000
@@ -59,6 +82,10 @@ export interface RescuedPicture {
 
 /** The Pexels step's own limit: it runs when a paint has often used most of the window. */
 const RESCUE_STOCK_MAX_MS = 15_000
+/** ENG-2433 — with the fit check (one matcher call) the step may take this long. */
+const RESCUE_STOCK_FIT_MAX_MS = 30_000
+/** ENG-2433 review 2 — kept between the fit step's end and the drawn picture's minimum window. */
+const RESCUE_FIT_MARGIN_MS = 5_000
 const RESCUE_STOCK_MIN_LEFT_MS = 8_000
 
 /**
@@ -71,21 +98,73 @@ export function stockPhotoAllowed(slide: Pick<CarouselRenderSlide, 'asset'>): bo
   return slide.asset.figureBan !== 'slide' && kind !== 'named_person' && !personLikenessOf(slide.asset)
 }
 
-async function stockPicture(slide: CarouselRenderSlide, queries: string[], options: { maxMs: number; avoid?: Set<string> }): Promise<RescuedPicture | null> {
+/**
+ * ENG-2433 — the first of these photos (Pexels' order) that fits the slide where the story is set, read by the photo
+ * desk's matcher beside the story's cover; null when none does, or the check could not run (nothing unchecked is placed).
+ *
+ * A fit check, not the desk's news-photo match (review: its bar assumes an editorial photo of the event, which a stock
+ * frame never is). A photo fits when the matcher finds it about the slide, not in another city, country or landmark
+ * (`place_mismatch`), not against what the slide says, and showing no identifiable person: a stranger in a story's
+ * setting reads as someone in the story (the Ghanaian chief on a Malaysian school story). Watermarked or unsafe frames
+ * never fit.
+ */
+async function fittingStock(
+  slide: CarouselRenderSlide,
+  usable: Array<{ photo: CarouselImageCandidate; bytes: Buffer }>,
+  fit: RescueStockFit,
+): Promise<{ photo: CarouselImageCandidate; bytes: Buffer } | null> {
+  const bytesOf = new Map(usable.map((entry) => [entry.photo.id, entry.bytes]))
+  const matched = await (fit.match ?? matchCarouselImages)(
+    [{ position: slide.position, headline: slide.headline, body: [slide.body, `(The story: ${fit.story})`].filter(Boolean).join(' ') }],
+    usable.map((entry) => entry.photo),
+    fit.requirements.filter((requirement) => requirement.position === slide.position),
+    { fetchPhoto: async (candidate) => bytesOf.get(candidate.id) ?? null, ...(fit.attribution ? { attribution: fit.attribution } : {}) },
+  ).catch(() => null)
+  if (matched?.status !== 'matched') return null
+  const fits = (id: string) => {
+    const analysis = matched.analyses.find((entry) => entry.candidateId === id)
+    const score = matched.scores.find((entry) => entry.candidateId === id && entry.slidePosition === slide.position)
+    return Boolean(analysis && score) && !analysis!.depictsIdentifiablePeople && !analysis!.watermarked && !analysis!.unsafe
+      && !score!.placeMismatch && !score!.contradictsSlide && score!.semanticRelevance >= RESCUE_STOCK_MIN_RELEVANCE
+  }
+  return usable.find((entry) => fits(entry.photo.id)) ?? null
+}
+
+async function stockPicture(slide: CarouselRenderSlide, queries: string[], options: { maxMs: number; avoid?: Set<string>; fit?: RescueStockFit }): Promise<RescuedPicture | null | 'unfit'> {
   const signal = AbortSignal.timeout(options.maxMs)
-  const timedOut = new Promise<null>((resolve) => signal.addEventListener('abort', () => resolve(null), { once: true }))
-  const search = (async () => {
-    const found = await searchPexelsPhotos({ queries, limit: 4 }).catch(() => null)
-    const photos = (found?.photos ?? []).filter((photo) => !options.avoid?.has(photo.sourceUrl))
+  let late = false
+  const timedOut = new Promise<null>((resolve) => signal.addEventListener('abort', () => { late = true; resolve(null) }, { once: true }))
+  // Review — with the fit check, photos found but not read in time are unchecked: the slide is drawn, never photo-style.
+  let readingFit = false
+  const search = (async (): Promise<{ photo: CarouselImageCandidate; bytes: Buffer } | null | 'unfit'> => {
+    const searched = await searchPexelsPhotos({ queries, limit: 4 }).catch(() => null)
+    const photos = (searched?.photos ?? []).filter((photo) => !options.avoid?.has(photo.sourceUrl)).map((photo, index) => ({ ...photo, id: `rescue-stock-${index + 1}` }))
     // All downloaded side by side; the first usable one in Pexels' order wins.
     const fetched = await Promise.all(photos.map((photo) => fetchSourcePhotoDetailed(photo.imageUrl).catch(() => null)))
-    const index = fetched.findIndex((result) => result !== null && 'bytes' in result)
-    return index < 0 ? null : { photo: photos[index], bytes: (fetched[index] as { bytes: Buffer }).bytes }
+    const usable = photos.flatMap((photo, index) => {
+      const result = fetched[index]
+      return result && 'bytes' in result ? [{ photo, bytes: result.bytes }] : []
+    })
+    if (usable.length === 0) return null
+    if (!options.fit) return usable[0]!
+    // ENG-2433 — only a photo that fits where the story is set. Review: the photos are held while they are read, so a
+    // slide rescued beside this one never takes the same one; those not placed are let go.
+    // Review 2 — only the photos no other slide holds by now are read: one being read for a slide beside this one is theirs.
+    const free = usable.filter((entry) => !options.avoid?.has(entry.photo.sourceUrl))
+    if (free.length === 0) return null
+    readingFit = true
+    for (const entry of free) options.avoid?.add(entry.photo.sourceUrl)
+    const fitting = await fittingStock(slide, free, options.fit)
+    // Read too late, nothing was placed: every one is let go.
+    for (const entry of free) if (late || entry !== fitting) options.avoid?.delete(entry.photo.sourceUrl)
+    return fitting ?? 'unfit'
   })()
   const picked = await Promise.race([search, timedOut])
-  if (!picked) return null
+  if (picked === null && readingFit) return 'unfit'
+  if (!picked || picked === 'unfit') return picked
   const { photo, bytes } = picked
   options.avoid?.add(photo.sourceUrl)
+  const checked = Boolean(options.fit)
   // ENG-2231 — a stock photo is never a likeness (nor, ENG-2385, the portrait it replaced): it carries neither hold.
   const asset = { ...slide.asset }
   delete asset.personLikeness
@@ -98,8 +177,8 @@ async function stockPicture(slide: CarouselRenderSlide, queries: string[], optio
       reasonCode: 'web_search_relevant_image',
       sourceUrl: photo.sourceUrl,
       credit: `Photo: ${photo.outlet ?? 'Pexels'}`,
-      // Its own review code: a stock photo nothing matched to the slide, never a verified news photo.
-      reasonCodes: Array.from(new Set([...(slide.asset.reasonCodes ?? []).filter((code) => !PERSON_CHECK_CODES.includes(code)), RESCUE_STOCK_PHOTO_CODE])),
+      // Its own review code: a stock photo, never a verified news photo; ENG-2433 — and whether it was read for fit.
+      reasonCodes: Array.from(new Set([...(slide.asset.reasonCodes ?? []).filter((code) => !PERSON_CHECK_CODES.includes(code)), RESCUE_STOCK_PHOTO_CODE, ...(checked ? [RESCUE_STOCK_CHECKED_CODE] : [])])),
     },
   }
 }
@@ -117,6 +196,8 @@ export async function rescueSlidePicture(params: {
   deckNamesPeople?: boolean
   /** ENG-2326 — a product brand's deck: no stock photo (nothing checked it for another company's product), and the AI picture is told so. */
   brandProductNote?: string
+  /** ENG-2418 — the brand's saved product photo (a data URL) for a slide about exactly that product, and how to draw from it. */
+  productPhoto?: { url: string; note: string }
   /** Pexels pages already on another slide of this render: never placed twice. */
   avoidStock?: Set<string>
   attribution?: CostAttribution
@@ -124,16 +205,36 @@ export async function rescueSlidePicture(params: {
   textBand?: { top: number; bottom: number }
   /** ENG-2229 — an "illustrations only" deck's picture is drawn artwork, never a stock photo. Absent: photographic. */
   pictureRegister?: 'photographic' | 'illustration'
+  /** ENG-2433 — check a stock photo fits the story before it is placed; none fits: the slide is drawn. Absent: unchecked, as before. */
+  stockFit?: RescueStockFit
   /** Tests: the two sources. */
   deps?: { stock?: typeof stockPicture; ai?: typeof resolveAiAsset }
 }): Promise<RescuedPicture | null> {
   const { slide } = params
   const left = () => (params.deadlineAt === undefined ? RESCUE_AI_MAX_MS + RESCUE_RESERVE_MS : params.deadlineAt - Date.now())
-  const register = params.pictureRegister ?? 'photographic'
-  if (register === 'photographic' && !params.brandProductNote && stockPhotoAllowed(slide) && left() >= RESCUE_STOCK_MIN_LEFT_MS) {
-    const maxMs = Math.max(1_000, Math.min(RESCUE_STOCK_MAX_MS, left() - RESCUE_STOCK_MIN_LEFT_MS / 2))
-    const stock = await (params.deps?.stock ?? stockPicture)(slide, rescueQueriesFor(slide, params.queries), { maxMs, ...(params.avoidStock ? { avoid: params.avoidStock } : {}) }).catch(() => null)
-    if (stock) return stock
+  let register = params.pictureRegister ?? 'photographic'
+  let stockUnfit = false
+  // A slide to be drawn from the brand's product photo never takes a stock photo nothing checked (ENG-2421).
+  if (register === 'photographic' && !params.brandProductNote && !params.productPhoto && stockPhotoAllowed(slide) && left() >= RESCUE_STOCK_MIN_LEFT_MS) {
+    // ENG-2433 review — the fit check's longer step never eats the drawn picture's window: it gets what is left over it.
+    // Review 2 — with a margin, so a fit step run to its limit still leaves the drawn picture its full window.
+    const fitMs = left() - RESCUE_AI_MIN_LEFT_MS - RESCUE_FIT_MARGIN_MS
+    const capMs = !params.stockFit ? RESCUE_STOCK_MAX_MS
+      : fitMs >= 3_000 ? Math.min(RESCUE_STOCK_FIT_MAX_MS, fitMs)
+        // No time for the drawn picture after it anyway: the stock photo is the slide's only chance, as before.
+        : left() < RESCUE_AI_MIN_LEFT_MS + RESCUE_STOCK_MIN_LEFT_MS ? RESCUE_STOCK_MAX_MS
+          : 3_000
+    const maxMs = Math.max(1_000, Math.min(capMs, left() - RESCUE_STOCK_MIN_LEFT_MS / 2))
+    const stock = await (params.deps?.stock ?? stockPicture)(slide, rescueQueriesFor(slide, params.queries), {
+      maxMs,
+      ...(params.avoidStock ? { avoid: params.avoidStock } : {}),
+      ...(params.stockFit ? { fit: params.stockFit } : {}),
+    }).catch(() => null)
+    // ENG-2433 (Andre, 27 Nov) — no stock photo fits the story's country or setting: drawn artwork instead.
+    if (stock === 'unfit') {
+      stockUnfit = true
+      register = 'illustration'
+    } else if (stock) return stock
   }
   const leftMs = left()
   if (leftMs < RESCUE_AI_MIN_LEFT_MS) return null
@@ -147,9 +248,12 @@ export async function rescueSlidePicture(params: {
     headline: slide.headline,
     body: slide.body ?? '',
     ...(params.pictureWanted ? { pictureWanted: params.pictureWanted } : {}),
-    ...(params.brandProductNote ? { brandProductNote: params.brandProductNote } : {}),
+    ...(params.brandProductNote || params.productPhoto
+      ? { brandProductNote: [params.brandProductNote, params.productPhoto?.note].filter(Boolean).join(' ') }
+      : {}),
     brandContext: '',
     referenceImageUrls: [],
+    ...(params.productPhoto ? { contentReferenceUrls: [params.productPhoto.url] } : {}),
     ...(slide.asset.subjectKind ? { subjectKind: slide.asset.subjectKind } : {}),
     personConfirmed: slide.asset.figureBan === 'slide' || Boolean(likeness),
     ...(likeness ? { personLikeness: likeness.names } : {}),
@@ -173,7 +277,7 @@ export async function rescueSlidePicture(params: {
     resolvedImageUrl: painted.resolvedImageUrl,
     asset: {
       ...painted.asset,
-      reasonCodes: Array.from(new Set([...(painted.asset.reasonCodes ?? []), RESCUE_AI_PICTURE_CODE, ...(refusedPerson ? [AI_PERSON_LIKENESS_REFUSED_CODE] : [])])),
+      reasonCodes: Array.from(new Set([...(painted.asset.reasonCodes ?? []), RESCUE_AI_PICTURE_CODE, ...(stockUnfit ? [RESCUE_STOCK_UNFIT_CODE] : []), ...(refusedPerson ? [AI_PERSON_LIKENESS_REFUSED_CODE] : [])])),
       ...(refusedPerson && slide.asset.rationale ? { rationale: painted.asset.rationale ? `${slide.asset.rationale} ${painted.asset.rationale}` : slide.asset.rationale } : {}),
     },
   }

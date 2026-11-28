@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
-import { NAMED_PERSON_PORTRAIT } from '@/lib/content/carousel-subject-requirement'
+import { NAMED_PERSON_PAGE_PORTRAIT, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
 import { EDIT_KEEPS_SLIDE_CODES } from '@/lib/content/edited-slide-people'
 import { AI_PERSON_LIKENESS_CODE, PERSON_CHECK_CODES } from '@/lib/content/no-photo-picture-subject'
 import { carouselApprovedWithVideo } from '@/lib/clip-reel/video-carousel-approval'
@@ -15,8 +15,8 @@ const copyWith = (code: string) => ({
   render_metadata: { renderer: 'ai_reference', qa_snapshot: { status: 'needs_review', renderedCount: 2, expectedCount: 2, reasonCodes: [code], safeSummary: 'check the person' } },
 })
 
-it('the list is the AI likeness and the portrait', () => {
-  expect(PERSON_CHECK_CODES).toEqual([AI_PERSON_LIKENESS_CODE, NAMED_PERSON_PORTRAIT])
+it('the list is the AI likeness, the portrait, (ENG-2402) the photo found under a short name and (ENG-2444) the page portrait', () => {
+  expect(PERSON_CHECK_CODES).toEqual([AI_PERSON_LIKENESS_CODE, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, NAMED_PERSON_PAGE_PORTRAIT])
 })
 
 describe.each(PERSON_CHECK_CODES)('%s', (code) => {
@@ -41,6 +41,6 @@ describe.each(PERSON_CHECK_CODES)('%s', (code) => {
       client_workspace_id: 'workspace-1', content: { kind: 'video_carousel', video_carousel_of: 'carousel-1' }, carousel_copy: copyWith(code),
     })
     expect(outcome).toMatchObject({ kind: 'refused' })
-    expect(JSON.stringify(outcome)).toMatch(/AI-made image of a real person|a portrait, not a photo of the event/)
+    expect(JSON.stringify(outcome)).toMatch(/AI-made image of a real person|a portrait of a person, not a photo of the event|a photo found under a shorter form of the person|a portrait found by its page's caption, not confirmed from the photo itself/)
   })
 })

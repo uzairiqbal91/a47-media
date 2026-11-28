@@ -12,6 +12,7 @@ import { referenceSavedText, runWorkspaceBrand, type WorkspaceBrandDeps } from '
 import {
   ONE_REFERENCE_SOURCE,
   readWorkspaceReferenceImages,
+  switchBrandPhoto,
   type ReferencePictureDeps,
 } from '../workspace-reference-images'
 
@@ -162,6 +163,8 @@ describe('my_brand reference photos (ENG-2173)', () => {
       [{ kind: 'read', source: 'instagram' }, 'read from its instagram page'],
       [{ kind: 'set', setName: 'Red Signal' }, 'already a slide in Kettle & Co\'s style set "Red Signal"'],
       [{ kind: 'logo' }, 'already Kettle & Co\'s logo, so it was not added as a brand photo'],
+      // ENG-2419 — a painted slide in no set: not a brand photo.
+      [{ kind: 'style_preview' }, 'a slide A47 painted for one of Kettle & Co\'s style rounds, so it was not added as a brand photo. A slide whose set is never saved may be removed after 30 days.'],
     ]
     for (const [placement, text] of cases) {
       const d = deps({ saveReference: vi.fn(async () => ({ ...NEW_PHOTO, reused: true, placement: placement as never })) })
@@ -286,7 +289,7 @@ describe('readWorkspaceReferenceImages (ENG-2173)', () => {
       }
       q.then = (resolve: (v: unknown) => void) => {
         if (table === 'brand_kit_reference_sets') return resolve(answers.sets)
-        resolve(ops.some(([n]) => n === 'not') ? answers.scraped : answers.uploads)
+        resolve(ops.some(([n, column]) => n === 'not' && column === 'ingest_run_id') ? answers.scraped : answers.uploads)
       }
       return q
     }
@@ -306,6 +309,8 @@ describe('readWorkspaceReferenceImages (ENG-2173)', () => {
     expect(signed).toEqual([['brand-kit-assets', ['ws/kit/a1.png'], 3600]])
     expect(calls).toContainEqual(['brand_kit_assets', 'is', 'ingest_run_id', null])
     expect(calls).toContainEqual(['brand_kit_assets', 'is', 'brand_kit_reference_set_items', null])
+    // ENG-2411: a style round's painted slides are its previews, never brand photos.
+    expect(calls).toContainEqual(['brand_kit_assets', 'not', 'storage_path', 'like', '%/style-sets/%'])
     expect(calls).toContainEqual(['brand_kit_assets', 'order', 'created_at', { ascending: false }])
   })
 
@@ -333,5 +338,94 @@ describe('readWorkspaceReferenceImages (ENG-2173)', () => {
       { id: CHOSEN, name: 'Scent portrait', slides: 2, chosen: false },
       { id: OTHER, name: 'Warm kitchen', slides: 1, chosen: false },
     ])
+  })
+})
+
+describe('switchBrandPhoto (ENG-2411)', () => {
+  const ASSET = '44444444-4444-4444-8444-444444444444'
+  const BRAND = { id: WS, name: 'Kettle & Co' }
+  /** A workspace with one picture row (or none). Records every call; updates land unless told to fail. */
+  function photoClient(row: Record<string, unknown> | null, opts: { readError?: boolean; updateError?: boolean; goneBeforeUpdate?: boolean; kit?: Record<string, unknown> } = {}) {
+    const calls: unknown[][] = []
+    const from = (table: string) => {
+      const q: Record<string, unknown> = {}
+      for (const name of ['select', 'eq', 'is', 'update', 'in']) {
+        q[name] = (...args: unknown[]) => { calls.push([table, name, ...args]); return q }
+      }
+      q.maybeSingle = async () => {
+        if (table === 'brand_kits') return { data: opts.kit ?? null, error: null }
+        return opts.readError ? { data: null, error: { message: 'down' } } : { data: row, error: null }
+      }
+      q.then = (resolve: (v: unknown) => void) => resolve(opts.updateError
+        ? { data: null, error: { message: 'down' } }
+        : { data: table === 'brand_kit_assets' && opts.goneBeforeUpdate ? [] : [{ id: ASSET }], error: null })
+      return q
+    }
+    return { client: { from } as unknown as SupabaseClient, calls }
+  }
+  const photo = (over: Record<string, unknown> = {}) => ({ id: ASSET, storage_path: `${WS}/kit/can.png`, is_usable: true, ...over })
+
+  it('switches a listed brand photo off, dropping it from any style role first, and back on', async () => {
+    const off = photoClient(photo())
+    const outcome = await switchBrandPhoto(off.client, BRAND, { assetId: ASSET, usable: false })
+    expect(outcome).toEqual({ ok: true, text: expect.stringContaining('Switched off a brand photo of Kettle & Co') })
+    expect(off.calls).toContainEqual(['brand_kit_assets', 'update', { is_usable: false }])
+    // Only a photo the read lists: an upload in no set, scoped to this workspace.
+    expect(off.calls).toContainEqual(['brand_kit_assets', 'is', 'ingest_run_id', null])
+    expect(off.calls).toContainEqual(['brand_kit_assets', 'is', 'brand_kit_reference_set_items', null])
+    expect(off.calls).toContainEqual(['brand_kit_assets', 'eq', 'client_workspace_id', WS])
+    const kitRead = off.calls.findIndex(([table]) => table === 'brand_kits')
+    const update = off.calls.findIndex(([, name]) => name === 'update')
+    expect(kitRead).toBeGreaterThanOrEqual(0)
+    expect(kitRead).toBeLessThan(update)
+
+    const on = photoClient(photo({ is_usable: false }))
+    expect((await switchBrandPhoto(on.client, BRAND, { assetId: ASSET, usable: true })).text).toContain('Switched on')
+    expect(on.calls).toContainEqual(['brand_kit_assets', 'update', { is_usable: true }])
+    expect(on.calls.some(([table]) => table === 'brand_kits')).toBe(false)
+  })
+
+  it('refuses a painted style-set slide, a picture that is not a brand photo, or another brand\'s, and writes nothing', async () => {
+    for (const row of [photo({ storage_path: `${WS}/kit/style-sets/72ba9cba-8631-489c-8eb3-afd8846e4ff7/B/v1/2.png` }), null]) {
+      const d = photoClient(row)
+      const outcome = await switchBrandPhoto(d.client, BRAND, { assetId: ASSET, usable: false })
+      expect(outcome).toEqual({ ok: false, text: expect.stringContaining('not one of Kettle & Co\'s brand photos') })
+      expect(d.calls.some(([, name]) => name === 'update')).toBe(false)
+    }
+  })
+
+  it('says so when it is already in that state, and asks for a retry when the database fails', async () => {
+    const already = photoClient(photo({ is_usable: null }))
+    expect(await switchBrandPhoto(already.client, BRAND, { assetId: ASSET, usable: true })).toEqual({ ok: true, text: expect.stringContaining('already switched on') })
+    expect(already.calls.some(([, name]) => name === 'update')).toBe(false)
+    expect(await switchBrandPhoto(photoClient(photo(), { readError: true }).client, BRAND, { assetId: ASSET, usable: false })).toMatchObject({ ok: false, isError: true })
+    expect(await switchBrandPhoto(photoClient(photo(), { updateError: true }).client, BRAND, { assetId: ASSET, usable: false })).toMatchObject({ ok: false, isError: true })
+    // Gone between the read and the write: not a retry, and a role that named it stays dropped.
+    expect(await switchBrandPhoto(photoClient(photo(), { goneBeforeUpdate: true }).client, BRAND, { assetId: ASSET, usable: false })).toEqual({ ok: false, text: expect.stringContaining('not one of Kettle & Co\'s brand photos') })
+  })
+
+  it('names the style role a switched-off photo held, and says switching back on does not restore it', async () => {
+    const kit = { id: 'kit-1', updated_at: '2026-11-26T08:00:00Z', visual_identity: { style_reference_asset_ids: [ASSET], style_reference_assignments: [{ asset_id: ASSET, slide_class: 'cover' }] } }
+    const outcome = await switchBrandPhoto(photoClient(photo(), { kit }).client, BRAND, { assetId: ASSET, usable: false })
+    expect(outcome.text).toContain("It was the chosen style's Cover picture, so it no longer is")
+  })
+
+  it('runs on its own call, for the owner or staff only; without workspaceId it is refused', async () => {
+    const input = { assetId: ASSET, usable: false }
+    const switchPhoto = vi.fn(async () => ({ ok: true, text: 'Switched off.' }))
+    const owner = await runWorkspaceBrand(service, USER, { workspaceId: WS, switchBrandPhoto: input }, deps({ switchPhoto }))
+    expect(owner).toEqual({ ok: true, text: 'Switched off.' })
+    expect(switchPhoto).toHaveBeenCalledWith(service, WORKSPACE, input)
+
+    const reviewer = vi.fn()
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, switchBrandPhoto: input }, deps({ switchPhoto: reviewer }, 'allowlist'))).ok).toBe(false)
+    const mixed = await runWorkspaceBrand(service, USER, { workspaceId: WS, switchBrandPhoto: input, colors: { primary: '#000000' } }, deps({ switchPhoto: reviewer }))
+    expect(mixed).toEqual({ ok: false, text: expect.stringContaining('in its own call') })
+    expect(reviewer).not.toHaveBeenCalled()
+
+    expect(myBrandEdits({ switchBrandPhoto: input })).toBe(true)
+    const noWorkspace = await runMyBrand(service, USER, { switchBrandPhoto: input })
+    expect(noWorkspace).toEqual({ ok: false, text: expect.stringContaining('switchBrandPhoto') })
+    expect(MY_BRAND_DESCRIPTION).toContain('switchBrandPhoto')
   })
 })
