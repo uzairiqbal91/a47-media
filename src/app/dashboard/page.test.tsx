@@ -8,7 +8,7 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }) }),
 }) }))
 vi.mock('@/lib/ai/audio-scene-feature', () => ({ getAudioSceneFeature: () => ({ soundScene: false, timing: false }) }))
-vi.mock('@/lib/dashboard/showcase-intake-store', () => ({ loadPublishedShowcaseCards: async () => [] }))
+vi.mock('@/lib/dashboard/showcase-intake-store', () => ({ loadPublishedShowcasePage: async () => ({ cards: [], hasMore: false }) }))
 vi.mock('@/components/dashboard/CreatorNewDirectionHome', () => ({ CreatorNewDirectionHome: () => <h1>Creator Home</h1> }))
 vi.mock('next/navigation', () => ({
   redirect: (url: string) => { throw new Error(`redirect:${url}`) },

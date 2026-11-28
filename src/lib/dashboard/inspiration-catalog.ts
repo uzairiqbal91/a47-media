@@ -42,6 +42,10 @@ export interface VideoInspirationItem extends InspirationBase {
   type: 'video'
   previewSrc: string
   posterSrc: string
+  /** ENG-1316 Part B: the light 480p, 4 s, silent clip a grid card plays. The preview opens `previewSrc`. */
+  cardVideoSrc?: string
+  /** ENG-1316 Part B: the light still for a grid card. */
+  cardPosterSrc?: string
 }
 
 export interface AudioInspirationReference extends AudioSceneReferenceSelection {

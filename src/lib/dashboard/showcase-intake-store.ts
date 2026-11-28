@@ -1,3 +1,4 @@
+import { unstable_cache } from 'next/cache'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
@@ -21,16 +22,14 @@ import {
   customerShowcasePoster,
   ownedShowcasePosterUrl,
   ownedShowcaseVideoCandidates,
-  preferredShowcaseVideoUrl,
   showcaseStorageTarget,
-  showcaseVideoCodecFromHeader,
-  type ShowcaseVideoCodec,
 } from '@/lib/dashboard/showcase-playback'
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { missingUseCaseColumn, parseShowcaseUseCase, type ShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
 import { downloadAndUploadVideo } from '@/lib/storage/upload-video'
+import { SHOWCASE_CARDS_TAG } from '@/lib/dashboard/showcase-card-cache'
+import { readShowcaseCardMedia } from '@/lib/dashboard/showcase-card-media'
 import {
-  IMAGE_SIGNED_TTL_SECONDS,
   VIDEO_SIGNED_TTL_SECONDS,
   signStudioObjectUrls,
 } from '@/lib/storage/studio-signed-playback'
@@ -95,65 +94,6 @@ type CustomerRow = Pick<IntakeRow, 'id' | 'title' | 'prompt' | 'model_key' | 'se
 
 const APPROVED_PLAYBACK_SECONDS = 60 * 60
 
-const SHOWCASE_HEADER_BYTES = 256
-
-async function signedShowcaseUrl(
-  service: SupabaseClient,
-  raw: string | null,
-  ttlSeconds: number,
-): Promise<string | null> {
-  const target = raw ? showcaseStorageTarget(raw) : null
-  if (!target) return null
-  const signed = await signStudioObjectUrls(service, target.bucket, [target.path], ttlSeconds)
-  const url = signed.get(target.path)
-  if (!url) return null
-  const head = await fetch(url, { method: 'HEAD' })
-  return head.ok ? url : null
-}
-
-async function readShowcaseHeader(url: string): Promise<Buffer | null> {
-  let response: Response
-  try {
-    response = await fetch(url, {
-      headers: { Range: `bytes=0-${SHOWCASE_HEADER_BYTES - 1}` },
-      signal: AbortSignal.timeout(15_000),
-    })
-  } catch {
-    return null
-  }
-  if (response.status !== 200 && response.status !== 206) return null
-  const reader = response.body?.getReader()
-  if (!reader) return null
-  const chunks: Buffer[] = []
-  let size = 0
-  try {
-    while (size < SHOWCASE_HEADER_BYTES) {
-      const { done, value } = await reader.read()
-      if (done || !value) break
-      chunks.push(Buffer.from(value))
-      size += value.byteLength
-    }
-  } catch {
-    return null
-  } finally {
-    await reader.cancel().catch(() => undefined)
-  }
-  if (size === 0) return null
-  return Buffer.concat(chunks).subarray(0, SHOWCASE_HEADER_BYTES)
-}
-
-/** Sign our file and read just enough of the header to tell H.264 from HEVC. */
-async function probeShowcaseVideo(
-  service: SupabaseClient,
-  raw: string,
-): Promise<{ url: string; codec: ShowcaseVideoCodec } | null> {
-  const url = await signedShowcaseUrl(service, raw, VIDEO_SIGNED_TTL_SECONDS)
-  if (!url) return null
-  const header = await readShowcaseHeader(url)
-  if (!header) return null
-  return { url, codec: showcaseVideoCodecFromHeader(header) }
-}
-
 function posterFile(buffer: Buffer, header: string): { contentType: string; ext: string } | null {
   if (header.startsWith('image/png') || buffer.subarray(0, 4).toString('hex') === '89504e47') {
     return { contentType: 'image/png', ext: 'png' }
@@ -206,55 +146,131 @@ export async function copyApprovedShowcaseMedia(
   return { videoUrl: saved.videoUrl, posterUrl }
 }
 
-export async function loadPublishedShowcaseCards(): Promise<PublishedShowcaseCard[]> {
+/** ENG-1316 Part B: Home loads published cards 16 at a time. */
+export const SHOWCASE_CARDS_PAGE_SIZE = 16
+/**
+ * Home's card list is cached for half the signed links' life, so a cached link always has at
+ * least 30 minutes left when a page uses it. Publish and unpublish clear it sooner.
+ */
+const SHOWCASE_CARDS_CACHE_SECONDS = Math.floor(VIDEO_SIGNED_TTL_SECONDS / 2)
+
+export type PublishedShowcasePage = {
+  cards: PublishedShowcaseCard[]
+  /** True when another page of published cards exists. */
+  hasMore: boolean
+}
+
+type SignRequest = { bucket: string; path: string }
+
+/** Every link a page of cards needs, signed in one call per bucket. No probes, no HEAD requests. */
+async function signShowcaseLinks(service: SupabaseClient, raws: readonly (string | null | undefined)[]): Promise<Map<string, string>> {
+  const byBucket = new Map<string, SignRequest[]>()
+  const wanted = new Map<string, SignRequest>()
+  for (const raw of raws) {
+    if (!raw || wanted.has(raw)) continue
+    const target = showcaseStorageTarget(raw)
+    if (!target) continue
+    wanted.set(raw, target)
+    byBucket.set(target.bucket, [...(byBucket.get(target.bucket) ?? []), target])
+  }
+  const signedByKey = new Map<string, string>()
+  await Promise.all([...byBucket].map(async ([bucket, targets]) => {
+    const signed = await signStudioObjectUrls(service, bucket, targets.map((target) => target.path), VIDEO_SIGNED_TTL_SECONDS)
+    for (const [path, url] of signed) signedByKey.set(`${bucket}/${path}`, url)
+  }))
+  const out = new Map<string, string>()
+  for (const [raw, target] of wanted) {
+    const url = signedByKey.get(`${target.bucket}/${target.path}`)
+    if (url) out.set(raw, url)
+  }
+  return out
+}
+
+/** Our logo copy first: every publish path writes it as H.264 with the logo burned in. */
+function homeShowcaseVideo(row: CustomerRow): string | null {
+  const owned = showcaseStorageTarget(row.owned_video_url)?.bucket === SHOWCASE_VIDEO_BUCKET ? row.owned_video_url : null
+  return owned ?? ownedShowcaseVideoCandidates(row)[0] ?? null
+}
+
+async function readPublishedShowcasePage(page: number): Promise<PublishedShowcasePage> {
   const service = await createServiceClient()
+  const from = page * SHOWCASE_CARDS_PAGE_SIZE
   const { data, error } = await selectWithUseCase(CUSTOMER_COLUMNS, (columns) => service
     .from('showcase_intake')
     .select(columns)
     .eq('status', 'published')
     .eq('runnable', true)
-    .order('reviewed_at', { ascending: false }))
+    .order('reviewed_at', { ascending: false })
+    // One row past the page says whether another page exists.
+    .range(from, from + SHOWCASE_CARDS_PAGE_SIZE))
   if (error) {
-    if (missingTable(error)) return []
+    if (missingTable(error)) return { cards: [], hasMore: false }
     throw new Error('Unable to load published showcase cards')
   }
-  const rows = ((data ?? []) as unknown as CustomerRow[])
-    .filter((row) => ownedShowcaseVideoCandidates(row).length > 0 || Boolean(row.owned_video_url?.startsWith('https://')))
+  const fetched = (data ?? []) as unknown as CustomerRow[]
+  const rows = fetched.slice(0, SHOWCASE_CARDS_PAGE_SIZE)
+  const plans = rows.map((row) => {
+    const video = homeShowcaseVideo(row)
+    const card = readShowcaseCardMedia(row.settings)
+    const poster = ownedShowcasePosterUrl(row.owned_poster_path)
+    const source = row.settings?.sourceVideoUrl || row.settings?.attachedVideoUrl || null
+    return { row, video, card, poster, source }
+  })
+  const signed = await signShowcaseLinks(service, plans.flatMap((plan) => [
+    plan.video, plan.card?.video, plan.card?.poster, plan.poster, plan.row.reference_image_url, plan.source,
+  ]))
 
   const cards: PublishedShowcaseCard[] = []
-  for (const [index, row] of rows.entries()) {
-    const probed: { url: string; codec: ShowcaseVideoCodec }[] = []
-    for (const candidate of ownedShowcaseVideoCandidates(row)) {
-      const probe = await probeShowcaseVideo(service, candidate)
-      if (probe) probed.push(probe)
-    }
-    const preferred = preferredShowcaseVideoUrl(probed)
-    const videoUrl = preferred
-      ?? await signedShowcaseUrl(service, row.owned_video_url, VIDEO_SIGNED_TTL_SECONDS)
-      ?? (row.owned_video_url?.startsWith('https://') ? row.owned_video_url : null)
+  for (const [index, plan] of plans.entries()) {
+    const { row, card } = plan
+    const videoUrl = (plan.video && signed.get(plan.video))
+      ?? (row.owned_video_url?.startsWith('https://') && !showcaseStorageTarget(row.owned_video_url) ? row.owned_video_url : null)
     if (!videoUrl) continue
-    const posterUrl = await signedShowcaseUrl(service, ownedShowcasePosterUrl(row.owned_poster_path), IMAGE_SIGNED_TTL_SECONDS)
-    const ownedPoster = customerShowcasePoster(row.owned_poster_path, posterUrl)
-    const referenceUrl = row.reference_image_url
-      ? await signedShowcaseUrl(service, row.reference_image_url, IMAGE_SIGNED_TTL_SECONDS) ?? row.reference_image_url
-      : null
-    const sourceVideo = row.settings?.sourceVideoUrl || row.settings?.attachedVideoUrl || null
-    const signedSource = sourceVideo
-      ? await signedShowcaseUrl(service, sourceVideo, VIDEO_SIGNED_TTL_SECONDS) ?? sourceVideo
-      : null
-    const card = publishedShowcaseCard({
+    const posterUrl = plan.poster ? signed.get(plan.poster) ?? null : null
+    const built = publishedShowcaseCard({
       ...row,
       owned_video_url: videoUrl,
-      owned_poster_path: ownedPoster,
-      reference_image_url: referenceUrl,
+      owned_poster_path: customerShowcasePoster(row.owned_poster_path, posterUrl),
+      reference_image_url: row.reference_image_url ? signed.get(row.reference_image_url) ?? row.reference_image_url : null,
       settings: {
         ...row.settings,
-        sourceVideoUrl: signedSource,
+        sourceVideoUrl: plan.source ? signed.get(plan.source) ?? plan.source : null,
       },
-    }, index)
-    if (card) cards.push(card)
+    }, from + index)
+    if (!built) continue
+    const cardVideo = card ? signed.get(card.video) : undefined
+    const cardPoster = card ? signed.get(card.poster) : undefined
+    cards.push(card && cardVideo && cardPoster
+      ? { ...built, cardVideoSrc: cardVideo, cardPosterSrc: cardPoster, width: card.width, height: card.height }
+      : built)
   }
-  return cards
+  return { cards, hasMore: fetched.length > SHOWCASE_CARDS_PAGE_SIZE }
+}
+
+type SignedShowcasePage = { page: PublishedShowcasePage; signedAt: number }
+
+async function readSignedShowcasePage(page: number): Promise<SignedShowcasePage> {
+  return { page: await readPublishedShowcasePage(page), signedAt: Date.now() }
+}
+
+let cachedPublishedShowcasePage: ((page: number) => Promise<SignedShowcasePage>) | null = null
+
+/** One page of Home's published cards (16), cached and cleared on publish and unpublish. */
+export async function loadPublishedShowcasePage(page = 0): Promise<PublishedShowcasePage> {
+  const safePage = Number.isInteger(page) && page >= 0 && page < 100 ? page : 0
+  // Made on first use, so modules that only import this file don't touch the cache.
+  cachedPublishedShowcasePage ??= unstable_cache(
+    readSignedShowcasePage,
+    ['showcase-cards-v2'],
+    { revalidate: SHOWCASE_CARDS_CACHE_SECONDS, tags: [SHOWCASE_CARDS_TAG] },
+  )
+  const cached = await cachedPublishedShowcasePage(safePage)
+  // unstable_cache hands back a stale entry while it refreshes in the background, however old it is.
+  // Its signed links may have expired by then, so an entry past its 30 minutes is read fresh instead.
+  if (cached && typeof cached.signedAt === 'number' && Date.now() - cached.signedAt <= SHOWCASE_CARDS_CACHE_SECONDS * 1000) {
+    return cached.page
+  }
+  return readPublishedShowcasePage(safePage)
 }
 
 
