@@ -2,6 +2,7 @@ import { safeFetch } from '@/lib/net/safe-fetch'
 import { isPaidStockUrl } from '@/lib/content/carousel-photo-desk'
 import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import type { CommonsPhotoSearchResult } from '@/lib/content/wikimedia-commons-photos'
+import { isFacebookPostUrl, isInstagramPhotoPostUrl } from '@/lib/ingest/social-post-media'
 
 /**
  * ENG-2444 (ENG-2441 phase 2a) — Google Images, through Serper (serper.dev), for the photo desk. Asad finds a slide's
@@ -11,8 +12,9 @@ import type { CommonsPhotoSearchResult } from '@/lib/content/wikimedia-commons-p
  *
  * A result is a web photo like any other the desk finds: the page it sits on is its source and its site is the credit
  * (`outlet`, printed by the caption as "Photo: …", ENG-845); every desk check still decides whether it is placed.
- * Social posts are left out here (their images rarely download, and a post is not a publisher): phase 2b reads them
- * through Apify. The key is `SERPER_API_KEY`; without it the search is skipped and the desk goes on without it.
+ * Social posts are left out of the photos (their images rarely download, and a post is not a publisher); phase 2c
+ * keeps an Instagram or Facebook photo post aside (`socialByQuery`), and the desk may read one through Apify for a
+ * person slide nothing else covered. The key is `SERPER_API_KEY`; without it the search is skipped.
  */
 
 const API = 'https://google.serper.dev/images'
@@ -91,6 +93,40 @@ export function serperImageCandidate(image: SerperImage): ResolvedSourceImage | 
   }
 }
 
+/**
+ * ENG-2444 phase 2c — an Instagram or Facebook PHOTO post Google Images found, kept aside: its image is the post's,
+ * read only through the post (Apify), never from Google's crawler link. Reels, videos and TikTok are never kept.
+ */
+export interface SocialPostHit {
+  postUrl: string
+  platform: 'instagram' | 'facebook'
+  title: string
+  /** The page a Facebook post's address names (`/ShkHamdan/posts/…`); Instagram's `/p/` address names no one. */
+  ownerHint?: string
+}
+
+/** One Google Images result as a social photo post to read, or null. PURE. */
+export function serperSocialPost(image: SerperImage): SocialPostHit | null {
+  const postUrl = image.link?.trim() ?? ''
+  if (!postUrl.startsWith('https://')) return null
+  if (image.imageWidth && image.imageHeight && Math.min(image.imageWidth, image.imageHeight) < MIN_SHORT_SIDE) return null
+  const title = (image.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
+  if (isInstagramPhotoPostUrl(postUrl)) return { postUrl, platform: 'instagram', title }
+  if (isFacebookPostUrl(postUrl)) {
+    const owner = new URL(postUrl).pathname.split('/').filter(Boolean)[0]
+    // Review: a malformed %-escape keeps the segment as written (never fails the query).
+    const decoded = (() => {
+      try {
+        return owner ? decodeURIComponent(owner) : undefined
+      } catch {
+        return owner
+      }
+    })()
+    return { postUrl, platform: 'facebook', title, ...(decoded && decoded !== 'share' ? { ownerHint: decoded } : {}) }
+  }
+  return null
+}
+
 /** The search's result, with the size Google gives for each photo it returns (by `imageUrl`), when it gives one. */
 export interface GoogleImagesSearchResult extends CommonsPhotoSearchResult {
   sizes?: Record<string, { width: number; height: number }>
@@ -99,9 +135,16 @@ export interface GoogleImagesSearchResult extends CommonsPhotoSearchResult {
    * the photo desk takes each slide's photos from its own queries, and a spare when one will not download.
    */
   byQuery?: ResolvedSourceImage[][]
+  /** ENG-2444 phase 2c — each query's Instagram and Facebook photo posts, in Google's order, aligned with `queries`. */
+  socialByQuery?: SocialPostHit[][]
 }
 
-async function searchOnce(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, tbs?: string, timeoutMs = TIMEOUT_MS): Promise<ResolvedSourceImage[]> {
+interface QueryFinds {
+  photos: ResolvedSourceImage[]
+  social: SocialPostHit[]
+}
+
+async function searchOnce(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, tbs?: string, timeoutMs = TIMEOUT_MS): Promise<QueryFinds> {
   const ask = () => safeFetch(API, {
     method: 'POST',
     headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -115,12 +158,18 @@ async function searchOnce(apiKey: string, query: string, sizes: Map<string, { wi
   }
   if (!res.ok) throw new Error(`serper images ${res.status}`)
   const body = await res.json() as { images?: SerperImage[] }
-  return (body.images ?? []).flatMap((image) => {
+  const images = body.images ?? []
+  const photos = images.flatMap((image) => {
     const photo = serperImageCandidate(image)
     if (!photo) return []
     if (image.imageWidth && image.imageHeight && !sizes.has(photo.imageUrl)) sizes.set(photo.imageUrl, { width: image.imageWidth, height: image.imageHeight })
     return [photo]
   })
+  const social = images.flatMap((image) => {
+    const post = serperSocialPost(image)
+    return post ? [post] : []
+  })
+  return { photos, social }
 }
 
 /**
@@ -128,20 +177,21 @@ async function searchOnce(apiKey: string, query: string, sizes: Map<string, { wi
  * (only while the budget lasts), its photos after the large ones, one per image and page. The large search failing
  * fails the query; the any-size one failing keeps the large photos.
  */
-async function searchQuery(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, stopAt: number): Promise<ResolvedSourceImage[]> {
+async function searchQuery(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, stopAt: number): Promise<QueryFinds> {
   const large = await searchOnce(apiKey, query, sizes, LARGE_ONLY_TBS)
   // Review: the any-size retry never runs past the budget, so a slow one cannot crowd out the later queries.
   const left = stopAt - Date.now()
-  if (large.length >= MIN_LARGE_RESULTS || left < MIN_RETRY_MS) return large
-  const any = await searchOnce(apiKey, query, sizes, undefined, Math.min(TIMEOUT_MS, left)).catch((): ResolvedSourceImage[] => [])
-  const seen = new Set(large.flatMap((photo) => [photo.imageUrl, photo.sourceUrl]))
-  const more = any.filter((photo) => {
+  if (large.photos.length >= MIN_LARGE_RESULTS || left < MIN_RETRY_MS) return large
+  const any = await searchOnce(apiKey, query, sizes, undefined, Math.min(TIMEOUT_MS, left)).catch((): QueryFinds => ({ photos: [], social: [] }))
+  const seen = new Set(large.photos.flatMap((photo) => [photo.imageUrl, photo.sourceUrl]))
+  const more = any.photos.filter((photo) => {
     if (seen.has(photo.imageUrl) || seen.has(photo.sourceUrl)) return false
     seen.add(photo.imageUrl)
     seen.add(photo.sourceUrl)
     return true
   })
-  return [...large, ...more]
+  const posts = new Set(large.social.map((post) => post.postUrl))
+  return { photos: [...large.photos, ...more], social: [...large.social, ...any.social.filter((post) => !posts.has(post.postUrl))] }
 }
 
 /**
@@ -156,7 +206,7 @@ export async function searchGoogleImages(params: { queries: string[]; limit: num
   if (!apiKey || queries.length === 0 || params.limit <= 0) return { status: 'skipped', queries, photos: [] }
   const known = new Map<string, { width: number; height: number }>()
   // At most CONCURRENCY at a time, results kept in query order.
-  const settled: PromiseSettledResult<ResolvedSourceImage[]>[] = new Array(queries.length)
+  const settled: PromiseSettledResult<QueryFinds>[] = new Array(queries.length)
   let next = 0
   // Review: no new search starts once the budget is spent (each in flight is still capped by its own timeout).
   const stopAt = Date.now() + (params.maxMs ?? DEFAULT_BUDGET_MS)
@@ -173,7 +223,8 @@ export async function searchGoogleImages(params: { queries: string[]; limit: num
   for (let index = 0; index < queries.length; index++) {
     settled[index] ??= { status: 'rejected', reason: new Error('not searched: out of time') }
   }
-  const lists = settled.map((result) => (result.status === 'fulfilled' ? result.value : []))
+  const lists = settled.map((result) => (result.status === 'fulfilled' ? result.value.photos : []))
+  const socialLists = settled.map((result) => (result.status === 'fulfilled' ? result.value.social : []))
   const seen = new Set<string>()
   const photos: ResolvedSourceImage[] = []
   for (let round = 0; photos.length < params.limit && lists.some((list) => list.length > round); round++) {
@@ -192,7 +243,7 @@ export async function searchGoogleImages(params: { queries: string[]; limit: num
     : undefined
   const searches = settled.map((result, index) => ({
     query: queries[index],
-    photos: result.status === 'fulfilled' ? result.value.length : 0,
+    photos: result.status === 'fulfilled' ? result.value.photos.length : 0,
     ...(result.status === 'rejected' ? { error: reason(result) } : {}),
   }))
   if (settled.every((result) => result.status === 'rejected')) {
@@ -202,5 +253,13 @@ export async function searchGoogleImages(params: { queries: string[]; limit: num
     const size = known.get(photo.imageUrl)
     return size ? [[photo.imageUrl, size] as const] : []
   }))
-  return { status: 'completed', queries, photos, searches, byQuery: lists, ...(Object.keys(sizes).length > 0 ? { sizes } : {}) }
+  return {
+    status: 'completed',
+    queries,
+    photos,
+    searches,
+    byQuery: lists,
+    ...(socialLists.some((list) => list.length > 0) ? { socialByQuery: socialLists } : {}),
+    ...(Object.keys(sizes).length > 0 ? { sizes } : {}),
+  }
 }

@@ -18,6 +18,7 @@ import {
   type VisualSearchCandidate,
 } from '@/lib/content/perplexity-visual-search'
 import { fetchSourcePhotoDetailed } from '@/lib/content/source-photo-validation'
+import { FIXED_PHOTO_ID_SUFFIX, fixPhoto, type FixablePhoto, type PhotoFixOutcome, type PhotoFixRecipe } from '@/lib/content/carousel-photo-fix'
 
 /** A download that failed for good (4xx, not an image, too small): never retried. */
 class DeterministicFetchFailure extends Error {}
@@ -27,7 +28,7 @@ import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-
 import { searchWikimediaCommonsPhotos, type CommonsPhotoSearchResult } from '@/lib/content/wikimedia-commons-photos'
 import { searchOpenversePhotos } from '@/lib/content/openverse-photos'
 import { searchPexelsPhotos } from '@/lib/content/pexels-photos'
-import { searchGoogleImages, type GoogleImagesSearchResult } from '@/lib/content/serper-images'
+import { searchGoogleImages, type GoogleImagesSearchResult, type SocialPostHit } from '@/lib/content/serper-images'
 import type { PictureBrief } from '@/lib/content/carousel-picture-brief'
 import { interleaveLibraryQueries, photoLibraryQueries, type PhotoLibraryQueriesResult } from '@/lib/content/photo-library-queries'
 
@@ -43,7 +44,8 @@ import { interleaveLibraryQueries, photoLibraryQueries, type PhotoLibraryQueries
  *     its places and named subjects;
  *  3. the pool is cited photos first, then the event/entity web photos and the library photos taken
  *     in turn (so neither crowds the other out), then the broader web photos, capped at
- *     {@link PHOTO_DESK_MAX_CANDIDATES}, with paid stock dropped;
+ *     {@link PHOTO_DESK_MAX_CANDIDATES}, with paid stock dropped (the later rounds add bounded extras past the cap:
+ *     the social round's posts, the try-harder and the stock rounds' photos);
  *  4. only the new photos go to the matcher again (`extendCarouselImageMatch`, in batches), while
  *     every candidate is downloaded once and measured (size, dHash, sharpness per window size).
  */
@@ -77,11 +79,51 @@ export interface PhotoDeskSearchResult {
   googlePlan?: GoogleSlidePlan[]
   /** ENG-2444 — every Google photo the desk tried, in the order tried: what became of it is read by {@link googlePhotoFates}. */
   googleTrace?: GooglePhotoTrace[]
+  /** ENG-2444 phase 2c — the social-post round for the person slides nothing covered (see {@link SocialRoundRecord}). */
+  social?: SocialRoundRecord
+  /** ENG-2444 phase 2c — every social post the round read, in order: what became of it is read by {@link googlePhotoFates}. */
+  socialTrace?: GooglePhotoTrace[]
   /** ENG-2444 — why each candidate that would not download failed (`http_403`, `network`, …), by candidate id. */
   downloadFailures?: ReadonlyMap<string, string>
   /** ENG-2444 — each round's matcher trouble (a failed batch, unreadable rows): a later round never hides an earlier one's. */
-  matcherErrors?: Array<{ round: 'initial' | 'first' | 'try_harder' | 'stock'; error: string }>
+  matcherErrors?: Array<{ round: 'initial' | 'first' | 'social' | 'try_harder' | 'fix' | 'stock'; error: string }>
+  /** ENG-2445 phase 3 — the fix round: photos mended with Gemini for the slides still without one (see {@link FixRoundRecord}). */
+  fix?: FixRoundRecord
 }
+
+/**
+ * ENG-2445 (carousel pictures, phase 3) — after the web rounds and before Pexels, the picture slides still without a
+ * photo may take a real photo the desk turned down only for what can be mended: an outlet's text, logo or watermark
+ * printed on it (cleaned), or too small for the slide (enlarged to 2K). First, the Google photos found for those slides
+ * that were too small to download for the pool (400 px wide and up) are read by the matcher, for picking only (never
+ * pooled: off the desk nothing checks a photo's size). Then the caller's `fixable`
+ * picks at most {@link FIX_MAX_PHOTOS}, one a slide; each is mended and checked against its original
+ * (`carousel-photo-fix.ts`), stored, and the mended copy (`<id>-fixed`) is read again by the matcher and measured: it
+ * is placed only under every normal check. Bounded by {@link FIX_MAX_MS}; never started with less than
+ * {@link FIX_MIN_LEFT_MS} of the render left.
+ */
+export interface FixRoundRecord {
+  status: 'searched' | 'skipped' | 'timed_out' | 'failed'
+  reason?: string
+  slides: number[]
+  /** Too-small Google photos the round had the matcher read for those slides. */
+  small?: string[]
+  fixes: Array<{ from: string; slide: number; recipe: PhotoFixRecipe; outcome: string; id?: string; ms?: number; faces?: string }>
+  added: number
+  ms?: number
+}
+
+/** ENG-2445 — the most photos one carousel mends (each one Gemini image edit and one small check). */
+export const FIX_MAX_PHOTOS = 3
+/** ENG-2445 — the most too-small Google photos the round reads, and per slide. */
+export const FIX_MAX_SMALL = 4
+export const FIX_MAX_SMALL_PER_SLIDE = 2
+/** ENG-2445 — the round's own limit: reading the small photos, the edits side by side, and the matcher on the mended ones. */
+export const FIX_MAX_MS = 140_000
+/** ENG-2445 review — what each mend leaves the round: storing, the matcher's re-read and the measuring of the mended copies. */
+export const FIX_REREAD_RESERVE_MS = 40_000
+/** ENG-2445 — the render's deadline must be this far off for the round to start: its own time and the painter's reserve. */
+export const FIX_MIN_LEFT_MS = FIX_MAX_MS + 180_000
 
 /**
  * ENG-1358 (Andre, 16 Oct: "try harder for real photos") — what the second, wider round did. Bounded:
@@ -369,6 +411,148 @@ export function googlePhotoFates(params: {
   }))
 }
 
+/**
+ * ENG-2444 phase 2c (Andre, 27 Nov) — a person slide with no photo after the first round may take a photo from an
+ * Instagram or Facebook PHOTO post Google Images found for its own searches (kept aside by `serper-images.ts`), read
+ * through the Apify single-post reader (`resolveSocialPostMedia`) for its full-size image. Bounded: first round only,
+ * with {@link SOCIAL_MIN_LEFT_MS} of the render's deadline left; at most {@link SOCIAL_MAX_POSTS} posts a carousel, read
+ * side by side, each within {@link SOCIAL_RESOLVE_MS}; the round's result is dropped after {@link SOCIAL_MAX_MS}. A video
+ * post (a reel, a Facebook video, TikTok) is never read or taken. Every desk check still decides: an outlet's designed
+ * post (a headline, a logo) is refused as watermarked. A post from the person's own account goes first, but whose
+ * account it is is never evidence of who is in the photo: only the post's own caption is its source words. Its spend
+ * is the reader's own Apify ledger row. Its posts are a bounded extra OUTSIDE {@link PHOTO_DESK_MAX_CANDIDATES} (staging
+ * fa6dc9df: the first round fills the cap on most decks). Not run when the cited photos alone fill the cap: that early
+ * return searches nothing (a known gap, ENG-2444).
+ */
+export interface SocialRoundRecord {
+  status: 'searched' | 'skipped' | 'timed_out' | 'failed'
+  reason?: string
+  /** The person slides it was run for. */
+  slides: number[]
+  /** Each post read: its candidate id, slide, address, whether it is the person's own account, and why it stopped. */
+  posts: Array<{ id: string; slide: number; post: string; own_account: boolean; stopped?: string }>
+  added: number
+  ms?: number
+}
+/** ENG-2444 phase 2c — the most social posts one carousel reads. */
+export const SOCIAL_MAX_POSTS = 2
+/** Each post's read, Apify's run and its settling included. */
+export const SOCIAL_RESOLVE_MS = 40_000
+/** The round's own limit: the reads and the matcher's one call on what they found. */
+export const SOCIAL_MAX_MS = 80_000
+/** What the later rounds and the painter still need once the round is over. */
+export const SOCIAL_PAINT_RESERVE_MS = 180_000
+/** Review of PR #2876 — the render's deadline must be this far off for the round to start: its own 80 s and the reserve. */
+export const SOCIAL_MIN_LEFT_MS = SOCIAL_MAX_MS + SOCIAL_PAINT_RESERVE_MS
+
+/** What the desk needs from a read post (`SocialPostMedia`). */
+export interface SocialPostRead {
+  imageUrl: string
+  caption?: string
+  authorHandle?: string
+  kind: 'image' | 'carousel' | 'video'
+}
+
+const OWN_ACCOUNT_AFFIX = /^(?:official|real|the|hh|he|dr|sheikh|excellency|office|of)*\d*$/
+
+/**
+ * ENG-2444 phase 2c — the account is the person's own: its handle or page name, letters and digits only, is one of the
+ * names run together ("mattaraltayer", "Mattar Al Tayer"), with nothing else round it but an honorific or "official"
+ * ("hhmattaraltayer", "mattaraltayerofficial"). A fan page, an outlet or a relative ("mattaraltayerfans",
+ * "rashidmattaraltayer") is not. PURE.
+ */
+export function isOwnAccount(handle: string | undefined, names: readonly string[]): boolean {
+  const key = (handle ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (key.length < 4) return false
+  return names.some((name) => {
+    const full = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '')
+    if (full.length < 6) return false
+    const at = key.indexOf(full)
+    if (at < 0) return false
+    return OWN_ACCOUNT_AFFIX.test(key.slice(0, at)) && OWN_ACCOUNT_AFFIX.test(key.slice(at + full.length))
+  })
+}
+
+/**
+ * ENG-2444 phase 2c — which social posts to read: each bare person slide's own searches' posts, in Google's order, one
+ * post a slide in turn, a Facebook post whose address names the person's own page first; at most `max`, one read per
+ * post. PURE.
+ */
+export function pickSocialPosts(params: {
+  slides: ReadonlyArray<{ position: number; queries: readonly string[]; people: readonly string[] }>
+  queries: readonly string[]
+  socialByQuery: ReadonlyArray<readonly SocialPostHit[]>
+  /** A post already a candidate (its page): never read again. */
+  excluded?: (postUrl: string) => boolean
+  max?: number
+}): Array<{ slide: number; hit: SocialPostHit; people: readonly string[] }> {
+  const max = params.max ?? SOCIAL_MAX_POSTS
+  const listFor = new Map(params.queries.map((query, index) => [query.toLowerCase(), params.socialByQuery[index] ?? []]))
+  const perSlide = params.slides.map((slide) => {
+    const lists = slide.queries.map((query) => listFor.get(query.toLowerCase()) ?? [])
+    const hits: SocialPostHit[] = []
+    for (let round = 0; lists.some((list) => list.length > round); round++) for (const list of lists) if (list[round]) hits.push(list[round])
+    const own = hits.filter((hit) => isOwnAccount(hit.ownerHint, slide.people))
+    return { slide, hits: [...own, ...hits.filter((hit) => !own.includes(hit))] }
+  })
+  const seen = new Set<string>()
+  const out: Array<{ slide: number; hit: SocialPostHit; people: readonly string[] }> = []
+  const next = perSlide.map(() => 0)
+  // The own-account posts of every slide first, then one post a slide in turn.
+  for (const ownFirst of [true, false]) {
+    for (let progressed = true; progressed && out.length < max;) {
+      progressed = false
+      perSlide.forEach((entry, index) => {
+        while (out.length < max && next[index] < entry.hits.length) {
+          const hit = entry.hits[next[index]]
+          if (ownFirst && !isOwnAccount(hit.ownerHint, entry.slide.people)) return
+          next[index]++
+          if (seen.has(hit.postUrl) || params.excluded?.(hit.postUrl)) continue
+          seen.add(hit.postUrl)
+          out.push({ slide: entry.slide.position, hit, people: entry.slide.people })
+          progressed = true
+          return
+        }
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * ENG-2444 phase 2c — a read post as a desk candidate, or why not: `video_post` (a reel or a video), `no_image`. Its
+ * credit names the account and the platform; its source words are the post's own caption only. Whose account it is
+ * (`ownAccount`) orders the posts and is recorded, but is never written into the source words: an own account's post
+ * of someone else ("Welcoming our guests") must never read as the person (review of PR #2876). PURE.
+ */
+export function socialPostCandidate(params: {
+  id: string
+  hit: SocialPostHit
+  media: SocialPostRead
+  people: readonly string[]
+}): { candidate: CarouselImageCandidate; ownAccount: boolean } | { stopped: string; ownAccount: boolean } {
+  const handle = params.media.authorHandle?.trim() || params.hit.ownerHint || ''
+  const ownAccount = isOwnAccount(handle, params.people)
+  if (params.media.kind === 'video') return { stopped: 'video_post', ownAccount }
+  const imageUrl = params.media.imageUrl?.trim() ?? ''
+  if (!imageUrl.startsWith('https://')) return { stopped: 'no_image', ownAccount }
+  const platform = params.hit.platform === 'instagram' ? 'Instagram' : 'Facebook'
+  // The post's own words: its caption as read, else the words Google showed for it.
+  const caption = (params.media.caption ?? params.hit.title).replace(/\s+/g, ' ').trim()
+  const who = handle || `a ${platform} account`
+  return {
+    ownAccount,
+    candidate: {
+      id: params.id,
+      imageUrl,
+      sourceUrl: params.hit.postUrl,
+      sourceName: (caption || `${platform} post`).slice(0, 200),
+      outlet: `${who} on ${platform}`.slice(0, 80),
+      ...(caption ? { pageText: caption.slice(0, 1200) } : {}),
+    },
+  }
+}
+
 /** Lists taken one from each in turn: every list's first, then every list's second. */
 function inTurn<T>(lists: T[][]): T[] {
   const out: T[] = []
@@ -519,9 +703,31 @@ export async function runPhotoDeskSearch(params: {
   }
   /** ENG-2444 — each slide's picture brief: its Google Images searches run in the first round, beside the others. */
   briefs?: ReadonlyMap<number, PictureBrief>
+  /**
+   * ENG-2444 phase 2c — reads one Instagram or Facebook photo post (the Apify single-post reader, its spend on the
+   * run's ledger) within `deadlineAt`; null when it could not be read. Absent: no social round.
+   */
+  socialPosts?: { read: (postUrl: string, deadlineAt: number) => Promise<SocialPostRead | null> }
+  /** ENG-2446 — the briefs' Google Images searches only: no web pages read, no free libraries (a likeness's reference). */
+  googleOnly?: true
+  /**
+   * ENG-2445 phase 3 — the fix round (see {@link FixRoundRecord}). `coveredAfter` says which slides the pool covers under
+   * the desk's checks; `fixable` picks the photos to mend for the bare slides (best first); `store` saves a mended photo
+   * and returns its address (null: not stored, not used). Absent: no fix round.
+   */
+  fix?: {
+    coveredAfter: (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, MeasuredCandidate> }) => Set<number>
+    fixable: (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, MeasuredCandidate> }, bare: number[]) => FixablePhoto[]
+    store: (bytes: Buffer, candidateId: string) => Promise<string | null>
+    deadlineAt?: number
+    /** Tests: the mend itself (default {@link fixPhoto}). */
+    mend?: (bytes: Buffer, recipe: PhotoFixRecipe, deadlineAt: number, overlayText?: string) => Promise<PhotoFixOutcome>
+  }
 }): Promise<PhotoDeskSearchResult> {
   /** ENG-2444 — why each download failed (the last try's reason), for the record. */
   const downloadFailures = new Map<string, string>()
+  /** ENG-2445 — photos too small for the pool but big enough to enlarge, by candidate id (the fix round's). */
+  const smallBytes = new Map<string, Buffer>()
   const fetchOnce = async (candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl'>): Promise<Buffer | null> => {
     if (params.isOperatorCandidate(candidate as CarouselImageCandidate)) {
       const downloaded = await downloadImageAsBase64(candidate.imageUrl).catch(() => null)
@@ -536,6 +742,7 @@ export async function runPhotoDeskSearch(params: {
       return fetched.bytes
     }
     downloadFailures.set(candidate.id, fetched.failure)
+    if (fetched.small) smallBytes.set(candidate.id, fetched.small)
     // A deterministic refusal (a 4xx, a page that is not an image, too small) is not tried again.
     if (!fetched.retryable) throw new DeterministicFetchFailure(fetched.failure)
     return null
@@ -629,7 +836,9 @@ export async function runPhotoDeskSearch(params: {
   const seenImages = new Set(params.verifiedCandidates.map((candidate) => candidate.imageUrl))
   // ENG-921 — a page the last search turned down is not a candidate again.
   const seenPages = new Set([...params.verifiedCandidates.map((candidate) => candidate.sourceUrl), ...(again?.excludePages ?? [])])
-  const searchGoogle = async (): Promise<{ google: CommonsPhotoSearchResult; picked: Array<CarouselImageCandidate & { slide?: number }>; trace: GooglePhotoTrace[] }> => {
+  /** ENG-2445 — the Google photos too small for the pool, each with the slide it was found for. */
+  const smallGoogle: Array<CarouselImageCandidate & { slide: number }> = []
+  const searchGoogle = async (): Promise<{ google: GoogleImagesSearchResult; picked: Array<CarouselImageCandidate & { slide?: number }>; trace: GooglePhotoTrace[] }> => {
     if (googlePlan.queries.length === 0) return { google: { status: 'skipped', queries: [], photos: [] }, picked: [], trace: [] }
     // Review: the search and the picks' downloads share Google's one budget.
     const startedAt = Date.now()
@@ -645,13 +854,20 @@ export async function runPhotoDeskSearch(params: {
       excluded: (row) => (seenImages.has(row.imageUrl) || seenPages.has(row.sourceUrl)
         ? 'already_a_candidate'
         : isPaidStockUrl(row.imageUrl) || isPaidStockUrl(row.sourceUrl) ? 'paid_stock' : null),
-      download: async (candidate) => ((await fetchBytes(candidate)) ? null : downloadFailures.get(candidate.id) ?? 'unreadable'),
+      download: async (candidate) => {
+        if (await fetchBytes(candidate)) return null
+        // ENG-2445 — too small for the pool, big enough to enlarge: kept for the fix round, for its slide.
+        if (smallBytes.has(candidate.id) && candidate.slide !== undefined) smallGoogle.push(candidate as CarouselImageCandidate & { slide: number })
+        return downloadFailures.get(candidate.id) ?? 'unreadable'
+      },
       deadlineAt: startedAt + GOOGLE_MAX_MS,
     })
     return { google, picked, trace }
   }
   const [visualSearch, { libraryQueries, commons, openverse }, { google, picked: googlePicked, trace: googleTrace }] = await Promise.all([
-    discoverFocusedVisualSources({
+    params.googleOnly
+      ? Promise.resolve<PerplexityVisualSearchResult>({ provider: 'openrouter', model: '', status: 'skipped', requestedImages: 0, candidatePages: [] })
+      : discoverFocusedVisualSources({
       articleTitle: params.articleTitle,
       // ENG-921 — the operator's subject is already on the slide the caller hands in ("Photo wanted: …").
       slides: uncovered,
@@ -665,7 +881,9 @@ export async function runPhotoDeskSearch(params: {
       ...(params.eventDate ? { eventDate: params.eventDate } : {}),
       sourceOutlets: params.sourceOutlets,
     }),
-    searchLibraries(),
+    params.googleOnly
+      ? Promise.resolve({ libraryQueries: { status: 'skipped', bySlide: new Map() } as PhotoLibraryQueriesResult, commons: { status: 'skipped', queries: [], photos: [] } as CommonsPhotoSearchResult, openverse: { status: 'skipped', queries: [], photos: [] } as CommonsPhotoSearchResult })
+      : searchLibraries(),
     searchGoogle(),
   ])
 
@@ -722,7 +940,7 @@ export async function runPhotoDeskSearch(params: {
   const measured = new Map([...verifiedMeasured, ...webMeasured])
   /** ENG-2444 — a round's matcher trouble, kept: the next round's `webPhotoMatch` replaces this one's. */
   const matcherErrors: NonNullable<PhotoDeskSearchResult['matcherErrors']> = []
-  const noteMatcher = (round: 'first' | 'try_harder' | 'stock', match: CarouselImageMatchResult) => {
+  const noteMatcher = (round: 'first' | 'social' | 'try_harder' | 'fix' | 'stock', match: CarouselImageMatchResult) => {
     const error = match.webPhotoMatch?.error ?? (match.webPhotoMatch?.status === 'vision_unavailable' ? 'vision_unavailable' : undefined)
     if (error) matcherErrors.push({ round, error: error.slice(0, 300) })
   }
@@ -745,8 +963,252 @@ export async function runPhotoDeskSearch(params: {
     downloadFailures,
     matcherErrors,
   }
+  // ENG-2444 phase 2c — the person slides the first round left bare may take a social post's photo (see SocialRoundRecord).
+  const socialRound = async (result: PhotoDeskSearchResult): Promise<PhotoDeskSearchResult> => {
+    const reader = params.socialPosts
+    const coveredAfter = params.tryHarder?.coveredAfter ?? params.stock?.coveredAfter
+    const socialByQuery = google.status === 'completed' ? google.socialByQuery : undefined
+    const personPlans = googlePlan.slides.filter((slide) => slide.person)
+    if (!reader || !coveredAfter || !socialByQuery || personPlans.length === 0) return result
+    const coveredNow = coveredAfter({ match: result.imageMatch, candidates: result.candidates, measured: result.measured })
+    const bare = personPlans.filter((slide) => !coveredNow.has(slide.position))
+    const bareSlides = bare.map((slide) => slide.position)
+    if (bare.length === 0) return result
+    if (deskDeadline !== undefined && deskDeadline - Date.now() < SOCIAL_MIN_LEFT_MS) {
+      return { ...result, social: { status: 'skipped', reason: 'no_time_left', slides: bareSlides, posts: [], added: 0 } }
+    }
+    const peopleOf = (position: number) => {
+      const confirmed = confirmedPeople([{ position }])
+      return confirmed.length > 0 ? confirmed : params.briefs?.get(position)?.people ?? []
+    }
+    // Staging 27 Nov (variant fa6dc9df): the first round fills the pool's cap on most decks, so a cap on this round made
+    // it skip as `no_room` exactly where it is for (a bare person slide). Its posts are a bounded extra outside the cap:
+    // at most SOCIAL_MAX_POSTS a carousel, read only for person slides still without a photo.
+    const picks = pickSocialPosts({
+      slides: bare.map((slide) => ({ position: slide.position, queries: slide.queries, people: peopleOf(slide.position) })),
+      queries: google.queries,
+      socialByQuery,
+      excluded: (postUrl) => seenPages.has(postUrl),
+      max: SOCIAL_MAX_POSTS,
+    })
+    if (picks.length === 0) return { ...result, social: { status: 'skipped', reason: 'no_social_posts', slides: bareSlides, posts: [], added: 0 } }
+    const startedAt = Date.now()
+    let late = false
+    const posts: SocialRoundRecord['posts'] = []
+    const trace: GooglePhotoTrace[] = []
+    const run = async () => {
+      const read = await Promise.all(picks.map(async (pick, index) => {
+        const id = `${params.webIdPrefix}social-${pick.slide}-${index + 1}`
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const media = await Promise.race([
+          reader.read(pick.hit.postUrl, Date.now() + SOCIAL_RESOLVE_MS).catch(() => null),
+          new Promise<'timed_out'>((resolve) => { timer = setTimeout(() => resolve('timed_out'), SOCIAL_RESOLVE_MS) }),
+        ]).finally(() => clearTimeout(timer))
+        if (media === 'timed_out' || media === null) {
+          return { pick, id, stopped: media === 'timed_out' ? 'read_timed_out' : 'read_failed', ownAccount: isOwnAccount(pick.hit.ownerHint, pick.people) }
+        }
+        const made = socialPostCandidate({ id, hit: pick.hit, media, people: pick.people })
+        return { pick, id, ...made }
+      }))
+      // The person's own account first.
+      const ordered = [...read].sort((a, b) => Number(b.ownAccount) - Number(a.ownAccount))
+      const added: CarouselImageCandidate[] = []
+      // Review — after the round's time is up nothing more is pooled, recorded or paid for.
+      if (late) return { added, match: result.imageMatch, measuredMore: new Map<string, MeasuredCandidate>() }
+      for (const entry of ordered) {
+        const candidate = 'candidate' in entry ? entry.candidate : undefined
+        let stopped = 'stopped' in entry ? entry.stopped : undefined
+        if (candidate && !keep(candidate)) stopped = 'already_a_candidate'
+        if (candidate && !stopped) added.push(candidate)
+        posts.push({ id: entry.id, slide: entry.pick.slide, post: entry.pick.hit.postUrl, own_account: entry.ownAccount, ...(stopped ? { stopped } : {}) })
+        trace.push({ id: entry.id, slide: entry.pick.slide, imageUrl: candidate?.imageUrl ?? '', sourceUrl: entry.pick.hit.postUrl, ...(stopped ? { stopped } : {}) })
+      }
+      if (added.length === 0 || late) return { added: [] as CarouselImageCandidate[], match: result.imageMatch, measuredMore: new Map<string, MeasuredCandidate>() }
+      const [match, measuredMore] = await Promise.all([
+        extendCarouselImageMatch({
+          slides: params.slides,
+          previous: result.imageMatch,
+          previousCandidates: result.candidates,
+          newCandidates: added,
+          requirements: params.requirements,
+          fetchPhoto: fetchBytes,
+          batchSize: MATCHER_BATCH_SIZE,
+          representative: true,
+          ...(params.portraits ? { portraits: true } : {}),
+          ...(params.ownMaterial ? { ownMaterial: true } : {}),
+          attribution: params.attribution,
+        }),
+        measurePhotoDeskCandidates({ candidates: added, fetchBytes, ...measureWindows }),
+      ])
+      if (!late) noteMatcher('social', match)
+      return { added, match, measuredMore }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const outcome = await Promise.race([
+      run().catch((error: unknown) => ({ error: error instanceof Error ? error.message.slice(0, 200) : String(error) })),
+      new Promise<'timed_out'>((resolve) => { timer = setTimeout(() => { late = true; resolve('timed_out') }, SOCIAL_MAX_MS) }),
+    ]).finally(() => clearTimeout(timer))
+    const ms = Date.now() - startedAt
+    // Copies: a read still running after the time-out never changes the record.
+    const traced = trace.length > 0 ? { socialTrace: [...trace] } : {}
+    if (outcome === 'timed_out') return { ...result, ...traced, social: { status: 'timed_out', slides: bareSlides, posts: [...posts], added: 0, ms } }
+    if ('error' in outcome) return { ...result, ...traced, social: { status: 'failed', reason: outcome.error, slides: bareSlides, posts, added: 0, ms } }
+    if (outcome.added.length === 0) return { ...result, ...traced, social: { status: 'searched', reason: 'nothing_usable', slides: bareSlides, posts, added: 0, ms } }
+    const matched = outcome.match.status === 'matched' || result.imageMatch.status !== 'matched' ? outcome.match : result.imageMatch
+    return {
+      ...result,
+      ...traced,
+      imageMatch: matched,
+      candidates: [...result.candidates, ...outcome.added],
+      measured: new Map([...result.measured, ...outcome.measuredMore]),
+      social: { status: 'searched', slides: bareSlides, posts, added: outcome.added.length, ms },
+    }
+  }
+  // ENG-2445 phase 3 — the bare slides' photos that can be mended (see FixRoundRecord).
+  const fixRound = async (result: PhotoDeskSearchResult): Promise<PhotoDeskSearchResult> => {
+    const fix = params.fix
+    if (!fix || again) return result
+    const pool = (from: PhotoDeskSearchResult) => ({ match: from.imageMatch, candidates: from.candidates, measured: from.measured })
+    const coveredNow = fix.coveredAfter(pool(result))
+    const bareSlides = uncovered.filter((slide) => !coveredNow.has(slide.position)).map((slide) => slide.position)
+    if (bareSlides.length === 0) return result
+    const roundDeadline = Math.min(Date.now() + FIX_MAX_MS, fix.deadlineAt ?? Number.POSITIVE_INFINITY)
+    if (fix.deadlineAt !== undefined && fix.deadlineAt - Date.now() < FIX_MIN_LEFT_MS) {
+      return { ...result, fix: { status: 'skipped', reason: 'no_time_left', slides: bareSlides, fixes: [], added: 0 } }
+    }
+    const startedAt = Date.now()
+    let late = false
+    const fixes: FixRoundRecord['fixes'] = []
+    let smallRead: string[] = []
+    const mend = fix.mend ?? ((bytes: Buffer, recipe: PhotoFixRecipe, deadlineAt: number, overlayText?: string) => fixPhoto({ bytes, recipe, deadlineAt, ...(overlayText ? { overlayText } : {}), ...(params.attribution ? { attribution: params.attribution } : {}) }))
+    const run = async () => {
+      /**
+       * Review — the pool the picks are made from: the round's pool with the small photos read in. They never stay in
+       * the pool itself: off the desk nothing checks a photo's size, so an unmended 420 px photo could be placed.
+       */
+      let picking = result
+      // 1. The bare slides' too-small Google photos, read and measured like any other (the desk refuses them for size).
+      const pooledIds = new Set(picking.candidates.map((candidate) => candidate.id))
+      const perSlide = new Map<number, number>()
+      const small = smallGoogle.filter((candidate) => {
+        if (!bareSlides.includes(candidate.slide) || pooledIds.has(candidate.id)) return false
+        const count = perSlide.get(candidate.slide) ?? 0
+        if (count >= FIX_MAX_SMALL_PER_SLIDE) return false
+        perSlide.set(candidate.slide, count + 1)
+        return true
+      }).slice(0, FIX_MAX_SMALL).map(({ slide: _slide, ...candidate }) => candidate)
+      if (small.length > 0) {
+        for (const candidate of small) {
+          const bytes = smallBytes.get(candidate.id)
+          if (bytes) downloads.set(candidate.id, Promise.resolve(bytes))
+        }
+        smallRead = small.map((candidate) => candidate.id)
+        const [match, measuredMore] = await Promise.all([
+          extendCarouselImageMatch({
+            slides: params.slides,
+            previous: picking.imageMatch,
+            previousCandidates: picking.candidates,
+            newCandidates: small,
+            requirements: params.requirements,
+            fetchPhoto: fetchBytes,
+            batchSize: MATCHER_BATCH_SIZE,
+            representative: true,
+            ...(params.portraits ? { portraits: true } : {}),
+            ...(params.ownMaterial ? { ownMaterial: true } : {}),
+            attribution: params.attribution,
+          }),
+          measurePhotoDeskCandidates({ candidates: small, fetchBytes, ...measureWindows }),
+        ])
+        if (late) return result
+        noteMatcher('fix', match)
+        picking = {
+          ...picking,
+          imageMatch: match.status === 'matched' || picking.imageMatch.status !== 'matched' ? match : picking.imageMatch,
+          candidates: [...picking.candidates, ...small],
+          measured: new Map([...picking.measured, ...measuredMore]),
+        }
+      }
+      // 2. What to mend, one photo a slide; 3. mended side by side, each checked against its original and stored.
+      const picks = fix.fixable(pool(picking), bareSlides).slice(0, FIX_MAX_PHOTOS)
+      const byId = new Map(picking.candidates.map((candidate) => [candidate.id, candidate]))
+      const mended = await Promise.all(picks.map(async (pick) => {
+        const original = byId.get(pick.candidateId)
+        const bytes = picking.measured.get(pick.candidateId)?.bytes
+        const entry: FixRoundRecord['fixes'][number] = { from: pick.candidateId, slide: pick.slide, recipe: pick.recipe, outcome: 'no_photo' }
+        fixes.push(entry)
+        if (!original || !bytes) return null
+        // Review — each mend leaves the round time to store, re-read and measure what it made.
+        const outcome = await mend(bytes, pick.recipe, roundDeadline - FIX_REREAD_RESERVE_MS, pick.overlayText)
+        entry.ms = outcome.ms
+        if ('check' in outcome) entry.faces = outcome.check.faces
+        if (outcome.status !== 'fixed') {
+          entry.outcome = outcome.status === 'refused' ? `refused:${outcome.reason}` : `failed:${outcome.reason}`
+          return null
+        }
+        if (late) return null
+        const id = `${pick.candidateId}${FIXED_PHOTO_ID_SUFFIX}`
+        const stored = await fix.store(outcome.bytes, id).catch(() => null)
+        if (!stored) {
+          entry.outcome = 'store_failed'
+          return null
+        }
+        entry.outcome = 'mended'
+        entry.id = id
+        downloads.set(id, Promise.resolve(outcome.bytes))
+        const candidate: CarouselImageCandidate = { ...original, id, imageUrl: stored, photoFix: { recipe: pick.recipe, from: original.id, originalImageUrl: original.imageUrl, ...(pick.soft ? { soft: true } : {}) } }
+        return candidate
+      }))
+      const added = mended.filter((candidate): candidate is CarouselImageCandidate => candidate !== null)
+      if (added.length === 0 || late) return result
+      // 4. The mended copies, read again and measured: placed only under every normal check.
+      const [match, measuredMore] = await Promise.all([
+        extendCarouselImageMatch({
+          slides: params.slides,
+          previous: result.imageMatch,
+          previousCandidates: result.candidates,
+          newCandidates: added,
+          requirements: params.requirements,
+          fetchPhoto: fetchBytes,
+          batchSize: MATCHER_BATCH_SIZE,
+          representative: true,
+          ...(params.portraits ? { portraits: true } : {}),
+          ...(params.ownMaterial ? { ownMaterial: true } : {}),
+          attribution: params.attribution,
+        }),
+        measurePhotoDeskCandidates({ candidates: added, fetchBytes, ...measureWindows }),
+      ])
+      if (late) return result
+      noteMatcher('fix', match)
+      return {
+        ...result,
+        imageMatch: match.status === 'matched' || result.imageMatch.status !== 'matched' ? match : result.imageMatch,
+        candidates: [...result.candidates, ...added],
+        measured: new Map([...result.measured, ...measuredMore]),
+      }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const outcome = await Promise.race([
+      run().catch((error: unknown) => ({ error: error instanceof Error ? error.message.slice(0, 200) : String(error) })),
+      new Promise<'timed_out'>((resolve) => { timer = setTimeout(() => { late = true; resolve('timed_out') }, Math.max(0, roundDeadline - Date.now())) }),
+    ]).finally(() => clearTimeout(timer))
+    const ms = Date.now() - startedAt
+    const record = (status: FixRoundRecord['status'], extra: Partial<FixRoundRecord> = {}): FixRoundRecord => ({
+      status,
+      slides: bareSlides,
+      ...(smallRead.length > 0 ? { small: [...smallRead] } : {}),
+      fixes: fixes.map((entry) => ({ ...entry })),
+      added: 0,
+      ms,
+      ...extra,
+    })
+    if (outcome === 'timed_out') return { ...result, fix: record('timed_out') }
+    if ('error' in outcome) return { ...result, fix: record('failed', { reason: outcome.error }) }
+    const added = outcome.candidates.filter((candidate) => candidate.photoFix).length
+      - result.candidates.filter((candidate) => candidate.photoFix).length
+    return { ...outcome, fix: record('searched', { added, ...(fixes.length === 0 ? { reason: 'nothing_fixable' } : {}) }) }
+  }
   // ENG-2038 — Pexels, for what the web rounds left without a photo.
-  const stockRound = async (result: PhotoDeskSearchResult): Promise<PhotoDeskSearchResult> => {
+  const pexelsRound = async (result: PhotoDeskSearchResult): Promise<PhotoDeskSearchResult> => {
     const stock = params.stock
     if (!stock) return result
     const coveredNow = stock.coveredAfter({ match: result.imageMatch, candidates: result.candidates, measured: result.measured })
@@ -803,14 +1265,18 @@ export async function runPhotoDeskSearch(params: {
       stock: { status: 'searched', slides: bareSlides, added: outcome.added.length, queries, ms },
     }
   }
-  if (!params.tryHarder || again) return stockRound(first)
+  // ENG-2445 — the fix round runs before Pexels: a mended real photo of the story beats a stock picture.
+  const stockRound = async (result: PhotoDeskSearchResult): Promise<PhotoDeskSearchResult> => pexelsRound(await fixRound(result))
+  // ENG-2444 phase 2c — the social round belongs to the first round: the rounds after it build on what it added.
+  const base = await socialRound(first)
+  if (!params.tryHarder || again) return stockRound(base)
   // ENG-1358 — the slides the whole first pool still leaves without a photo.
-  const stillCovered = params.tryHarder.coveredAfter({ match: imageMatch, candidates, measured })
+  const stillCovered = params.tryHarder.coveredAfter({ match: base.imageMatch, candidates: base.candidates, measured: base.measured })
   const bare = uncovered.filter((slide) => !stillCovered.has(slide.position))
   const bareSlides = bare.map((slide) => slide.position)
-  if (bare.length === 0) return stockRound({ ...first, tryHarder: { status: 'skipped', reason: 'every_slide_has_a_photo', slides: [], added: 0 } })
+  if (bare.length === 0) return stockRound({ ...base, tryHarder: { status: 'skipped', reason: 'every_slide_has_a_photo', slides: [], added: 0 } })
   const leftMs = params.tryHarder.deadlineAt === undefined ? Number.POSITIVE_INFINITY : params.tryHarder.deadlineAt - Date.now()
-  if (leftMs < TRY_HARDER_MIN_LEFT_MS) return stockRound({ ...first, tryHarder: { status: 'skipped', reason: 'no_time_left', slides: bareSlides, added: 0 } })
+  if (leftMs < TRY_HARDER_MIN_LEFT_MS) return stockRound({ ...base, tryHarder: { status: 'skipped', reason: 'no_time_left', slides: bareSlides, added: 0 } })
   const startedAt = Date.now()
   // The round's result is dropped after its time limit; its paid steps not yet started never start.
   let late = false
@@ -856,12 +1322,12 @@ export async function runPhotoDeskSearch(params: {
       ...leftOver,
       ...[...alternate(moreSpecific, moreLibrary), ...moreBroad].map((row, index) => ({ ...row, id: `${params.webIdPrefix}more-${index + 1}` })),
     ].slice(0, TRY_HARDER_MAX_CANDIDATES)
-    if (more.length === 0 || late) return { added: [] as CarouselImageCandidate[], match: imageMatch, measuredMore: new Map<string, MeasuredCandidate>(), queries }
+    if (more.length === 0 || late) return { added: [] as CarouselImageCandidate[], match: base.imageMatch, measuredMore: new Map<string, MeasuredCandidate>(), queries }
     const [match, measuredMore] = await Promise.all([
       extendCarouselImageMatch({
         slides: params.slides,
-        previous: imageMatch,
-        previousCandidates: candidates,
+        previous: base.imageMatch,
+        previousCandidates: base.candidates,
         newCandidates: more,
         requirements: params.requirements,
         fetchPhoto: fetchBytes,
@@ -882,16 +1348,16 @@ export async function runPhotoDeskSearch(params: {
     new Promise<'timed_out'>((resolve) => { timer = setTimeout(() => { late = true; resolve('timed_out') }, TRY_HARDER_MAX_MS) }),
   ]).finally(() => clearTimeout(timer))
   const ms = Date.now() - startedAt
-  if (outcome === 'timed_out') return stockRound({ ...first, tryHarder: { status: 'timed_out', slides: bareSlides, added: 0, ms } })
-  if ('error' in outcome) return stockRound({ ...first, tryHarder: { status: 'failed', reason: outcome.error, slides: bareSlides, added: 0, ms } })
-  if (outcome.added.length === 0) return stockRound({ ...first, tryHarder: { status: 'searched', reason: 'nothing_new', slides: bareSlides, added: 0, queries: outcome.queries, ms } })
+  if (outcome === 'timed_out') return stockRound({ ...base, tryHarder: { status: 'timed_out', slides: bareSlides, added: 0, ms } })
+  if ('error' in outcome) return stockRound({ ...base, tryHarder: { status: 'failed', reason: outcome.error, slides: bareSlides, added: 0, ms } })
+  if (outcome.added.length === 0) return stockRound({ ...base, tryHarder: { status: 'searched', reason: 'nothing_new', slides: bareSlides, added: 0, queries: outcome.queries, ms } })
   // A matcher that failed on the new photos keeps the first round's matches.
-  const matched = outcome.match.status === 'matched' || imageMatch.status !== 'matched' ? outcome.match : imageMatch
+  const matched = outcome.match.status === 'matched' || base.imageMatch.status !== 'matched' ? outcome.match : base.imageMatch
   return stockRound({
-    ...first,
+    ...base,
     imageMatch: matched,
-    candidates: [...candidates, ...outcome.added],
-    measured: new Map([...measured, ...outcome.measuredMore]),
+    candidates: [...base.candidates, ...outcome.added],
+    measured: new Map([...base.measured, ...outcome.measuredMore]),
     tryHarder: { status: 'searched', slides: bareSlides, added: outcome.added.length, queries: outcome.queries, ms },
   })
 }

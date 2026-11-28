@@ -9,6 +9,7 @@ import type { CostAttribution } from '@/lib/ai/usage-meter'
 import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { BRAND_PRODUCT_CANDIDATE_ID } from '@/lib/content/brand-product-pictures'
+import { registrableDomainOf } from '@/lib/content/writing-rule-count'
 import {
   carouselEntityKey,
   evaluateCarouselSubjectGate,
@@ -18,8 +19,14 @@ import {
   isPortraitPlacement,
   NAMED_PERSON_PAGE_PORTRAIT,
   NAMED_PERSON_PORTRAIT,
+  PAGE_NAMES_PERSON_IN_PART,
+  pageAndReadingName,
+  pagePortraitPersonFor,
+  pagePortraitPersonInPart,
+  framePortraitReadsNoOne,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   readableAddress,
+  REEL_SOURCE_PHOTO_ID_PREFIX,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   isOccasionSlide,
   PAST_EVENT_BACKGROUND,
@@ -91,6 +98,12 @@ export interface CarouselImageCandidate extends ResolvedSourceImage {
   id: string
   /** ENG-1907 — a still from the operator's video: the speaker of the exact quote it was cut at. */
   quotedSpeaker?: string
+  /**
+   * ENG-2445 — a photo mended by the fix round (its outlet's mark removed, or enlarged to 2K), stored at `imageUrl`:
+   * the recipe, the original's id and its own address, and whether the original failed the desk for softness (`soft`:
+ * the mend is then held to the sharpness bar). Its page, outlet and credit stay the original's.
+   */
+  photoFix?: { recipe: 'clean' | 'upscale'; from: string; originalImageUrl: string; soft?: boolean }
 }
 
 export interface CarouselImageAnalysis {
@@ -130,6 +143,12 @@ export interface CarouselImageAnalysis {
    * every slide. Optional on the TYPE (stored analyses predate it); written only when true.
    */
   collage?: boolean
+  /**
+   * ENG-2444 phase 2c — the frame shows violence: a weapon aimed or fired, blood, a fight, or an explosion with people
+   * in it, a game's or a film's scene included. The photo desk refuses it unless the brand allows game and film
+   * violence (Agent Config). Optional on the TYPE (stored analyses predate it); written only when true.
+   */
+  violence?: boolean
   /**
    * ENG-1822 (staging 136dde9a, 3 Nov: a "BURSA MALAYSIA" sign lost its "M" to the crop; OCR cannot read
    * 3D display lettering) — the box round the photo's main readable lettering in the scene (a sign, a
@@ -200,6 +219,11 @@ export interface CarouselSlideImageScore {
    * refused person photos say how sure it was): `namedPortrait` is what decides. Absent: not asked, or not answered.
    */
   namedPortraitReading?: number
+  /**
+   * ENG-2444 (Andre, 27 Nov) — a page portrait is placed only when a second site's photo, also named by its own page as
+   * this person, was judged the same face ({@link settlePagePortraits}): that photo and its site.
+   */
+  corroboratedBy?: { candidateId: string; site: string }
   totalScore: number
   rationale: string
   reasonCodes: string[]
@@ -224,6 +248,15 @@ export interface CarouselImageMatchResult {
    * (`extendCarouselImageMatch`). Absent when there were no web photos, or everything was scored at once.
    */
   webPhotoMatch?: { status: 'matched' | 'vision_unavailable'; candidateCount: number; error?: string }
+}
+
+/** ENG-2444 — one comparison of two page portraits from different sites: are they the same person? */
+export interface PagePortraitCheck {
+  slidePosition: number
+  candidateIds: [string, string]
+  sites: [string, string]
+  /** `same`: one person, two different photos. Every other answer fails closed. */
+  verdict: 'same' | 'different' | 'same_photo' | 'unsure' | 'unavailable'
 }
 
 /**
@@ -287,6 +320,8 @@ const candidateRowSchema = z.object({
   unsafe: z.boolean().default(false),
   // ENG-2444 phase 2b — omitted, null or unreadable is false: an older reply shape keeps today's behaviour.
   collage: z.boolean().nullish().catch(false),
+  // ENG-2444 phase 2c — the same: omitted, null or unreadable is false.
+  violence: z.boolean().nullish().catch(false),
   // ENG-1822 — named edges in thousandths of the image, or null; never fatal (named, so no model's own
   // coordinate order can swap the axes: review).
   scene_text_box: z.object({ left: z.number(), top: z.number(), right: z.number(), bottom: z.number() }).nullish().catch(undefined),
@@ -355,6 +390,21 @@ export function readMatcherReply(value: unknown): { rows: MatcherReplyRow[]; row
   return { rows: read, rowProblems, scoreProblems }
 }
 
+/**
+ * ENG-2444 (staging 65c1c837, 27 Nov) — what the matcher is told about where a photo came from. A found photo's page title
+ * and address name whoever the search asked for ("thebusinessyear.com/interview/mattar-al-tayer/"), so the matcher
+ * "recognised" Mattar Al Tayer in a portrait of another man and the right-person check placed it as confirmed. Every photo
+ * but the deck's own (a cited source's, a reel's cited source's, the operator's, the deck's video still, the brand's) gives
+ * only its site, so who, which event and which place it shows are read from the frame; its page still has to name the
+ * person (`rightPersonCheck`), and a face nobody recognised goes to the two-site comparison (`settlePagePortraits`). PURE.
+ */
+export function provenanceForMatcher(candidate: Pick<CarouselImageCandidate, 'id' | 'sourceName' | 'sourceUrl'>): { source_name?: string; source_url: string } {
+  if (isDecksOwnPhoto(candidate) || candidate.id.startsWith(REEL_SOURCE_PHOTO_ID_PREFIX)) return { source_name: candidate.sourceName, source_url: candidate.sourceUrl }
+  let host = ''
+  try { host = new URL(candidate.sourceUrl).hostname.replace(/^www\./, '') } catch { /* an unreadable address gives no site */ }
+  return { source_name: host || undefined, source_url: host ? `https://${host}/` : '' }
+}
+
 const MATCHER_SYSTEM = `You are the photo editor for a factual Instagram news carousel.
 Analyze each numbered candidate image, then score how well it illustrates each numbered slide.
 
@@ -391,6 +441,9 @@ Return ONLY JSON matching the requested schema.
 - collage: true when the image is a composite of two or more separate photos or panels — a split screen,
   a grid, a before/after pair, or a graphic with photo insets or cut-outs. False for one photograph, even
   one with a sign, a screen or a framed picture inside the scene.
+- violence: true when the frame shows violence — a weapon aimed or fired, blood, a fight, or an explosion with
+  people in it — in a real photo OR a scene from a video game or a film. False for a weapon held at rest or on
+  display, a uniform, a parade or a sports tackle.
 - scene_text_box: {"left", "top", "right", "bottom"} in thousandths of the image (0–1000, left/right
   across, top/bottom down), the box round ALL the words of the photo's ONE main piece of large lettering in
   the scene — a building's sign, a banner, a screen's title — so a crop keeps it whole; null when the photo
@@ -425,6 +478,27 @@ function isWatermarked(
   return /\b(?:getty|reuters|afp|ap photo|epa|shutterstock|alamy|bernama|scmp)\b/i.test(printed)
 }
 
+/**
+ * ENG-2445 — a stock agency's, photo agency's or wire service's mark: never removed (the photo is licensed, not ours to
+ * clean). A newspaper or broadcaster (Gulf News, NDTV, the SCMP) is an outlet, and its mark may be.
+ */
+const AGENCY_MARK = /\b(?:getty|reuters|afp|ap|ap photo|associated press|epa|shutterstock|alamy|istock|adobe ?stock|dreamstime|123rf|depositphotos|corbis|bernama|xinhua|ani|pti|ians|wam|anadolu|aa photo|dpa|efe|ansa|kyodo|yonhap|tass|ria novosti|sputnik|zuma|imago|sipa|nurphoto|bloomberg|pa images|pa wire|press association|rex features|shutterstock editorial|eyevine|polaris|abaca|sopa images|xinhua news agency|wire)\b/i
+
+/**
+ * ENG-2445 — true when a photo's printed mark may be removed: an outlet's, read off the photo. Never an agency's or wire
+ * service's, and never a mark the matcher flagged without reading what it says (it could be any agency's). PURE.
+ */
+export function watermarkCleanable(embeddedText: string | undefined): boolean {
+  const printed = embeddedText?.trim() ?? ''
+  return printed.length >= 2 && !AGENCY_MARK.test(printed)
+}
+
+/**
+ * ENG-1893 / ENG-1907 / ENG-2385 / ENG-2444 — the codes a passed gate copies onto the pair's score, which the slide and
+ * the desk read (an unconfirmed video still, a still cut at the speaker's quote, a portrait standing in, a page portrait).
+ */
+export const GATE_CODES_ON_SCORE = [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT, NAMED_PERSON_PORTRAIT, NAMED_PERSON_PAGE_PORTRAIT] as const
+
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
 }
@@ -457,6 +531,11 @@ function ownSourceText(candidate: CarouselImageCandidate): string {
 function isDecksOwnPhoto(candidate: Pick<CarouselImageCandidate, 'id'>): boolean {
   return candidate.id === BRAND_PRODUCT_CANDIDATE_ID
     || [VERIFIED_SOURCE_IMAGE_ID_PREFIX, OPERATOR_PHOTO_ID_PREFIX, SOURCE_VIDEO_STILL_ID_PREFIX].some((prefix) => candidate.id.startsWith(prefix))
+}
+
+/** ENG-2456 — a photo the operator, the deck's own video or the brand supplied: never a page portrait, either side. */
+function isSuppliedPhoto(candidate: Pick<CarouselImageCandidate, 'id'>): boolean {
+  return candidate.id === BRAND_PRODUCT_CANDIDATE_ID || [OPERATOR_PHOTO_ID_PREFIX, SOURCE_VIDEO_STILL_ID_PREFIX].some((prefix) => candidate.id.startsWith(prefix))
 }
 
 /** ENG-2403 — what a found photo's own source says of its occasion ({@link occasionInSource}); undefined for the deck's own. */
@@ -797,15 +876,12 @@ async function scoreCandidates(
 ${JSON.stringify(slides)}
 
 Candidate images are attached in candidate_index order, starting at 0.
+A found photo (not the story's own) gives only its site: who, which event and which place it shows must come from the frame itself.
 Candidate provenance:
-${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
-  candidate_index,
-  source_name: candidate.sourceName,
-  source_url: candidate.sourceUrl,
-})))}
+${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({ candidate_index, ...provenanceForMatcher(candidate) })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"collage":false,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"collage":false,"violence":false,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
@@ -863,6 +939,7 @@ Return:
         ...(row.embedded_text.trim() ? { embeddedText: row.embedded_text.trim() } : {}),
         ...(row.unsafe ? { unsafe: true } : {}),
         ...(row.collage ? { collage: true } : {}),
+        ...(row.violence ? { violence: true } : {}),
         // Review — a box across a frame of people (a press backdrop) would shrink their faces onto a blur.
         ...(sceneTextBox(row.scene_text_box) && !((row.prominent_people ?? 0) > 0 && sceneTextBox(row.scene_text_box)!.width > 0.75)
           ? { textBox: sceneTextBox(row.scene_text_box)! }
@@ -949,7 +1026,7 @@ function gateAndAssign(
 ): Pick<CarouselImageMatchResult, 'scores' | 'gateResults' | 'assignments'> {
   // Copies: the gate appends its codes to the RECORDED score, never to the caller's.
   // ENG-2444 review — a page portrait's bonus comes from this gate alone: one a previous gate gave is taken off first.
-  const scores = preGateScores.map(({ pagePortraitBonus, ...score }) => ({
+  const scores = preGateScores.map(({ pagePortraitBonus, corroboratedBy: _corroborated, ...score }) => ({
     ...score,
     totalScore: pagePortraitBonus ? Number((score.totalScore - pagePortraitBonus).toFixed(4)) : score.totalScore,
     reasonCodes: [...score.reasonCodes],
@@ -990,55 +1067,61 @@ function gateAndAssign(
       continue
     }
     const analysis = analysisByCandidate.get(score.candidateId)
+    const candidate = candidateById.get(score.candidateId)
+    const subjectGate = () => {
+      const quotedSpeaker = candidate?.quotedSpeaker
+      const still = candidate && isSourceVideoStillCandidate(candidate) ? candidate : undefined
+      return evaluateCarouselSubjectGate({
+        requirement,
+        candidateId: score.candidateId,
+        ...(quotedSpeaker ? { quotedSpeaker } : {}),
+        analysis: analysis
+          ? {
+              entities: analysis.entities,
+              subjects: analysis.subjects,
+              depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
+              prominentPeople: analysis.prominentPeople,
+            }
+          : undefined,
+        score: {
+          entityMatch: score.entityMatch,
+          sameEvent: score.sameEvent,
+          placeMismatch: score.placeMismatch,
+          contradictsSlide: score.contradictsSlide,
+          namedPortrait: score.namedPortrait,
+          otherOccasion: score.otherOccasion,
+        },
+        // ENG-1893 — a still from the deck's own video, with its video page's words.
+        ...(still ? { sourceVideoStill: { pageText: still.pageText } } : {}),
+        ...(score.namedPortrait && candidate ? { portraitSource: portraitSourceOf(candidate, slideText.get(score.slidePosition) ?? '', takesPagePortrait(requirement)) } : {}),
+        ...(occasionSlides.has(score.slidePosition) ? { occasionSlide: true, ...withOccasionSource(candidate ? occasionSourceOf(candidate, deckText, deckPlaces) : undefined) } : {}),
+      })
+    }
     // ENG-763 — a watermarked photo fails for every slide, before the subject gate and outside
     // every relaxation: no policy admits a publisher's mark onto a client's slide. ENG-891 — nor
-    // an unsafe frame.
+    // an unsafe frame. ENG-2445 — an outlet's mark (never an agency's) is noted with the subject gate's verdict without
+    // it, for the fix round: the photo is placed only once cleaned and read again.
     if (analysis?.watermarked || analysis?.unsafe) {
+      const cleaned = analysis.watermarked && !analysis.unsafe && watermarkCleanable(analysis.embeddedText) ? subjectGate() : undefined
       const gate = {
         slidePosition: score.slidePosition,
         candidateId: score.candidateId,
         kind: requirement.kind,
         passed: false,
         reasonCodes: [analysis.watermarked ? SOURCE_PHOTO_WATERMARKED : SOURCE_PHOTO_UNSAFE],
+        ...(cleaned ? { ifCleaned: { passed: cleaned.passed, reasonCodes: cleaned.reasonCodes } } : {}),
       }
       gateResults.push(gate)
       score.reasonCodes.push(...gate.reasonCodes)
       continue
     }
-    const candidate = candidateById.get(score.candidateId)
-    const quotedSpeaker = candidate?.quotedSpeaker
-    const still = candidate && isSourceVideoStillCandidate(candidate) ? candidate : undefined
-    const gate = evaluateCarouselSubjectGate({
-      requirement,
-      candidateId: score.candidateId,
-      ...(quotedSpeaker ? { quotedSpeaker } : {}),
-      analysis: analysis
-        ? {
-            entities: analysis.entities,
-            subjects: analysis.subjects,
-            depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
-            prominentPeople: analysis.prominentPeople,
-          }
-        : undefined,
-      score: {
-        entityMatch: score.entityMatch,
-        sameEvent: score.sameEvent,
-        placeMismatch: score.placeMismatch,
-        contradictsSlide: score.contradictsSlide,
-        namedPortrait: score.namedPortrait,
-        otherOccasion: score.otherOccasion,
-      },
-      // ENG-1893 — a still from the deck's own video, with its video page's words.
-      ...(still ? { sourceVideoStill: { pageText: still.pageText } } : {}),
-      ...(score.namedPortrait && candidate ? { portraitSource: portraitSourceOf(candidate, slideText.get(score.slidePosition) ?? '', takesPagePortrait(requirement)) } : {}),
-      ...(occasionSlides.has(score.slidePosition) ? { occasionSlide: true, ...withOccasionSource(candidate ? occasionSourceOf(candidate, deckText, deckPlaces) : undefined) } : {}),
-    })
+    const gate = subjectGate()
     gateResults.push(gate)
     if (gate.passed) {
       // ENG-1893 — the gate's codes the slide and the desk read on: a still placed on an unconfirmed face
       // (its review code), and a still cut at the named person's own quote (ENG-1907; not re-judged).
       // ENG-2385 — and a portrait standing in for the event's photo; ENG-2444 — or one its page names, on a slide with no event.
-      for (const code of [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT, NAMED_PERSON_PORTRAIT, NAMED_PERSON_PAGE_PORTRAIT]) {
+      for (const code of GATE_CODES_ON_SCORE) {
         if (gate.reasonCodes.includes(code) && !score.reasonCodes.includes(code)) score.reasonCodes.push(code)
       }
       if (gate.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT)) withPagePortraitBonus(score, analysis?.editorialPhoto === true || score.ownMaterial === true)
@@ -1061,6 +1144,358 @@ function withPagePortraitBonus(score: CarouselSlideImageScore, editorialPhoto: b
   if (capped <= score.totalScore) return
   score.pagePortraitBonus = Number((capped - score.totalScore).toFixed(4))
   score.totalScore = capped
+}
+
+/** ENG-2444 (Andre, 27 Nov) — the page-portrait refusal when no second site's photo was judged the same person. */
+export const PAGE_PORTRAIT_NOT_CORROBORATED = 'page_portrait_not_corroborated'
+/** ENG-2444 — at most this many two-photo comparisons per carousel (each one small vision call). */
+export const MAX_PAGE_PORTRAIT_CHECKS = 2
+
+const PORTRAIT_COMPARE_SYSTEM = `You compare two photos for a news carousel. Answer with JSON only:
+{"same_person":"yes"|"no"|"unsure","same_photo":true|false,"rationale":"one short sentence"}
+- same_person: about the one main person in each photo. "yes" only when you are sure both show the SAME individual (the
+  same face); "no" when they are different people; "unsure" when you cannot tell (a face too small, turned away, covered,
+  or simply not clear enough). Never guess "yes".
+- same_photo: true when the two are the very same photograph (the same shot, even cropped, resized, recoloured or
+  with text added), false when they are two different photographs.`
+
+const portraitCompareSchema = z.object({
+  same_person: z.enum(['yes', 'no', 'unsure']),
+  same_photo: z.boolean(),
+  rationale: z.string().optional(),
+})
+
+/** ENG-2444 — the site a found photo is from: its page's registrable domain ('' when its page has no web address). */
+function photoSite(candidate: Pick<CarouselImageCandidate, 'sourceUrl'>): string {
+  return registrableDomainOf(candidate.sourceUrl)
+}
+
+const hostOfUrl = (url: string): string => { try { return new URL(url).hostname.toLowerCase().replace(/^www\./, '') } catch { return '' } }
+const outletKey = (candidate: Pick<CarouselImageCandidate, 'outlet'>): string => (candidate.outlet ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '')
+
+/**
+ * ENG-2444 — two photos from two DIFFERENT sites: different registrable domains for their pages, different outlets, and
+ * neither's file on the other's site or on the same image host (one outlet's bucket or mirror is still that outlet). PURE.
+ */
+export function photosFromDifferentSites(a: Pick<CarouselImageCandidate, 'sourceUrl' | 'imageUrl' | 'outlet'>, b: Pick<CarouselImageCandidate, 'sourceUrl' | 'imageUrl' | 'outlet'>): boolean {
+  const [siteA, siteB] = [photoSite(a), photoSite(b)]
+  if (!siteA || !siteB || siteA === siteB) return false
+  if (outletKey(a) && outletKey(a) === outletKey(b)) return false
+  const [hostA, hostB] = [hostOfUrl(a.imageUrl), hostOfUrl(b.imageUrl)]
+  if (!hostA || hostA === hostB || a.imageUrl === b.imageUrl) return false
+  return registrableDomainOf(a.imageUrl) !== siteB && registrableDomainOf(b.imageUrl) !== siteA
+}
+
+/** ENG-2444 — one small vision call: are the two photos the same person, and are they two different photographs? */
+async function comparePortraits(params: { images: [string, string]; timeoutMs: number; attribution?: CostAttribution }): Promise<{ verdict: PagePortraitCheck['verdict']; called: boolean }> {
+  const { images } = params
+  try {
+    const completion = await callOpenRouterVisionWithFinishReason(
+      PORTRAIT_COMPARE_SYSTEM,
+      images.map((base64, index) => ({ base64, mimeType: 'image/jpeg', label: index === 0 ? 'Photo A:' : 'Photo B:' })),
+      'Are Photo A and Photo B the same person? Are they the same photograph?',
+      { model: CAROUSEL_IMAGE_MATCHER_MODEL, temperature: 0, maxTokens: 1024, timeout: params.timeoutMs, responseFormat: { type: 'json_object' }, tag: `${CAROUSEL_IMAGE_MATCHER_TAG}.portrait-compare`, attribution: params.attribution },
+    )
+    const reply = portraitCompareSchema.safeParse(parseAIResponse(completion.content))
+    if (!reply.success) return { verdict: 'unavailable', called: true }
+    if (reply.data.same_photo) return { verdict: 'same_photo', called: true }
+    return { verdict: reply.data.same_person === 'yes' ? 'same' : reply.data.same_person === 'no' ? 'different' : 'unsure', called: true }
+  } catch {
+    // Review — the call was made (and may be billed) whatever became of it: it counts toward the cap.
+    return { verdict: 'unavailable', called: true }
+  }
+}
+
+/** ENG-2444 — a placed portrait its page names and a second site confirmed: noted on the slide beside its hold code. */
+export const PAGE_PORTRAIT_SECOND_SITE = 'page_portrait_second_site'
+/** ENG-2444 — a comparison (its downloads and its call) is not started with less than this to spend: it fails closed. */
+const MIN_PORTRAIT_COMPARE_MS = 5_000
+/** ENG-2444 review — at most this many photos are downloaded for one slide's comparisons: dead hosts never stall a render. */
+const MAX_PORTRAIT_DOWNLOADS_PER_SLIDE = 3
+
+/**
+ * ENG-2444 review — what an assignment the deal makes really shows: never a slide the operator's own photo takes, nor one
+ * whose picture is the operator's chosen artwork (`hidden`), nor the operator's photo itself. A page portrait is compared
+ * only where it will be seen, so the carousel's few comparisons are never spent on a slide that does not show it. PURE.
+ */
+export function assignmentsShown<A extends { slidePosition: number; candidateId: string }>(assignments: readonly A[], hidden: ReadonlySet<number>, isOperatorPhoto: (candidateId: string) => boolean = () => false): A[] {
+  return assignments.filter((assignment) => !hidden.has(assignment.slidePosition) && !isOperatorPhoto(assignment.candidateId))
+}
+
+/**
+ * ENG-2456 (staging 067b6c43, 28 Nov) — a photo the gate passed as the slide's person (the matcher read their name), or
+ * refused only as `identity_evidence_unavailable` (a face read as no one; staging df982db7), on a
+ * slide naming a person and no event, whose own page the desk would not take as naming them (`rightPersonCheck`: Vogue
+ * India's "Rupa's 'Aaj Shanibar' bombed…" for Rupa Biswas Sen), but whose own source names them in part
+ * ({@link pagePortraitPersonInPart}): a plain portrait of one person, found on the web or cited by the story. Since the
+ * matcher is told only a found photo's site (#2879), a less-famous face it "reads" may be a guess, so such a photo becomes
+ * a page portrait ({@link NAMED_PERSON_PAGE_PORTRAIT}), placed only once a second site's photo whose page names the
+ * person in full is judged the same face, and held. PURE.
+ */
+export function isPortraitInPart(params: {
+  requirement: CarouselSubjectRequirement
+  candidate: CarouselImageCandidate
+  score: Pick<CarouselSlideImageScore, 'namedPortraitReading' | 'sameEvent' | 'reasonCodes'>
+  gate: Pick<CarouselSubjectGateResult, 'passed' | 'reasonCodes'> | undefined
+  analysis: Pick<CarouselImageAnalysis, 'entities' | 'prominentPeople'> | undefined
+}): boolean {
+  const { requirement, candidate } = params
+  if (!takesPagePortrait(requirement) || isSuppliedPhoto(candidate)) return false
+  if (!params.gate || params.score.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT)) return false
+  // The gate passed it as them (the matcher read their name), or refused it only because no name was read off it
+  // (staging df982db7: Vogue's portrait, read as no one): never for any other refusal.
+  const read = params.gate.passed && params.gate.reasonCodes.includes('named_entity_confirmed')
+  const unread = !params.gate.passed && params.gate.reasonCodes.length === 1 && params.gate.reasonCodes[0] === 'identity_evidence_unavailable'
+  if (!read && !unread) return false
+  // Review — as the gate's own page portrait: nothing read off an unread frame could be a name, and its source is of no
+  // other occasion (an earlier portrait is fine; a named event no slide names is not).
+  if (unread && !framePortraitReadsNoOne(requirement, params.analysis?.entities ?? [])) return false
+  if (!candidate.id.startsWith(VERIFIED_SOURCE_IMAGE_ID_PREFIX) && sourceIsAnotherOccasion(ownSourceText(candidate), '', new Date().getUTCFullYear(), true)) return false
+  // The matcher sure it is a plain portrait of one person alone (`namedPortrait` itself is left unset where it "read" them).
+  if (params.score.sameEvent || (params.score.namedPortraitReading ?? 0) < MIN_PERSON_IDENTITY_ENTITY_MATCH || params.analysis?.prominentPeople !== 1) return false
+  const person = inPartPersonOf(requirement, candidate)
+  if (person === undefined) return false
+  return !pageAndReadingName(requirement, person, candidate.pageText, params.analysis.entities, addressesOf(candidate)).named
+}
+
+/** A candidate's page and file addresses, as a person reads them. */
+const addressesOf = (candidate: CarouselImageCandidate): string => [readableAddress(candidate.sourceUrl), readableAddress(candidate.imageUrl)].filter(Boolean).join(' . ')
+
+/** ENG-2456 — the person a candidate's own page names in part ({@link pagePortraitPersonInPart}): its words, then its addresses. */
+const inPartPersonOf = (requirement: CarouselSubjectRequirement, candidate: CarouselImageCandidate): string | undefined =>
+  pagePortraitPersonInPart(requirement, [candidate.pageText, candidate.sourceName].filter(Boolean).join(' . '), addressesOf(candidate))
+
+/** A promise that settles as `fallback` after `ms`, whatever `work` does. */
+function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([work.catch(() => fallback), new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), Math.max(0, ms)) })])
+    .finally(() => clearTimeout(timer))
+}
+
+/**
+ * ENG-2444 (Andre, 27 Nov; review of PR #2874) — at final placement: a page portrait (`named_person_page_portrait`, nobody
+ * recognised the face, its own page names the person) is placed only when a second photo from a DIFFERENT site
+ * ({@link photosFromDifferentSites}) whose own source names the same person in full was judged the same person in a
+ * different photograph ({@link comparePortraits}). ENG-2456 — that second photo is another page portrait of the slide, or
+ * any photo of one person the slide's gate passed (never one any slide's gate found shows someone else, nor the
+ * operator's, the deck's video still or the brand's); and on a slide the deal leaves with no photo it places outright, a
+ * photo its page names only in part ({@link isPortraitInPart}) is made a page portrait here first, with its own
+ * {@link MAX_PAGE_PORTRAIT_CHECKS} comparisons, confirmed only by a second whose source names them in full and confirming
+ * no one itself. `place` is the caller's whole deal (the desk's checks,
+ * its person refusals, its duplicates, the photo policy) over a match: the portraits it actually places are compared,
+ * best other photo first and the next one after a "no" while calls are left ({@link MAX_PAGE_PORTRAIT_CHECKS} per
+ * carousel, each made call counted); a photo in the same dHash group (`samePhoto`: one wire photo on two outlets) is the
+ * same photograph without asking, and an earlier "same" for the placed photo on that slide stands (`previousChecks`). A
+ * placed portrait no second photo confirmed is refused ({@link PAGE_PORTRAIT_NOT_CORROBORATED}) and the deal runs again,
+ * so its slide falls through to its next photo. At the end every page portrait left unconfirmed is refused too, so
+ * nothing after (a scene re-deal, a further panel) places one. A confirmed one keeps its hold and gains
+ * {@link PAGE_PORTRAIT_SECOND_SITE} and `corroboratedBy`. PURE but for the comparisons.
+ */
+export async function settlePagePortraits(params: {
+  match: CarouselImageMatchResult
+  candidates: CarouselImageCandidate[]
+  requirements: CarouselSubjectRequirement[]
+  place: (match: CarouselImageMatchResult) => ReadonlyArray<Pick<CarouselImageAssignment, 'slidePosition' | 'candidateId' | 'reasonCodes'>>
+  samePhoto?: ReadonlyMap<string, string>
+  fetchPhoto?: CarouselCandidatePhotoFetcher
+  attribution?: CostAttribution
+  /** One comparison's longest call (default 20 s), cut to the time left. */
+  timeoutMs?: number
+  /**
+   * Review — the render's deadline: before each comparison (its downloads and its call) the time left, less `reserveMs`
+   * for the paint stage, is read again; under {@link MIN_PORTRAIT_COMPARE_MS} none starts and the portrait is refused.
+   */
+  deadlineAt?: number
+  reserveMs?: number
+  /** The clock (tests). */
+  now?: () => number
+  previousChecks?: PagePortraitCheck[]
+  maxChecks?: number
+}): Promise<{ match: CarouselImageMatchResult; checks: PagePortraitCheck[] }> {
+  const checks = [...(params.previousChecks ?? [])]
+  const key = (position: number, candidateId: string) => `${position}:${candidateId}`
+  const gateResults = params.match.gateResults.map((gate) => ({ ...gate, reasonCodes: [...gate.reasonCodes] }))
+  const gateByPair = new Map(gateResults.map((gate) => [key(gate.slidePosition, gate.candidateId), gate]))
+  const scores = params.match.scores.map((score) => ({ ...score, reasonCodes: [...score.reasonCodes] }))
+  const scoreByPair = new Map(scores.map((score) => [key(score.slidePosition, score.candidateId), score]))
+  const isOpen = (position: number, candidateId: string) => {
+    const score = scoreByPair.get(key(position, candidateId))
+    return score !== undefined && score.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT) && gateByPair.get(key(position, candidateId))?.passed === true
+  }
+  const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
+  const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
+  const analysisById = new Map(params.match.analyses.map((analysis) => [analysis.candidateId, analysis]))
+  const inPartPairs = params.match.status !== 'matched' ? [] : scores.filter((score) => {
+    const requirement = requirementByPosition.get(score.slidePosition)
+    const candidate = candidateById.get(score.candidateId)
+    return requirement !== undefined && candidate !== undefined
+      && isPortraitInPart({ requirement, candidate, score, gate: gateByPair.get(key(score.slidePosition, score.candidateId)), analysis: analysisById.get(score.candidateId) })
+  })
+  /** Review — a face read as no one taken up here: its gate's own refusal codes, put back if it is refused. */
+  const takenUp = new Map<string, string[]>()
+  if (inPartPairs.length > 0) {
+    // Review — only on a slide the deal leaves with no photo it places outright: never instead of one that needs no hold.
+    const covered = new Set(params.place(params.match).filter((assignment) => !isOpen(assignment.slidePosition, assignment.candidateId)).map((assignment) => assignment.slidePosition))
+    for (const score of inPartPairs) {
+      if (covered.has(score.slidePosition)) continue
+      score.reasonCodes.push(NAMED_PERSON_PAGE_PORTRAIT, PAGE_NAMES_PERSON_IN_PART)
+      const gate = gateByPair.get(key(score.slidePosition, score.candidateId))!
+      // A face read as no one passes here only as this page portrait, settled below like every other, with the score
+      // the gate gives one (`withPagePortraitBonus`), taken back if it is refused.
+      if (!gate.passed) {
+        takenUp.set(key(score.slidePosition, score.candidateId), gate.reasonCodes)
+        gate.passed = true
+        gate.reasonCodes = []
+        score.reasonCodes = score.reasonCodes.filter((code) => code !== 'identity_evidence_unavailable')
+        const analysis = analysisById.get(score.candidateId)
+        withPagePortraitBonus(score, analysis?.editorialPhoto === true || score.ownMaterial === true)
+      }
+      gate.reasonCodes.push(NAMED_PERSON_PAGE_PORTRAIT, PAGE_NAMES_PERSON_IN_PART)
+    }
+  }
+  if (params.match.status !== 'matched' || !scores.some((score) => isOpen(score.slidePosition, score.candidateId))) return { match: params.match, checks }
+  /**
+   * ENG-2456 — a photo that may confirm a page portrait: an open one, or any photo of this slide the subject gate passed,
+   * of one person, from a found or cited source (never the operator's, the deck's video still or the brand's). Whose
+   * face it is comes from its own source naming the person in full, asked in `secondFor`.
+   */
+  // Review — never a photo any slide's gate found shows someone else (the desk's carousel-wide person check).
+  const someoneElse = new Set(gateResults.filter((gate) => gate.reasonCodes.includes('depicts_different_person_than_named')).map((gate) => gate.candidateId))
+  const mayConfirm = (position: number, candidateId: string): boolean => {
+    if (someoneElse.has(candidateId)) return false
+    if (isOpen(position, candidateId)) return true
+    const candidate = candidateById.get(candidateId)
+    return candidate !== undefined && !isSuppliedPhoto(candidate)
+      && gateByPair.get(key(position, candidateId))?.passed === true
+      && analysisById.get(candidateId)?.prominentPeople === 1
+  }
+  const callMs = params.timeoutMs ?? 20_000
+  const now = params.now ?? Date.now
+  /** Review — what one comparison may spend now: the call's time, cut to what the deadline leaves past the paint reserve. */
+  const budget = () => (params.deadlineAt === undefined ? callMs : Math.min(callMs, params.deadlineAt - now() - (params.reserveMs ?? 0)))
+  const maxChecks = params.maxChecks ?? MAX_PAGE_PORTRAIT_CHECKS
+  const fetchPhoto = params.fetchPhoto ?? fetchCandidatePhoto
+  /** Review — each photo downloaded and resized once, and at most a few downloads per slide. */
+  const jpegs = new Map<string, Promise<string | null>>()
+  const downloadsBySlide = new Map<number, number>()
+  const jpegOf = (position: number, candidate: CarouselImageCandidate, ms: number): Promise<string | null> | undefined => {
+    const cached = jpegs.get(candidate.id)
+    if (cached) return cached
+    const started = downloadsBySlide.get(position) ?? 0
+    if (started >= MAX_PORTRAIT_DOWNLOADS_PER_SLIDE) return undefined
+    downloadsBySlide.set(position, started + 1)
+    const pending = within((async () => {
+      const raw = await fetchPhoto(candidate)
+      if (!raw) return null
+      const jpeg = await sharp(raw).rotate().resize(768, 768, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()
+      return jpeg.toString('base64')
+    })(), ms, null)
+    jpegs.set(candidate.id, pending)
+    return pending
+  }
+  let calls = 0
+  let inPartCalls = 0
+  const current = (): CarouselImageMatchResult => ({
+    ...params.match,
+    scores,
+    gateResults,
+    // The match's own deal, less what is refused here (callers deal again with `place`).
+    assignments: params.match.assignments.filter((assignment) => gateByPair.get(key(assignment.slidePosition, assignment.candidateId))?.passed !== false),
+  })
+  const confirm = (position: number, id: string, other: string) => {
+    const score = scoreByPair.get(key(position, id))!
+    score.corroboratedBy = { candidateId: other, site: photoSite(candidateById.get(other)!) }
+    if (!score.reasonCodes.includes(PAGE_PORTRAIT_SECOND_SITE)) score.reasonCodes.push(PAGE_PORTRAIT_SECOND_SITE)
+  }
+  const refuse = (position: number, id: string) => {
+    const score = scoreByPair.get(key(position, id))!
+    score.reasonCodes = [...score.reasonCodes.filter((code) => code !== NAMED_PERSON_PAGE_PORTRAIT), PAGE_PORTRAIT_NOT_CORROBORATED]
+    if (score.pagePortraitBonus) {
+      score.totalScore = Number((score.totalScore - score.pagePortraitBonus).toFixed(4))
+      delete score.pagePortraitBonus
+    }
+    const gate = gateByPair.get(key(position, id))
+    // Review — the gate's other codes stay on the record.
+    if (gate) { gate.passed = false; gate.reasonCodes = [...(takenUp.get(key(position, id)) ?? []), ...gate.reasonCodes.filter((code) => code !== NAMED_PERSON_PAGE_PORTRAIT), PAGE_PORTRAIT_NOT_CORROBORATED] }
+    const original = takenUp.get(key(position, id))
+    if (original) score.reasonCodes = [...original.filter((code) => !score.reasonCodes.includes(code)), ...score.reasonCodes]
+  }
+  /** The other photo that confirms `firstId` on this slide, asking at most as the cap allows; undefined: none did. */
+  const secondFor = async (position: number, firstId: string): Promise<string | undefined> => {
+    const pairOf = (check: PagePortraitCheck) => check.slidePosition === position && check.candidateIds.includes(firstId)
+    const otherOf = (check: PagePortraitCheck) => check.candidateIds.find((id) => id !== firstId)!
+    // Review — an earlier "same" for this photo stands, whatever better second photo a later round found.
+    const earlier = checks.find((check) => pairOf(check) && check.verdict === 'same' && mayConfirm(position, otherOf(check)))
+    if (earlier) return otherOf(earlier)
+    const first = candidateById.get(firstId)
+    const requirement = requirementByPosition.get(position)
+    if (!first || !requirement) return undefined
+    // ENG-2456 — a portrait its page names only in part is that slide's one person; its second must name them in full.
+    const inPart = scoreByPair.get(key(position, firstId))?.reasonCodes.includes(PAGE_NAMES_PERSON_IN_PART) === true
+    const person = inPart ? inPartPersonOf(requirement, first) : pagePortraitPersonFor(requirement, ownSourceText(first))
+    if (person === undefined) return undefined
+    const asked = new Set(checks.filter(pairOf).map(otherOf))
+    const seconds = scores
+      .filter((score) => score.slidePosition === position && score.candidateId !== firstId && mayConfirm(position, score.candidateId) && !asked.has(score.candidateId))
+      .filter((score) => !score.reasonCodes.includes(PAGE_NAMES_PERSON_IN_PART))
+      .sort((x, y) => y.totalScore - x.totalScore)
+      .map((score) => candidateById.get(score.candidateId))
+      .filter((candidate): candidate is CarouselImageCandidate => candidate !== undefined
+        && pagePortraitPersonFor(requirement, ownSourceText(candidate)) === person && photosFromDifferentSites(first, candidate))
+    for (const second of seconds) {
+      const check: PagePortraitCheck = { slidePosition: position, candidateIds: [first.id, second.id], sites: [photoSite(first), photoSite(second)], verdict: 'unavailable' }
+      const group = (id: string) => params.samePhoto?.get(id) ?? id
+      if (group(first.id) === group(second.id)) {
+        // Review — one photo on two outlets (a wire picture) never confirms itself.
+        checks.push({ ...check, verdict: 'same_photo' })
+        continue
+      }
+      // Review — a portrait named in part has its own comparisons: it never spends those an ordinary page portrait needs.
+      if ((inPart ? inPartCalls : calls) >= maxChecks || budget() < MIN_PORTRAIT_COMPARE_MS) return undefined
+      const downloads = [jpegOf(position, first, budget()), jpegOf(position, second, budget())]
+      if (downloads.some((download) => download === undefined)) return undefined
+      const images = await Promise.all(downloads as Array<Promise<string | null>>)
+      if (images.some((image) => image === null)) {
+        checks.push(check)
+        continue
+      }
+      // Review — the downloads took time too: read the clock again before the call.
+      const ms = budget()
+      if (ms < MIN_PORTRAIT_COMPARE_MS) return undefined
+      const outcome = await comparePortraits({ images: images as [string, string], timeoutMs: ms, attribution: params.attribution })
+      if (outcome.called) {
+        if (inPart) inPartCalls += 1
+        else calls += 1
+      }
+      checks.push({ ...check, verdict: outcome.verdict })
+      if (outcome.verdict === 'same') return second.id
+    }
+    return undefined
+  }
+  const settled = new Set<string>()
+  for (let round = 0; round < 12; round++) {
+    const open = params.place(current()).filter((assignment) => isOpen(assignment.slidePosition, assignment.candidateId) && !settled.has(key(assignment.slidePosition, assignment.candidateId)))
+    if (open.length === 0) break
+    for (const assignment of open) {
+      const second = await secondFor(assignment.slidePosition, assignment.candidateId)
+      if (second) {
+        confirm(assignment.slidePosition, assignment.candidateId, second)
+        settled.add(key(assignment.slidePosition, assignment.candidateId))
+        // A photo that confirmed it but was no page portrait passed on its own: nothing of it to settle. A portrait its
+        // page names only in part confirms no one (review): an open second still needs its own second site.
+        const inPart = scoreByPair.get(key(assignment.slidePosition, assignment.candidateId))?.reasonCodes.includes(PAGE_NAMES_PERSON_IN_PART) === true
+        if (isOpen(assignment.slidePosition, second) && !inPart) {
+          confirm(assignment.slidePosition, second, assignment.candidateId)
+          settled.add(key(assignment.slidePosition, second))
+        }
+      } else refuse(assignment.slidePosition, assignment.candidateId)
+    }
+  }
+  // Every page portrait still unconfirmed: refused, so no later deal places one.
+  for (const score of scores) {
+    if (isOpen(score.slidePosition, score.candidateId) && !settled.has(key(score.slidePosition, score.candidateId))) refuse(score.slidePosition, score.candidateId)
+  }
+  return { match: current(), checks }
 }
 
 const withOccasionSource = (source: { anotherOccasion: boolean; strong: boolean } | undefined) => (source ? { occasionSource: source } : {})
@@ -1116,6 +1551,8 @@ export async function matchCarouselImages(
     model: CAROUSEL_IMAGE_MATCHER_MODEL,
     status: 'matched',
     analyses: scored.analyses,
+    // ENG-2444 review — a page portrait stays eligible here, uncorroborated: it is compared with a second site's photo
+    // only where it is finally placed (`settlePagePortraits`), never inside a time-boxed search round.
     ...gateAndAssign(slides, scored.attachedCandidates, scored.analyses, scored.scores, requirements, options.portraits === true),
     ...(unread ? { error: unread } : {}),
   }

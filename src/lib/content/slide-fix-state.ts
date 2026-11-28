@@ -52,6 +52,8 @@ export function slideNumbers(slides: readonly number[]): string {
 /** The slide-change engine speaks to the chat assistant; the "Fix slides" panel speaks to a person. */
 export function slideFixMessageForPerson(message: string): string {
   return message
+    // ENG-2447 — a sentence addressed to the chat agent ("Tell the person …") is not for the person.
+    .replace(/\s*Tell the person[^.]*\./g, '')
     .replace(/ could not be painted \([^)]*\)/g, ' could not be painted')
     .replace(/\bthe operator had\b/gi, 'you had')
     .replace(/\bthe operator's\b/gi, 'your')

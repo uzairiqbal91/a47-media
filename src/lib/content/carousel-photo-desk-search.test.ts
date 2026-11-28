@@ -42,9 +42,10 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
   },
 }))
 
-import { commonsQueriesFor, googlePhotoFates, googlePoolOrder, googleSearchPlan, pickGooglePhotos, runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
+import { commonsQueriesFor, googlePhotoFates, googlePoolOrder, googleSearchPlan, isOwnAccount, pickGooglePhotos, pickSocialPosts, runPhotoDeskSearch, socialPostCandidate } from '@/lib/content/carousel-photo-desk-search'
 import type { PictureBrief } from '@/lib/content/carousel-picture-brief'
 import type { CarouselImageCandidate } from '@/lib/content/carousel-image-matcher'
+import { PHOTO_DESK_MAX_CANDIDATES } from '@/lib/content/carousel-photo-desk'
 
 const EMPTY_MATCH = { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] }
 const page = (pageUrl: string, focus: string, imageUrl = `${pageUrl}.jpg`) => ({ pageUrl, imageUrl, outlet: new URL(pageUrl).hostname, status: 'usable', focus, pageText: `about ${pageUrl}` })
@@ -491,5 +492,263 @@ describe('ENG-1358 — try harder for real photos (Andre, 16 Oct)', () => {
     mocks.openverse.mockResolvedValue({ status: 'completed', queries: [], photos: [] })
     const nothing = await runPhotoDeskSearch({ ...runParams(), tryHarder: { coveredAfter: () => new Set() } })
     expect(nothing.tryHarder).toMatchObject({ status: 'searched', reason: 'nothing_new', added: 0 })
+  })
+})
+
+describe('ENG-2444 phase 2c — social posts for a bare person slide', () => {
+  const brief = (position: number, kind: PictureBrief['kind'], queries: string[]): PictureBrief => ({ position, kind, subject: `subject ${position}`, people: kind === 'person' ? ['Mattar Al Tayer'] : [], because: '', occasion: null, occasionRequired: false, queries })
+  const ig = (code: string) => ({ postUrl: `https://www.instagram.com/p/${code}/`, platform: 'instagram' as const, title: `post ${code}` })
+  const fb = (page: string, id: string) => ({ postUrl: `https://www.facebook.com/${page}/posts/${id}/`, platform: 'facebook' as const, title: `post ${id}`, ownerHint: page })
+  const briefs = new Map([[2, brief(2, 'person', ['Mattar Al Tayer portrait', 'Mattar Al Tayer RTA'])], [3, brief(3, 'object', ['road plans'])]])
+  const googleWithPosts = () => mocks.google.mockResolvedValue({
+    status: 'completed',
+    queries: ['Mattar Al Tayer portrait', 'road plans', 'Mattar Al Tayer RTA'],
+    photos: [],
+    byQuery: [[], [], []],
+    socialByQuery: [[ig('A1'), fb('ShkHamdan', '1')], [ig('ROAD')], [fb('MattarAlTayerOfficial', '2'), ig('A1')]],
+  })
+
+  it('own account: the handle or page name is the person\'s whole name, with only an honorific or "official" round it', () => {
+    expect(isOwnAccount('@mattaraltayer', ['Mattar Al Tayer'])).toBe(true)
+    expect(isOwnAccount('MattarAlTayerOfficial', ['Mattar Al Tayer'])).toBe(true)
+    expect(isOwnAccount('H.H. Mattar Al Tayer', ['Mattar Al Tayer'])).toBe(true)
+    expect(isOwnAccount('mattaraltayer_fans', ['Mattar Al Tayer'])).toBe(false)
+    expect(isOwnAccount('rashidmattaraltayer', ['Mattar Al Tayer'])).toBe(false)
+    expect(isOwnAccount('ShkHamdan', ['Mattar Al Tayer'])).toBe(false)
+    expect(isOwnAccount(undefined, ['Mattar Al Tayer'])).toBe(false)
+  })
+
+  it('picks at most two posts, the person\'s own Facebook page first, each post once, never one already a candidate', () => {
+    const picks = pickSocialPosts({
+      slides: [{ position: 2, queries: ['Mattar Al Tayer portrait', 'Mattar Al Tayer RTA'], people: ['Mattar Al Tayer'] }],
+      queries: ['Mattar Al Tayer portrait', 'road plans', 'Mattar Al Tayer RTA'],
+      socialByQuery: [[ig('A1'), fb('ShkHamdan', '1')], [ig('ROAD')], [fb('MattarAlTayerOfficial', '2'), ig('A1')]],
+    })
+    expect(picks.map((pick) => pick.hit.postUrl)).toEqual(['https://www.facebook.com/MattarAlTayerOfficial/posts/2/', 'https://www.instagram.com/p/A1/'])
+    const excluded = pickSocialPosts({
+      slides: [{ position: 2, queries: ['Mattar Al Tayer portrait'], people: ['Mattar Al Tayer'] }],
+      queries: ['Mattar Al Tayer portrait'],
+      socialByQuery: [[ig('A1'), fb('ShkHamdan', '1')]],
+      excluded: (url) => url.includes('A1'),
+    })
+    expect(excluded.map((pick) => pick.hit.postUrl)).toEqual(['https://www.facebook.com/ShkHamdan/posts/1/'])
+  })
+
+  it('a read post becomes a candidate credited to its account; a video post or no image stops it', () => {
+    const own = socialPostCandidate({ id: 'x-social-2-1', hit: ig('A1'), media: { imageUrl: 'https://scontent.cdninstagram.com/a.jpg', caption: 'At the RTA today', authorHandle: '@mattaraltayer', kind: 'image' }, people: ['Mattar Al Tayer'] })
+    expect(own).toEqual({
+      ownAccount: true,
+      candidate: {
+        id: 'x-social-2-1',
+        imageUrl: 'https://scontent.cdninstagram.com/a.jpg',
+        sourceUrl: 'https://www.instagram.com/p/A1/',
+        sourceName: 'At the RTA today',
+        outlet: '@mattaraltayer on Instagram',
+        pageText: 'At the RTA today',
+      },
+    })
+    // Review of PR #2876: whose account it is is never identity evidence. An own account's post of its guests never
+    // names the person in its source words; only its own caption is there.
+    const guests = socialPostCandidate({ id: 'g', hit: ig('G1'), media: { imageUrl: 'https://scontent.cdninstagram.com/g.jpg', caption: 'Welcoming our guests', authorHandle: '@mattaraltayer', kind: 'image' }, people: ['Mattar Al Tayer'] })
+    expect(guests).toMatchObject({ ownAccount: true, candidate: { pageText: 'Welcoming our guests', sourceName: 'Welcoming our guests' } })
+    const words = 'candidate' in guests ? [guests.candidate.pageText, guests.candidate.sourceName].join(' ') : ''
+    expect(words).not.toMatch(/Mattar|Tayer/i)
+    const outlet = socialPostCandidate({ id: 'x', hit: fb('gulfnews', '3'), media: { imageUrl: 'https://scontent.fbcdn.net/b.jpg', caption: 'Mattar Al Tayer said', authorHandle: 'Gulf News', kind: 'carousel' }, people: ['Mattar Al Tayer'] })
+    expect(outlet).toMatchObject({ ownAccount: false, candidate: { outlet: 'Gulf News on Facebook', pageText: 'Mattar Al Tayer said' } })
+    expect(socialPostCandidate({ id: 'x', hit: ig('R'), media: { imageUrl: 'https://scontent.cdninstagram.com/r.jpg', kind: 'video' }, people: [] })).toEqual({ stopped: 'video_post', ownAccount: false })
+    expect(socialPostCandidate({ id: 'x', hit: ig('R'), media: { imageUrl: '', kind: 'image' }, people: [] })).toEqual({ stopped: 'no_image', ownAccount: false })
+  })
+
+  it('reads at most two posts for the bare person slide only, the own account pooled first, matched and measured, each fate traced', async () => {
+    googleWithPosts()
+    const read = vi.fn(async (postUrl: string, _deadlineAt: number) => (postUrl.includes('facebook')
+      ? { imageUrl: 'https://scontent.fbcdn.net/own.jpg', caption: 'Mattar Al Tayer at the RTA', authorHandle: 'Mattar Al Tayer', kind: 'image' as const }
+      : { imageUrl: 'https://scontent.cdninstagram.com/reel.mp4', kind: 'video' as const }))
+    const coveredAfter = vi.fn(() => new Set([1, 3]))
+    const got = await runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter, deadlineAt: Date.now() + 600_000 } })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(read.mock.calls.map((call) => call[0])).toEqual(['https://www.facebook.com/MattarAlTayerOfficial/posts/2/', 'https://www.instagram.com/p/A1/'])
+    // Each read gets its own 40 s.
+    expect(read.mock.calls[0][1]).toBeLessThanOrEqual(Date.now() + 40_000)
+    const added = got.candidates.filter((candidate) => candidate.id.includes('social-'))
+    expect(added.map((candidate) => candidate.id)).toEqual(['visual-search-image-social-2-1'])
+    expect(added[0]).toMatchObject({ sourceUrl: 'https://www.facebook.com/MattarAlTayerOfficial/posts/2/', outlet: 'Mattar Al Tayer on Facebook' })
+    expect(mocks.extend).toHaveBeenCalledWith(expect.objectContaining({ newCandidates: added }))
+    expect(got.measured.has('visual-search-image-social-2-1')).toBe(true)
+    expect(got.social).toMatchObject({
+      status: 'searched',
+      slides: [2],
+      added: 1,
+      posts: [
+        { id: 'visual-search-image-social-2-1', slide: 2, own_account: true },
+        { id: 'visual-search-image-social-2-2', slide: 2, own_account: false, stopped: 'video_post' },
+      ],
+    })
+    expect(got.socialTrace?.map((entry) => entry.stopped ?? 'pooled')).toEqual(['pooled', 'video_post'])
+  })
+
+  it('bounded: not when the person slide has a photo, near the deadline, without posts or without a reader', async () => {
+    googleWithPosts()
+    const read = vi.fn(async () => null)
+    const covered = await runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter: () => new Set([1, 2, 3]) } })
+    expect(covered.social).toBeUndefined()
+    const late = await runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter: () => new Set(), deadlineAt: Date.now() + 179_000 } })
+    // Google itself needs 180 s left: no search, so no posts.
+    expect(late.social).toBeUndefined()
+    expect(read).not.toHaveBeenCalled()
+    const noReader = await runPhotoDeskSearch({ ...runParams(), briefs, stock: { coveredAfter: () => new Set() } })
+    expect(noReader.social).toBeUndefined()
+    mocks.google.mockResolvedValue({ status: 'completed', queries: ['road plans'], photos: [], byQuery: [[]], socialByQuery: [[ig('ROAD')]] })
+    const elsewhere = await runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter: () => new Set() } })
+    // The only post was found by another slide's search.
+    expect(elsewhere.social).toMatchObject({ status: 'skipped', reason: 'no_social_posts', slides: [2] })
+    expect(read).not.toHaveBeenCalled()
+    googleWithPosts()
+    const failed = await runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter: () => new Set() } })
+    expect(failed.social).toMatchObject({ status: 'searched', reason: 'nothing_usable', added: 0 })
+    expect(failed.social?.posts.map((post) => post.stopped)).toEqual(['read_failed', 'read_failed'])
+  })
+
+  it('review — needs its own 80 s and the painter\'s 180 s left; a full pool still reads its 2 posts (outside the cap)', async () => {
+    googleWithPosts()
+    const read = vi.fn(async () => null)
+    // Enough for Google (180 s), not for the social round (260 s).
+    const tight = await runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter: () => new Set(), deadlineAt: Date.now() + 250_000 } })
+    expect(mocks.google).toHaveBeenCalled()
+    expect(tight.social).toMatchObject({ status: 'skipped', reason: 'no_time_left', slides: [2] })
+    // A full pool (staging fa6dc9df): the bare person slide still gets its posts read, at most two.
+    const verifiedCandidates = Array.from({ length: 15 }, (_, index) => ({ id: `verified-source-image-${index + 1}`, imageUrl: `https://cited.example/${index}.jpg`, sourceUrl: `https://cited.example/${index}` }))
+    const full = await runPhotoDeskSearch({ ...runParams(), verifiedCandidates, briefs, socialPosts: { read }, coveredSlides: () => new Set([1]), stock: { coveredAfter: () => new Set() } })
+    expect(full.social?.reason).not.toBe('no_room')
+    expect(read).toHaveBeenCalled()
+    expect(read.mock.calls.length).toBeLessThanOrEqual(2)
+    // And a post that reads is pooled past the cap.
+    googleWithPosts()
+    const reads = vi.fn(async (postUrl: string) => ({ imageUrl: `https://scontent.cdninstagram.com/${postUrl.length}.jpg`, kind: 'image' as const }))
+    const pooled = await runPhotoDeskSearch({ ...runParams(), verifiedCandidates, briefs, socialPosts: { read: reads }, coveredSlides: () => new Set([1]), stock: { coveredAfter: () => new Set() } })
+    expect(pooled.social).toMatchObject({ status: 'searched' })
+    expect(pooled.social?.added).toBeGreaterThanOrEqual(1)
+    expect(pooled.candidates.length).toBeGreaterThan(PHOTO_DESK_MAX_CANDIDATES)
+  })
+
+  it('review — a round that runs out of time adds nothing, and its record is not changed by what finishes later', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      googleWithPosts()
+      const read = vi.fn(async (postUrl: string) => ({ imageUrl: `https://scontent.cdninstagram.com/${postUrl.length}.jpg`, kind: 'image' as const }))
+      let release: (() => void) | undefined
+      // The first round's matcher answers; the social round's never does until after the time-out.
+      mocks.extend.mockImplementationOnce(async () => EMPTY_MATCH).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(EMPTY_MATCH) }))
+      const running = runPhotoDeskSearch({ ...runParams(), briefs, socialPosts: { read }, stock: { coveredAfter: () => new Set([1, 3]) } })
+      await vi.waitFor(() => expect(release).toBeDefined())
+      await vi.advanceTimersByTimeAsync(80_000)
+      const got = await running
+      expect(got.social).toMatchObject({ status: 'timed_out', added: 0 })
+      const recorded = got.social!.posts.length
+      expect(got.candidates.some((candidate) => candidate.id.includes('social-'))).toBe(false)
+      release!()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(got.social!.posts).toHaveLength(recorded)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('ENG-2445 phase 3 — the fix round', () => {
+  const brief = (position: number, kind: PictureBrief['kind'], queries: string[]): PictureBrief => ({ position, kind, subject: `subject ${position}`, people: kind === 'person' ? ['Mattar Al Tayer'] : [], because: '', occasion: null, occasionRequired: false, queries })
+  const briefs = new Map([[2, brief(2, 'person', ['Mattar Al Tayer portrait'])]])
+  const row = (name: string) => ({ imageUrl: `https://img.example/${name}.jpg`, sourceUrl: `https://news.example/${name}`, outlet: 'News Example', pageText: 'Mattar Al Tayer' })
+  let small: Buffer
+  let mended: Buffer
+  beforeEach(async () => {
+    small = await sharp({ create: { width: 500, height: 500, channels: 3, background: '#335577' } }).jpeg().toBuffer()
+    mended = await sharp({ create: { width: 2048, height: 2048, channels: 3, background: '#335577' } }).jpeg().toBuffer()
+    mocks.google.mockResolvedValue({ status: 'completed', queries: ['Mattar Al Tayer portrait'], photos: [], byQuery: [[row('big'), row('small')]] })
+    mocks.fetchPhoto.mockImplementation(async (url: string) => (url.includes('small') ? { failure: 'too_small', retryable: false, small } : photo))
+  })
+  const fixed = { status: 'fixed' as const, ms: 9, check: { same_photo: true, faces: 'unchanged' as const, scene_changed: false } }
+  const fixParams = (overrides: Partial<NonNullable<Parameters<typeof runPhotoDeskSearch>[0]['fix']>> = {}) => ({
+    coveredAfter: () => new Set([1, 3]),
+    fixable: vi.fn((_pool: unknown, bare: number[]) => bare.map((slide) => ({ slide, candidateId: 'visual-search-image-google-2-2', recipe: 'upscale' as const, score: 0.9 }))),
+    store: vi.fn(async (_bytes: Buffer, id: string) => `https://storage.example/${id}.jpg`),
+    mend: vi.fn(async () => ({ ...fixed, bytes: mended, width: 2048, height: 2048 })),
+    deadlineAt: Date.now() + 600_000,
+    ...overrides,
+  })
+
+  it('reads the bare slide\'s too-small Google photo, mends the pick, stores it and pools the mended copy for the matcher', async () => {
+    const fix = fixParams()
+    const got = await runPhotoDeskSearch({ ...runParams(), briefs, fix })
+    // The small photo never reached the first pool; the fix round had it read and measured, for picking only.
+    const smallRead = mocks.extend.mock.calls.find((call) => call[0].newCandidates.some((candidate: CarouselImageCandidate) => candidate.id === 'visual-search-image-google-2-2'))
+    expect(smallRead).toBeDefined()
+    const picked = vi.mocked(fix.fixable).mock.calls[0][0] as { candidates: CarouselImageCandidate[]; measured: Map<string, { measurement: { width: number } }> }
+    expect(picked.candidates.map((candidate) => candidate.id)).toContain('visual-search-image-google-2-2')
+    expect(picked.measured.get('visual-search-image-google-2-2')?.measurement).toMatchObject({ width: 500, height: 500 })
+    expect(vi.mocked(fix.fixable).mock.calls[0][1]).toEqual([2])
+    // Review — never pooled: off the desk nothing would check its size.
+    expect(got.candidates.some((candidate) => candidate.id === 'visual-search-image-google-2-2')).toBe(false)
+    expect(got.measured.has('visual-search-image-google-2-2')).toBe(false)
+    expect(fix.mend).toHaveBeenCalledWith(small, 'upscale', expect.any(Number), undefined)
+    expect(fix.store).toHaveBeenCalledWith(mended, 'visual-search-image-google-2-2-fixed')
+    const copy = got.candidates.find((candidate) => candidate.id === 'visual-search-image-google-2-2-fixed')
+    expect(copy).toMatchObject({
+      imageUrl: 'https://storage.example/visual-search-image-google-2-2-fixed.jpg',
+      sourceUrl: 'https://news.example/small',
+      outlet: 'News Example',
+      photoFix: { recipe: 'upscale', from: 'visual-search-image-google-2-2', originalImageUrl: 'https://img.example/small.jpg' },
+    })
+    expect(mocks.extend).toHaveBeenLastCalledWith(expect.objectContaining({ newCandidates: [copy] }))
+    expect((mocks.extend.mock.calls.at(-1)![0].previousCandidates as CarouselImageCandidate[]).some((candidate) => candidate.id === 'visual-search-image-google-2-2')).toBe(false)
+    expect(got.measured.get('visual-search-image-google-2-2-fixed')?.measurement).toMatchObject({ width: 2048, height: 2048 })
+    expect(got.fix).toMatchObject({
+      status: 'searched',
+      slides: [2],
+      small: ['visual-search-image-google-2-2'],
+      added: 1,
+      fixes: [{ from: 'visual-search-image-google-2-2', slide: 2, recipe: 'upscale', outcome: 'mended', id: 'visual-search-image-google-2-2-fixed', faces: 'unchanged' }],
+    })
+  })
+
+  it('a changed face or a failed store adds nothing; nothing fixable is recorded as such', async () => {
+    const refused = fixParams({ mend: vi.fn(async () => ({ status: 'refused' as const, reason: 'edit_changed_photo' as const, ms: 5, check: { same_photo: true, faces: 'changed' as const, scene_changed: false } })) })
+    const changed = await runPhotoDeskSearch({ ...runParams(), briefs, fix: refused })
+    expect(refused.store).not.toHaveBeenCalled()
+    expect(changed.candidates.some((candidate) => candidate.photoFix)).toBe(false)
+    expect(changed.fix).toMatchObject({ status: 'searched', added: 0, fixes: [{ outcome: 'refused:edit_changed_photo', faces: 'changed' }] })
+
+    const unstored = await runPhotoDeskSearch({ ...runParams(), briefs, fix: fixParams({ store: vi.fn(async () => null) }) })
+    expect(unstored.fix).toMatchObject({ added: 0, fixes: [{ outcome: 'store_failed' }] })
+
+    const none = await runPhotoDeskSearch({ ...runParams(), briefs, fix: fixParams({ fixable: vi.fn(() => []) }) })
+    expect(none.fix).toMatchObject({ status: 'searched', reason: 'nothing_fixable', added: 0 })
+  })
+
+  it('bounded: not when every slide has a photo, not near the deadline, not on an operator\'s search-again, not without the caller', async () => {
+    const covered = fixParams({ coveredAfter: () => new Set([1, 2, 3]) })
+    expect((await runPhotoDeskSearch({ ...runParams(), briefs, fix: covered })).fix).toBeUndefined()
+    expect(covered.mend).not.toHaveBeenCalled()
+    // Enough for Google (180 s), not for the fix round (140 s + the painter's 180 s).
+    const late = fixParams({ deadlineAt: Date.now() + 300_000 })
+    expect((await runPhotoDeskSearch({ ...runParams(), briefs, fix: late })).fix).toMatchObject({ status: 'skipped', reason: 'no_time_left', slides: [2] })
+    expect(late.mend).not.toHaveBeenCalled()
+    const again = fixParams()
+    expect((await runPhotoDeskSearch({ ...runParams(), briefs, fix: again, again: { excludePages: [], triedQueries: [] } })).fix).toBeUndefined()
+    expect((await runPhotoDeskSearch({ ...runParams(), briefs })).fix).toBeUndefined()
+  })
+})
+
+describe('ENG-2446 — a Google-only round (a likeness\'s reference photo)', () => {
+  it('reads no web pages and no free libraries: only the briefs\' Google Images searches', async () => {
+    const brief: PictureBrief = { position: 2, kind: 'person', subject: 'Rupa Biswas Sen', people: ['Rupa Biswas Sen'], because: '', occasion: null, occasionRequired: false, queries: ['Rupa Biswas Sen'] }
+    mocks.google.mockResolvedValue({ status: 'completed', queries: ['Rupa Biswas Sen'], photos: [], byQuery: [[{ imageUrl: 'https://img.example/sen.jpg', sourceUrl: 'https://news.example/sen', outlet: 'News Example', pageText: 'Rupa Biswas Sen' }]] })
+    const got = await runPhotoDeskSearch({ ...runParams(), briefs: new Map([[2, brief]]), googleOnly: true, coveredSlides: () => new Set() })
+    expect(mocks.focused).not.toHaveBeenCalled()
+    expect(mocks.commons).not.toHaveBeenCalled()
+    expect(mocks.openverse).not.toHaveBeenCalled()
+    expect(mocks.queries).not.toHaveBeenCalled()
+    expect(got.candidates.map((candidate) => candidate.sourceUrl)).toContain('https://news.example/sen')
+    expect(got).toMatchObject({ visualSearch: { status: 'skipped' }, commons: { status: 'skipped' }, openverse: { status: 'skipped' } })
   })
 })

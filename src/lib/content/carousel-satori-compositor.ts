@@ -28,7 +28,7 @@ import {
   type FullBleedCopyScrim,
   type ReferenceScrim,
 } from '@/lib/content/carousel-photo-full-bleed'
-import { containedPhotoTop, fitPhotoToWindow, type ContainedPhotoWordRow, hexToRgb, PHOTO_PASTE_MAX_UPSCALE, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { containedPhotoTop, fitPhotoToWindow, isContainedPhotoFit, type ContainedPhotoWordRow, hexToRgb, PHOTO_PASTE_MAX_UPSCALE, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { LOGO_HALO_COLOURS, LOGO_PLATE_MIN_CONTRAST, logoHalo, logoHaloPad } from '@/lib/content/logo-halo'
 import { faceWidthScale, hasRtl, hasUndrawableRtl, paragraphLines, textDirection } from '@/lib/content/rtl-text'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
@@ -959,14 +959,14 @@ async function wholePhotoBesideWords(
 
 /** ENG-2208 — each photo's crops by size and keep boxes: a size-only compose lays the same photo out many times. */
 const fittedPhotos = new WeakMap<Buffer, Map<string, Promise<FittedPhoto>>>()
-function cachedPhotoFit(photo: Buffer, width: number, height: number, protect: readonly NormalizedBox[], wordRows: ReadonlyArray<ContainedPhotoWordRow>): Promise<FittedPhoto> {
+function cachedPhotoFit(photo: Buffer, width: number, height: number, protect: readonly NormalizedBox[], wordRows: ReadonlyArray<ContainedPhotoWordRow>, extend?: false): Promise<FittedPhoto> {
   let byKey = fittedPhotos.get(photo)
   if (!byKey) fittedPhotos.set(photo, byKey = new Map())
-  const key = `${width}x${height}:${JSON.stringify(protect)}${wordRows.length ? `:${JSON.stringify(wordRows)}` : ''}`
+  const key = `${width}x${height}:${JSON.stringify(protect)}${wordRows.length ? `:${JSON.stringify(wordRows)}` : ''}${extend === false ? ':trial' : ''}`
   let fitted = byKey.get(key)
   if (!fitted) {
     // The template cover-fits at any scale (no letterbox): the paste's crop, never its enlargement cap.
-    fitted = fitPhotoToWindow(photo, width, height, { maxUpscale: Number.POSITIVE_INFINITY, ...(protect.length ? { protect: [...protect] } : {}), ...(wordRows.length ? { wordRows } : {}) })
+    fitted = fitPhotoToWindow(photo, width, height, { maxUpscale: Number.POSITIVE_INFINITY, ...(protect.length ? { protect: [...protect] } : {}), ...(wordRows.length ? { wordRows } : {}), ...(extend === false ? { extend } : {}) })
     fitted.catch(() => byKey!.delete(key))
     byKey.set(key, fitted)
   }
@@ -978,11 +978,13 @@ function cachedPhotoFit(photo: Buffer, width: number, height: number, protect: r
  * placed clear of the words (`wordRowsOf`, read only then, `containedPhotoTop`), fitted again for this layout's words.
  */
 async function fittedPhotoFor(photo: Buffer, width: number, height: number, protect: readonly NormalizedBox[], wordRowsOf?: () => ContainedPhotoWordRow[]): Promise<FittedPhoto> {
-  const fitted = await cachedPhotoFit(photo, width, height, protect, [])
-  const box = fitted.letterbox
-  if (!box || !wordRowsOf || !fitted.edits.includes('text_safe_contain_on_blur')) return fitted
+  // ENG-2445 review — a trial fit first, never extended: the photo's place may still move clear of the words, and the
+  // paid extension is made once, for the place it ends at.
+  const trial = await cachedPhotoFit(photo, width, height, protect, [], wordRowsOf ? false : undefined)
+  const box = trial.letterbox
+  if (!box || !wordRowsOf || !isContainedPhotoFit(trial.edits)) return trial
   const wordRows = wordRowsOf()
-  return containedPhotoTop(box.height, height, wordRows) === box.top ? fitted : cachedPhotoFit(photo, width, height, protect, wordRows)
+  return cachedPhotoFit(photo, width, height, protect, containedPhotoTop(box.height, height, wordRows) === box.top ? [] : wordRows)
 }
 
 /**
@@ -1142,7 +1144,7 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       const fitted = whole ?? await fittedPhotoFor(params.background, media.width, media.height, protect, wordRows)
       clean.photoFit = { edits: fitted.edits, scale: Math.round(fitted.scale * 100) / 100, protected: protect.length }
       if (whole) clean.wholePhoto = { fill: `#${whole.edits[0]!.slice('whole_photo_on_'.length)}` }
-      if (fitted.letterbox && fitted.edits.includes('text_safe_contain_on_blur')) {
+      if (fitted.letterbox && isContainedPhotoFit(fitted.edits)) {
         const at = fitted.letterbox
         clean.containedPhoto = { x0: media.left + at.left, y0: media.top + at.top, x1: media.left + at.left + at.width, y1: media.top + at.top + at.height }
       }
