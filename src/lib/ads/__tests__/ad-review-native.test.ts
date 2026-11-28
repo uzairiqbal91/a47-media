@@ -134,7 +134,7 @@ describe('feels native question', () => {
 
   it('leaves the Reel question word for word', () => {
     expect(REEL_REVIEW_SYSTEM).not.toContain('"native"')
-    expect(REEL_REVIEW_PROMPT_HASH).toBe('4aa1917a550c')
+    expect(REEL_REVIEW_PROMPT_HASH).toBe('23b51f600c55')
   })
 })
 

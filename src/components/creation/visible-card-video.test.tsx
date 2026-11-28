@@ -88,7 +88,9 @@ describe('VisibleCardVideo lifecycle', () => {
     intersect(video, true)
     expect(play).not.toHaveBeenCalled()
     expect(video).not.toHaveAttribute('src')
-    expect(video).toHaveAttribute('poster', '/poster.jpg')
+    // ENG-1316 Part B: the card's <img> shows the still; the video only gets it once it loads,
+    // because a video's poster is fetched at once and never lazily.
+    expect(video).not.toHaveAttribute('poster')
     expect(video).toHaveClass('opacity-0')
   })
 

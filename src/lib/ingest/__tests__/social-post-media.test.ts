@@ -298,3 +298,29 @@ describe('ENG-774 — a Threads post resolves through its embed, with no Apify r
     expect(await resolveSocialPostMedia(THREADS)).toBeNull()
   })
 })
+
+describe('ENG-2444 phase 2c — the carousel photo desk\'s time box', () => {
+  it('fits the Apify run inside the deadline and reads no backup', async () => {
+    listItemsMock.mockResolvedValue([])
+    const now = Date.now()
+    const media = await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/', undefined, { deadlineAt: now + 40_000, backup: false })
+    expect(media).toBeNull()
+    const limits = runMock.mock.calls[0][2] as { timeoutSecs: number; waitMs: number }
+    expect(limits.waitMs).toBeLessThanOrEqual(30_000)
+    expect(limits.timeoutSecs * 1000).toBeLessThan(limits.waitMs)
+    expect(monidMock).not.toHaveBeenCalled()
+  })
+
+  it('starts no run with too little left', async () => {
+    const media = await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/', undefined, { deadlineAt: Date.now() + 20_000, backup: false })
+    expect(media).toBeNull()
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it('without options, the limits and the backup are as before', async () => {
+    listItemsMock.mockResolvedValue([])
+    await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/')
+    expect(runMock.mock.calls[0][2]).toMatchObject({ timeoutSecs: 75, waitMs: 75_000 })
+    expect(monidMock).toHaveBeenCalled()
+  })
+})

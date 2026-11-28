@@ -56,9 +56,9 @@ export interface AdCheckRunInput {
   hasAudio: boolean | null
   brandBlock: string
   plan: AdReviewPlan | null
-  /** Lessons in force. None are passed to the checker in version 2. */
+  /** Lessons in force (the plan's lessons, ENG-2261). Empty on runs saved before ENG-2264. */
   lessons: string[]
-  /** Product photos it compared against. None are passed to the checker in version 2. */
+  /** Storage paths of the product photos it compared (ENG-2260). Empty on runs saved before ENG-2264. */
   productPhotos: string[]
   /** ENG-2264 — the shared "never" list in force (ENG-2006). Left out: none was given. */
   neverList?: string[]
@@ -74,6 +74,7 @@ type Rec = Record<string, unknown>
 const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null)
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 const fin = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+const strings = (v: unknown[]): string[] => v.filter((s): s is string => typeof s === 'string')
 
 /**
  * ENG-2261 — a source ad's shots keep the recipe's `{hook}`, `{product}`, `{offer}` and `{cta}` slots.
@@ -162,11 +163,13 @@ export function parseRunInput(value: unknown): AdCheckRunInput | null {
           hookLine: text(plan.hookLine),
           shots: Array.isArray(plan.shots) ? (plan.shots as AdReviewPlan['shots']) : [],
           captions: Array.isArray(plan.captions) ? (plan.captions as AdReviewPlan['captions']) : [],
+          ...(Array.isArray(plan.lessons) ? { lessons: strings(plan.lessons) } : {}),
+          ...(Array.isArray(plan.bans) ? { bans: strings(plan.bans) } : {}),
         }
       : null,
-    lessons: Array.isArray(r.lessons) ? r.lessons.filter((l): l is string => typeof l === 'string') : [],
-    productPhotos: Array.isArray(r.productPhotos) ? r.productPhotos.filter((l): l is string => typeof l === 'string') : [],
-    ...(Array.isArray(r.neverList) ? { neverList: r.neverList.filter((l): l is string => typeof l === 'string') } : {}),
+    lessons: Array.isArray(r.lessons) ? strings(r.lessons) : [],
+    productPhotos: Array.isArray(r.productPhotos) ? strings(r.productPhotos) : [],
+    ...(Array.isArray(r.neverList) ? { neverList: strings(r.neverList) } : {}),
     userText: text(r.userText) ?? '',
     motion: motionOf(r.motion),
     ...(r.mode === 'reel' ? { mode: 'reel' as const } : {}),

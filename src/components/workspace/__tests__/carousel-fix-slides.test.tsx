@@ -243,3 +243,9 @@ describe('ENG-2040 — remove a slide, and a note for the whole post', () => {
     expect(await view.findByText(/being fixed from your note/)).toBeTruthy()
   })
 })
+
+describe('ENG-2447 — a one-tap swap to a runner-up photo', () => {
+  it('slideFixes sends the swap as the slide\'s picture, never also a painted one', () => {
+    expect(slideFixes(SLIDES, { 2: { swapTo: 'visual-search-image-4', newPicture: true } })).toEqual([{ slide: 2, swapTo: 'visual-search-image-4' }])
+  })
+})

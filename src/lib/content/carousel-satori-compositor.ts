@@ -28,7 +28,7 @@ import {
   type FullBleedCopyScrim,
   type ReferenceScrim,
 } from '@/lib/content/carousel-photo-full-bleed'
-import { containedPhotoTop, fitPhotoToWindow, type ContainedPhotoWordRow, hexToRgb, PHOTO_PASTE_MAX_UPSCALE, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { containedPhotoTop, fitPhotoToWindow, isContainedPhotoFit, type ContainedPhotoWordRow, hexToRgb, PHOTO_PASTE_MAX_UPSCALE, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { LOGO_HALO_COLOURS, LOGO_PLATE_MIN_CONTRAST, logoHalo, logoHaloPad } from '@/lib/content/logo-halo'
 import { faceWidthScale, hasRtl, hasUndrawableRtl, paragraphLines, textDirection } from '@/lib/content/rtl-text'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
@@ -417,7 +417,9 @@ function layoutSlot(
       lines = wrapTextToWidth(text, fitWidthPx, sizePx, overlayWt)
     }
   }
-  let truncated = lines.some((line) => line.endsWith('…'))
+  // ENG-2430 review — copy that ends on its own "…" ("Something big is brewing…") drawn whole is no cut: a cover headline
+  // read as overflow was cut to "Something big is".
+  let truncated = lines.some((line) => line.endsWith('…')) && lines.join(' ') !== text.trim().replace(/\s+/g, ' ')
   if (lines.length > maxLines) {
     lines = withoutBareEllipsis(wrapAndClampLines(text, fitWidthPx, sizePx, overlayWt, maxLines))
     truncated = true
@@ -957,14 +959,14 @@ async function wholePhotoBesideWords(
 
 /** ENG-2208 — each photo's crops by size and keep boxes: a size-only compose lays the same photo out many times. */
 const fittedPhotos = new WeakMap<Buffer, Map<string, Promise<FittedPhoto>>>()
-function cachedPhotoFit(photo: Buffer, width: number, height: number, protect: readonly NormalizedBox[], wordRows: ReadonlyArray<ContainedPhotoWordRow>): Promise<FittedPhoto> {
+function cachedPhotoFit(photo: Buffer, width: number, height: number, protect: readonly NormalizedBox[], wordRows: ReadonlyArray<ContainedPhotoWordRow>, extend?: false): Promise<FittedPhoto> {
   let byKey = fittedPhotos.get(photo)
   if (!byKey) fittedPhotos.set(photo, byKey = new Map())
-  const key = `${width}x${height}:${JSON.stringify(protect)}${wordRows.length ? `:${JSON.stringify(wordRows)}` : ''}`
+  const key = `${width}x${height}:${JSON.stringify(protect)}${wordRows.length ? `:${JSON.stringify(wordRows)}` : ''}${extend === false ? ':trial' : ''}`
   let fitted = byKey.get(key)
   if (!fitted) {
     // The template cover-fits at any scale (no letterbox): the paste's crop, never its enlargement cap.
-    fitted = fitPhotoToWindow(photo, width, height, { maxUpscale: Number.POSITIVE_INFINITY, ...(protect.length ? { protect: [...protect] } : {}), ...(wordRows.length ? { wordRows } : {}) })
+    fitted = fitPhotoToWindow(photo, width, height, { maxUpscale: Number.POSITIVE_INFINITY, ...(protect.length ? { protect: [...protect] } : {}), ...(wordRows.length ? { wordRows } : {}), ...(extend === false ? { extend } : {}) })
     fitted.catch(() => byKey!.delete(key))
     byKey.set(key, fitted)
   }
@@ -976,11 +978,13 @@ function cachedPhotoFit(photo: Buffer, width: number, height: number, protect: r
  * placed clear of the words (`wordRowsOf`, read only then, `containedPhotoTop`), fitted again for this layout's words.
  */
 async function fittedPhotoFor(photo: Buffer, width: number, height: number, protect: readonly NormalizedBox[], wordRowsOf?: () => ContainedPhotoWordRow[]): Promise<FittedPhoto> {
-  const fitted = await cachedPhotoFit(photo, width, height, protect, [])
-  const box = fitted.letterbox
-  if (!box || !wordRowsOf || !fitted.edits.includes('text_safe_contain_on_blur')) return fitted
+  // ENG-2445 review — a trial fit first, never extended: the photo's place may still move clear of the words, and the
+  // paid extension is made once, for the place it ends at.
+  const trial = await cachedPhotoFit(photo, width, height, protect, [], wordRowsOf ? false : undefined)
+  const box = trial.letterbox
+  if (!box || !wordRowsOf || !isContainedPhotoFit(trial.edits)) return trial
   const wordRows = wordRowsOf()
-  return containedPhotoTop(box.height, height, wordRows) === box.top ? fitted : cachedPhotoFit(photo, width, height, protect, wordRows)
+  return cachedPhotoFit(photo, width, height, protect, containedPhotoTop(box.height, height, wordRows) === box.top ? [] : wordRows)
 }
 
 /**
@@ -1058,6 +1062,10 @@ interface CleanBackground {
   picture?: Buffer
   photoFit?: SatoriSlideMetrics['photoFit']
   photoFaces?: PixelBox[]
+  /** ENG-2430 — the middle of the drawn photo, where its subject (a product, a person) sits (slide px): the logo keeps off it. */
+  photoSubject?: PixelBox
+  /** ENG-2430 — the drawn photo covers most of the page (a full-bleed photo): its middle is not avoided. */
+  photoFillsPage?: boolean
   /** ENG-2392 — the photo was drawn whole on its own colour (`fill`): no fade or scrim under the words. */
   wholePhoto?: { fill: string }
   underCopyGradient?: SatoriSlideMetrics['underCopyGradient']
@@ -1090,6 +1098,22 @@ function cachedCleanBackground(params: ComposeSatoriSlideParams): Promise<CleanB
   return clean
 }
 
+/**
+ * ENG-2430 (Andre, 27 Nov) — the middle of a drawn photo: 60% of its width, 70% of its height. A product photo or a
+ * portrait keeps its subject there, so the logo badge is never stamped onto it (production Kettle & Co `7cda50fe`:
+ * the badge sat on the can). Over a full-page photo it reaches neither the top corners nor the bottom edge. PURE.
+ */
+export function photoSubjectBox(photo: PixelBox): PixelBox {
+  const width = photo.x1 - photo.x0
+  const height = photo.y1 - photo.y0
+  return { x0: photo.x0 + width * 0.2, y0: photo.y0 + height * 0.15, x1: photo.x1 - width * 0.2, y1: photo.y1 - height * 0.15 }
+}
+
+/** ENG-2430 — a photo drawn over at least 70% of the page is the page, not a window the logo should keep off. PURE. */
+function fillsPage(photo: PixelBox, page: { width: number; height: number }): boolean {
+  return (photo.x1 - photo.x0) * (photo.y1 - photo.y0) >= 0.7 * page.width * page.height
+}
+
 /** The under-copy gradient was drawn: it replaced the style's fade and the archetype scrim. */
 const gradientDrawn = (clean: Pick<CleanBackground, 'underCopyGradient'>) => Boolean(clean.underCopyGradient && 'scrims' in clean.underCopyGradient)
 
@@ -1120,7 +1144,7 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       const fitted = whole ?? await fittedPhotoFor(params.background, media.width, media.height, protect, wordRows)
       clean.photoFit = { edits: fitted.edits, scale: Math.round(fitted.scale * 100) / 100, protected: protect.length }
       if (whole) clean.wholePhoto = { fill: `#${whole.edits[0]!.slice('whole_photo_on_'.length)}` }
-      if (fitted.letterbox && fitted.edits.includes('text_safe_contain_on_blur')) {
+      if (fitted.letterbox && isContainedPhotoFit(fitted.edits)) {
         const at = fitted.letterbox
         clean.containedPhoto = { x0: media.left + at.left, y0: media.top + at.top, x1: media.left + at.left + at.width, y1: media.top + at.top + at.height }
       }
@@ -1130,6 +1154,12 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
         x1: media.left + rect.left + (face.x + face.width) * rect.width, y1: media.top + rect.top + (face.y + face.height) * rect.height,
       }] : [])
       if (faces.length > 0) clean.photoFaces = faces
+      const drawnPhoto = {
+        x0: media.left + Math.max(0, rect.left), y0: media.top + Math.max(0, rect.top),
+        x1: media.left + Math.min(media.width, rect.left + rect.width), y1: media.top + Math.min(media.height, rect.top + rect.height),
+      }
+      clean.photoSubject = photoSubjectBox(drawnPhoto)
+      clean.photoFillsPage = fillsPage(drawnPhoto, params)
       if (params.keepPicture) clean.picture = await sharp(fitted.raw, { raw: { width: media.width, height: media.height, channels: 3 } }).png().toBuffer()
       let raw: Buffer = fitted.raw
       if (params.underCopyGradient) {
@@ -1162,6 +1192,9 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
         top: media.top,
       })
     } else {
+      const drawnPhoto = { x0: media.left, y0: media.top, x1: media.left + media.width, y1: media.top + media.height }
+      clean.photoSubject = photoSubjectBox(drawnPhoto)
+      clean.photoFillsPage = fillsPage(drawnPhoto, params)
       layers.push({
         input: await sharp(params.background)
           .resize(media.width, media.height, { fit: 'cover', position: 'centre' })
@@ -1739,19 +1772,48 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     const sizeBase = secondarySlot.typography?.sizePx ?? 28
     const lineHeight = secondarySlot.typography?.lineHeight ?? 1.35
     const maxLinesAllowed = Math.max(1, secondarySlot.maxLines || 1)
+    // ENG-2413 — the block's real box decides too: as many lines as its height holds at a size (their ink,
+    // as `paintedExtent` measures it), never fewer than the slot's own line count. "Beyond traditional
+    // Bengali music" in a narrow two-line box was cut to "Beyond / traditional" with room for more below.
+    const allowedAt = (size: number) => {
+      const pitch = Math.max(1, Math.round(size * lineHeight))
+      return Math.max(maxLinesAllowed, 1 + Math.floor((slotBox.h - Math.round(size * 1.16)) / pitch))
+    }
     const rows = secondaryText.split(/\n+/).map((row) => row.trim()).filter(Boolean)
+    // A cut is drawn words that differ from the copy: a clipped word, a row left out. Copy that has its own "…" is no cut.
+    const sourceWords = rows.join(' ').replace(/\s+/g, ' ')
+    const cut = (rowsLaid: SlotLayout[]) => rowsLaid.flatMap((row) => row.lines).join(' ').replace(/\s+/g, ' ') !== sourceWords
     let sizePx = sizeBase
     const secondaryScale = faceWidthScale(catalogWidthScale(catalogBody, weight), secondaryText)
     let laid = rows.map((row) => layoutSlot(row, 99, slotBox.w, sizePx, weight, undefined, secondaryScale))
     let total = laid.reduce((sum, row) => sum + row.lines.length, 0)
-    while (total > maxLinesAllowed && sizePx > sizeBase * 0.7) {
+    // Set smaller for too many lines, or for a word too wide for the box (ENG-866's rule for the headline).
+    while ((total > allowedAt(sizePx) || cut(laid)) && sizePx > sizeBase * 0.7) {
       sizePx = Math.round(sizePx * 0.92)
       laid = rows.map((row) => layoutSlot(row, 99, slotBox.w, sizePx, weight, undefined, secondaryScale))
       total = laid.reduce((sum, row) => sum + row.lines.length, 0)
     }
-    let lines = laid.flatMap((row) => row.lines)
-    const truncated = lines.length > maxLinesAllowed
-    if (truncated) lines = lines.slice(0, maxLinesAllowed)
+    // Still too long at its smallest: the rows that fit, then the next row clamped on the lines left (ending on
+    // "…" where its own words are cut); later rows are left out. Either way the cut is on the record
+    // (`truncated`), and the slide goes to a reviewer (`secondary_body_shortened`).
+    const allowed = allowedAt(sizePx)
+    if (total > allowed) {
+      const kept: typeof laid = []
+      let left = allowed
+      for (let index = 0; index < laid.length && left > 0; index++) {
+        const row = laid[index]!
+        if (row.lines.length <= left) {
+          kept.push(row)
+          left -= row.lines.length
+          continue
+        }
+        kept.push(layoutSlot(rows[index]!, left, slotBox.w, sizePx, weight, sizePx, secondaryScale))
+        break
+      }
+      laid = kept
+    }
+    const lines = laid.flatMap((row) => row.lines)
+    const truncated = cut(laid)
     // ENG-857 — the block never lands on the headline's (or the body's) ink. Torchlight 10's cover
     // sets it in a box touching the headline's; a headline or a block that runs past its box would
     // print one over the other. It moves away from what it hit, a gap clear, as far as the canvas allows.
@@ -1832,7 +1894,17 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
         logoPlacement: theme.logoPlacement,
         detectedBox: params.referenceLayout?.logoSlot?.box,
         endCard: params.slide.styleArchetypeRole === 'close_cta',
-        avoid: [...placements.map((placement) => placement.box), ...(secondaryTextBox ? [secondaryTextBox] : [])],
+        avoid: [
+          ...placements.map((placement) => placement.box),
+          ...(secondaryTextBox ? [secondaryTextBox] : []),
+          // ENG-2430 — and the subject of a photo set in a window (a product photo): the badge is never stamped onto the
+          // product. Not over a photo that fills the page, where a brand's own spot or the style's masthead is kept, nor
+          // the end card's large centred mark.
+          ...(clean?.photoSubject && !clean.photoFillsPage && params.slide.styleArchetypeRole !== 'close_cta' ? [{
+            x: clean.photoSubject.x0 / width, y: clean.photoSubject.y0 / height,
+            width: (clean.photoSubject.x1 - clean.photoSubject.x0) / width, height: (clean.photoSubject.y1 - clean.photoSubject.y0) / height,
+          }] : []),
+        ],
         instagram: params.safeArea?.instagram,
       })
     : null

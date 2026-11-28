@@ -1,10 +1,12 @@
-import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, personLikenessClosingNote, personLikenessNames, REQUESTED_PERSON_SKETCH_CODE, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
-import { composedSlideLabelAvoid, stampAiImageLabel } from '@/lib/content/ai-image-label'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PERSON_DRAWN_FROM_PHOTO_CODE, PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, personLikenessClosingNote, personLikenessNames, REQUESTED_PERSON_SKETCH_CODE, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
+import { composedSlideLabelAvoid, photoStyleLabelApplies, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import { planCarouselPictures, type CarouselPicturePlan } from '@/lib/content/carousel-picture-plan'
+import { landmarksNamedIn } from '@/lib/content/carousel-landmarks'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 import { AUTO_GRAPHIC_LADDER, MAX_REFERENCES, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
-import { NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, SOURCE_VIDEO_FRAME_UNCONFIRMED } from '@/lib/content/carousel-subject-requirement'
+import { NAMED_PERSON_PAGE_PORTRAIT, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, SOURCE_VIDEO_FRAME_UNCONFIRMED } from '@/lib/content/carousel-subject-requirement'
+import { PAGE_PORTRAIT_SECOND_SITE } from '@/lib/content/carousel-image-matcher'
 import {
   generateGraphicImage,
   GraphicLadderExhaustedError,
@@ -12,6 +14,7 @@ import {
   type GraphicImageResult,
 } from '@/lib/ai/generate-graphic-image'
 import { createReferenceLoadCache } from '@/lib/ai/reference-load-cache'
+import { awaitPreparedReferences } from '@/lib/ai/await-prepared-references'
 import { graphicLadderReportOf, type GraphicLadderReport } from '@/lib/ai/graphic-ladder-report'
 import {
   buildCarouselAiGuidanceContract,
@@ -79,7 +82,7 @@ import {
   type CarouselPictureRepeats,
   type CarouselSlideMediaProbe,
 } from '@/lib/content/extract-carousel-media-layer'
-import { fallbackProductView, productViewClosingNote } from '@/lib/content/brand-product-views'
+import { currentProductView, fallbackProductView, productViewClosingNote } from '@/lib/content/brand-product-views'
 import { describeStyleReference } from '@/lib/ai/describe-style-reference'
 import { isGptImageModelId } from '@/lib/ai/ai-image-models'
 import {
@@ -171,7 +174,7 @@ import {
 import { composeDeckTemplateSlide, type DeckTemplateFit, composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, measureDeckTemplateSlide, storyPictureTextBand, underTintFallbackLayout, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { LOGO_OVER_WORDS_CODE, LOGO_WORDS_BUDGET_MS, LOGO_WORDS_RESERVE_MS, type LogoWordsCheck, placeLogoOffWords } from '@/lib/content/logo-over-words'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
-import { brandProductDeckNote, brandProductIllustratedRules, brandProductOf, brandProductPromptRules, CLOSING_WITHOUT_PRODUCT_CODE, OTHER_PRODUCT_PHOTO_DROPPED_CODE } from '@/lib/content/brand-product-pictures'
+import { BRAND_PRODUCT_NOT_SHOWN_CODE, brandProductDeckNote, brandProductIllustratedRules, brandProductNoProductNote, brandProductOf, brandProductPromptRules, CLOSING_WITHOUT_PRODUCT_CODE, OTHER_PRODUCT_PHOTO_DROPPED_CODE, type BrandProductDeck } from '@/lib/content/brand-product-pictures'
 import {
   DECK_BODY_OVERFLOW_CODE,
   DECK_HEADLINE_OVERFLOW_CODE,
@@ -218,6 +221,8 @@ import {
   NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
   NO_REAL_PHOTO_TEXT_ONLY_CODE,
   noPhotoPictureRegister,
+  landmarkDrawnAmongPhotos,
+  LANDMARK_DRAWN_AMONG_PHOTOS_CODE,
   paintsNoPictureByRequest,
   noRealPhotoArtworkNote,
   noRealPhotoTextOnlyNote,
@@ -228,6 +233,7 @@ import {
   COPY_FIT_SCALE_THRESHOLD,
   HEADLINE_OVER_CONTENT_CODE,
   UNDRAWABLE_SCRIPT_CODE,
+  SECONDARY_BODY_SHORTENED_CODE,
   type NoPhotoPictureRegister,
 } from '@/lib/content/carousel-qa-snapshot'
 import {
@@ -242,6 +248,7 @@ import {
   carouselAiSlideBudgetMs,
   carouselAiSlidePlan,
   carouselDeckAnchorPlan,
+  carouselReferencesAllowanceMs,
   type CarouselAiSlidePlan,
   type CarouselAiReferenceMode,
   type CarouselAiImageModel,
@@ -253,7 +260,8 @@ import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { carouselPhotoAsk } from '@/lib/content/format-intent'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import { carouselSetHasPhotoSpot, photosForSpots, type CarouselPhotoSpot } from '@/lib/content/carousel-photo-spots'
-import { OPERATOR_PHOTO_CENTRE, personKeepBoxes, PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { OPERATOR_PHOTO_CENTRE, personKeepBoxes, PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, withPhotoExtender, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { createPhotoExtender } from '@/lib/content/carousel-photo-fix'
 import { detectReferenceFaces } from '@/lib/ai/mask-reference-faces'
 import { isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import {
@@ -343,6 +351,23 @@ export const CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX = 1536
  * artwork, and whose paint carries none: text on a flat field, or icons and an infographic card.
  */
 export const STYLE_TEXT_ONLY_SLIDE_CODE = 'style_text_only_slide'
+
+/**
+ * ENG-2424 review — the last word on a scene slide (its words are about a step, a tool, a place): the product turns
+ * to show what they are about, whatever view a redraw's brief or the plan named.
+ */
+export const PRODUCT_SCENE_TURN_CLOSING_NOTE = 'THE PRODUCT IN THIS SCENE IS TURNED TO SHOW WHAT THE WORDS ARE ABOUT: its sole facing the camera when they are about the sole, its opening and inside when about the inside, the part they handle in view. Any angle a view above names gives way to that. No word of the copy sits on the product.'
+
+/**
+ * ENG-2326 / ENG-2330 — the last word on a slide of a product brand's deck that is not painted from the saved photo:
+ * on a painted deck no product at all (never a blank look-alike); else no other company's product. PURE.
+ */
+export function productNoteOf(deck: BrandProductDeck | undefined, position: number, options: { rescue?: boolean } = {}): string | undefined {
+  // A rescue picture with a note takes no stock photo: only a slide about the brand's product gets one there, as before.
+  if (options.rescue && !deck?.guarded.has(position)) return undefined
+  if (deck?.withoutProduct?.has(position)) return brandProductNoProductNote(deck, deck.notShownNames?.get(position))
+  return deck?.guarded.has(position) ? brandProductDeckNote(deck) : undefined
+}
 /**
  * ENG-889 — the paint is a photograph showing a person a reader could take for a real individual,
  * with no real photo behind the slide: possibly a fake photo of a real person (28 Sep audit: a
@@ -538,6 +563,12 @@ export function templateTextGeometry(metrics: NonNullable<HtmlFallbackSlideResul
   }
 }
 
+/** ENG-2433 — where a deck's story is set, in its own words: the cover's headline and body. PURE. */
+function storyOf(slides: ReadonlyArray<Pick<CarouselRenderSlide, 'headline' | 'body'>>): string {
+  const cover = slides[0]
+  return [cover?.headline, cover?.body].map((text) => text?.trim()).filter(Boolean).join('. ').slice(0, 400)
+}
+
 /**
  * ENG-2133 — what a template compose writes: its review codes, the slide record's fields, and its layout
  * metric's (the editable export reads those). `headlineMatched`: the headline was set at the painted
@@ -554,6 +585,7 @@ function templateComposeRecord(fallback: HtmlFallbackSlideResult, options: { hea
       ...(fallback.headlineClear?.outcome === 'smaller' && fallback.headlineClear.scale < COPY_FIT_SCALE_THRESHOLD ? [COPY_FIT_BELOW_THRESHOLD_CODE] : []),
       ...(fallback.headlineClear?.outcome === 'left' ? [HEADLINE_OVER_CONTENT_CODE] : []),
       ...(metrics?.undrawableScript ? [UNDRAWABLE_SCRIPT_CODE] : []),
+      ...(metrics?.secondaryBody?.truncated ? [SECONDARY_BODY_SHORTENED_CODE] : []),
     ],
     fields: {
       ...(fallback.headlineClear
@@ -1217,7 +1249,8 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-1893 — and `source_video_frame_unconfirmed`: the slide's still is unconfirmed, held for a check.
 // ENG-2385 — and `named_person_portrait`: a portrait where the slide mentions an event, held for a check.
 // ENG-2402 — and `person_named_by_short_name`: a photo its page names only by a short form of the name, held too.
-const CONTENT_ASSET_REVIEW_CODES = new Set([OTHER_PRODUCT_PHOTO_DROPPED_CODE, CLOSING_WITHOUT_PRODUCT_CODE, SOURCE_VIDEO_FRAME_UNCONFIRMED, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, REQUESTED_PERSON_SKETCH_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])
+// ENG-2444 — and `named_person_page_portrait`: a portrait only its own page names, on a slide naming no event, held too.
+const CONTENT_ASSET_REVIEW_CODES = new Set([OTHER_PRODUCT_PHOTO_DROPPED_CODE, CLOSING_WITHOUT_PRODUCT_CODE, BRAND_PRODUCT_NOT_SHOWN_CODE, SOURCE_VIDEO_FRAME_UNCONFIRMED, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, NAMED_PERSON_PAGE_PORTRAIT, PAGE_PORTRAIT_SECOND_SITE, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, REQUESTED_PERSON_SKETCH_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])
 /** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
 const REREAD_MAX_CLOSE_UPS = 8
 /** ENG-2239 review — the background around a word is read on a ring this many pixels outside its box (OCR boxes hug the glyphs). */
@@ -1367,6 +1400,8 @@ class PhotoPlacedInTemplate extends Error {
  * ENG-2231 — a slide showing a likeness of a real person (photo-real or drawn) gets its "AI-generated image" label, clear of
  * its words and logo; a label that could not be drawn is a review code. The record says what shipped: the likeness
  * as it was finally drawn (photo-real or drawn), whatever the loader expected, and where the label went.
+ *
+ * ENG-2431 (Andre, 27 Nov) — so does a slide whose AI picture is photo-style (`photoStyle`): it reads as a real photo.
  */
 async function labelLikeness(
   png: Buffer,
@@ -1379,9 +1414,19 @@ async function labelLikeness(
    * story picture says so on its asset; a slide painting its own likeness follows the register it was painted in.
    */
   shippedPhotoReal?: boolean,
+  photoStyle = false,
 ): Promise<{ png: Buffer; reasonCodes: string[]; record?: Record<string, unknown> }> {
   const likeness = personLikenessOf(slide.asset)
-  if (!likeness) return { png, reasonCodes: [] }
+  if (!likeness) {
+    if (!photoStyle) return { png, reasonCodes: [] }
+    const labelled = await stampAiImageLabel(png, { avoid: [
+      ...wordBoxes,
+      ...(logoBox ? [{ x: logoBox.x * WIDTH, y: logoBox.y * HEIGHT, width: logoBox.width * WIDTH, height: logoBox.height * HEIGHT }] : []),
+    ] })
+    return labelled.stamped
+      ? { png: labelled.png, reasonCodes: [], record: { ai_image_label: { box: labelled.box, picture: 'photo_style' } } }
+      : { png, reasonCodes: [AI_IMAGE_LABEL_FAILED_CODE] }
+  }
   const photoReal = slide.asset?.assetType === 'ai_fallback' || shippedPhotoReal === undefined
     ? likeness.depiction === 'photo_real'
     : shippedPhotoReal
@@ -1415,6 +1460,51 @@ function templateLabelAvoid(composed: HtmlFallbackSlideResult) {
     textItems: composed.textItems,
     logoBox: composed.metrics?.logo?.box,
   })
+}
+
+/**
+ * ENG-2446 (Andre, 27 Nov: "No approval step, because it's clearly a drawing") — each slide drawn from a real photo of its
+ * person (`drawnFromPhoto`) trades its `ai_person_likeness` hold for `person_drawn_from_photo`, and its record names the
+ * photo it was drawn from (the caption's "Illustration based on a photo from …"), only when it shipped as that drawing:
+ * painted (never the template or the deck layout, which lay its story picture), with the photo as its CONTENT, never
+ * repainted without it, read as a drawing (a check that never answered is no read), never as photo-real people, never in
+ * the photographic register, and with its "AI-generated image" label stamped. Anything else keeps the hold. Mutates
+ * `slideMetadata`.
+ */
+export function liftDrawnFromPhotoHolds(
+  slideMetadata: Array<Record<string, unknown>>,
+  slides: ReadonlyArray<Pick<CarouselRenderSlide, 'asset'>>,
+  drawnFromPhoto: ReadonlySet<number>,
+): void {
+  for (const index of drawnFromPhoto) {
+    const meta = slideMetadata[index]
+    const photo = personLikenessOf(slides[index]?.asset)?.photo
+    if (!meta || !photo || meta.status === 'failed') continue
+    const codes = Array.isArray(meta.reason_codes) ? meta.reason_codes as string[] : []
+    if (!codes.includes(AI_PERSON_LIKENESS_CODE)) continue
+    const entries = (meta.reference_manifest as { entries?: Array<{ role?: string; source_url?: string }> } | undefined)?.entries ?? []
+    const paintedFromPhoto = entries.some((entry) => entry.role === 'content' && entry.source_url === photo.sourceUrl)
+    // Review of #2885 — a positive read that it is a drawing: a check that never answered lifts nothing.
+    const made = (meta.style_media as { made_picture?: { reads_as_photo?: boolean | null; unread?: string } } | undefined)?.made_picture
+    const readAsDrawing = made?.reads_as_photo === false && !made.unread
+    const shippedAsDrawing = readAsDrawing && meta.model !== 'html' && meta.model !== 'deck' && !meta.picture_repaint && meta.picture_register !== 'photographic'
+      // Review of #2885 — and with its "AI-generated image" label on it: unlabelled, it stays held.
+      && !codes.some((code) => code === PAINTED_ARTWORK_READS_AS_PHOTO_CODE || code === PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE || code === 'html_fallback' || code === AI_IMAGE_LABEL_FAILED_CODE)
+    if (!paintedFromPhoto || !shippedAsDrawing) continue
+    const content = (meta.content_asset ?? {}) as Record<string, unknown>
+    const swap = (list: unknown) => [...(Array.isArray(list) ? list as string[] : []).filter((code) => code !== AI_PERSON_LIKENESS_CODE), PERSON_DRAWN_FROM_PHOTO_CODE]
+    slideMetadata[index] = {
+      ...meta,
+      reason_codes: swap(codes),
+      content_asset: {
+        ...content,
+        // Review of #2885 — the review panel reads these too: no "waits for someone to approve it" left behind.
+        ...(Array.isArray(content.reason_codes) ? { reason_codes: Array.from(new Set(swap(content.reason_codes))) } : {}),
+        reason_code: 'photo_redrawn_in_style',
+        redraw_source: { web_photo: photo.candidateId.startsWith('visual-search-image-'), credit: photo.credit, source_url: photo.sourceUrl },
+      },
+    }
+  }
 }
 
 /**
@@ -1462,6 +1552,8 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   AI_PERSON_LIKENESS_REFUSED_CODE,
   // ENG-2292 — a hold: the drawn backup shipped in a carousel of photos.
   DRAWN_IN_PHOTO_CAROUSEL_CODE,
+  // ENG-2431 — a hold: a slide naming a real landmark was drawn, in a carousel of photos.
+  LANDMARK_DRAWN_AMONG_PHOTOS_CODE,
   // ENG-2376 — a hold: the logo sits on words of the copy and no clear place was found for it.
   LOGO_OVER_WORDS_CODE,
 ]
@@ -1807,6 +1899,12 @@ interface SlideTiming {
    * scan); on a slide whose paint failed, how long they had been preparing when the ladder gave up.
    */
   references: number | null
+  /**
+   * ENG-2244 (27 Nov) — how long the slide waited for its STYLE examples before its paint clock
+   * started (`awaitPreparedReferences`, up to `carouselReferencesAllowanceMs`). Null when it had no
+   * allowance (a repaint pass, no deadline, or no time to spare) or never painted.
+   */
+  references_wait: number | null
   paint: number | null
   normalize: number | null
   /** ENG-2244 — from the kept paint to the upload: the word check, its repaints and the picture checks. */
@@ -2087,7 +2185,10 @@ export interface RenderAiReferenceCarouselResult {
 // ENG-1609 — every vendor call painting this carousel is recorded against its run (its workspace and
 // agent task are added once the row is read).
 export async function renderAiReferenceCarouselForRun(params: Parameters<typeof renderAiReferenceCarouselForRunInScope>[0]): ReturnType<typeof renderAiReferenceCarouselForRunInScope> {
-  return withCostAttribution({ runId: params.runId, workspaceId: params.expectedWorkspaceId ?? null }, () => renderAiReferenceCarouselForRunInScope(params))
+  // ENG-2445 — a photo shown whole in a window it does not fill has its surroundings painted on, not a blur of itself.
+  const extender = createPhotoExtender({ deadlineAt: params.deadlineAt })
+  return withCostAttribution({ runId: params.runId, workspaceId: params.expectedWorkspaceId ?? null }, () => withPhotoExtender(extender, () => renderAiReferenceCarouselForRunInScope(params)))
+    .finally(() => { if (extender.attempts.length > 0) console.info('[ai-reference-carousel] photo extensions', { runId: params.runId, attempts: extender.attempts }) })
 }
 
 async function renderAiReferenceCarouselForRunInScope(params: {
@@ -2489,6 +2590,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   let styleSetRecord: Record<string, unknown> | null = null
   /** ENG-2233 PR B — every picture in the deck's style set reads as a drawing: its AI pictures are drawn too. */
   let styleSetDrawn = false
+  /** ENG-2446 — the likeness slides painted from a real photo of the person (their CONTENT is the photo). */
+  const drawnFromPhotoSlides = new Set<number>()
   /** ENG-2231 — every picture on the set's INSIDE pages reads as a drawing: slides 2..n are drawn (the cover may not be). */
   let styleSetInsideDrawn = false
   /** ENG-2231 — the style references that read as drawings themselves. */
@@ -2498,6 +2601,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
    * reference read as a drawing, or when the inside pages are drawn and it is not the cover's (photo) reference. A
    * slide reusing the cover's reference stays photographic, as the cover does.
    */
+  /**
+   * ENG-2431 (Andre, 27 Nov) — the slide's words, or its picture note, name a real venue or landmark: its AI picture is
+   * drawn, never photo-style, and in a carousel of photos it waits for a person.
+   */
+  const namesLandmarkAt = (slide: CarouselRenderSlide): boolean =>
+    landmarksNamedIn([slide.headline, slide.body, usableSlideNote(slide)].filter(Boolean).join('. '), context.subjectEntityClassification).length > 0
   const styleDrawnAt = (index: number): boolean => {
     if (styleSetDrawn) return true
     const own = manifests[index] ? ownStyleReferenceUrl(manifests[index]) : undefined
@@ -2627,9 +2736,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const slide = routed[index]
       // ENG-2330 — a closing product slide shows its product.
       if (slide.endCard && !brandProductOf(slide.asset)) return { slide, codes: [] }
-      const real = approvedPhotoBytes(slide)
+      // ENG-2421 — a scene slide never pastes the saved photo: its picture is drawn from it, in its own scene, below.
+      const scene = brandProductOf(slide.asset)?.scene === true
+      const real = scene ? null : approvedPhotoBytes(slide)
       if (real) return { bytes: real, protect: await photoTextOf(real, slide.asset), slide, codes: [] }
-      const own = slide.resolvedImageUrl ? await pictureBytes(slide.resolvedImageUrl) : undefined
+      const own = slide.resolvedImageUrl && !scene ? await pictureBytes(slide.resolvedImageUrl) : undefined
       if (own) return { bytes: own, slide, codes: [] }
       // "No illustrations" with no real photo: text only, as asked (ENG-856); never a stand-in picture.
       if (paintsNoPictureByRequest(slide.asset.reasonCodes)) return { slide, codes: [] }
@@ -2655,17 +2766,22 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
         attribution: paintAttribution,
         avoidStock: rescuedStockPages,
-        ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
+        ...(productNoteOf(context.brandProduct, slide.position, { rescue: true }) ? { brandProductNote: productNoteOf(context.brandProduct, slide.position, { rescue: true }) } : {}),
+        ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhoto: context.brandProduct.drawFrom.get(slide.position)! } : {}),
         // Where the template sets the words over the picture: the picture keeps that band calm.
         ...(band && band !== 'outside' ? { textBand: band } : {}),
-        pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes }),
+        pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes, namesLandmark: namesLandmarkAt(slide) }),
+        // ENG-2433 — a stock photo only when it fits where the story is set.
+        stockFit: { story: storyOf(deckSlides), requirements: context.subjectRequirements ?? [], attribution: paintAttribution },
       }).catch((error) => {
         console.warn('[ai-reference-carousel] deck layout: no picture for slide', { position: slide.position, error: error instanceof Error ? error.message : String(error) })
         return null
       })
       const rescuedBytes = rescued ? await pictureBytes(rescued.resolvedImageUrl) : undefined
       if (rescued && rescuedBytes) {
-        return { bytes: rescuedBytes, slide: { ...slide, resolvedImageUrl: rescued.resolvedImageUrl, asset: rescued.asset }, codes: [], rescued: rescued.kind }
+        // ENG-2431 — drawn only because it names a landmark, among the deck's photo-style pictures: held for a person.
+        const landmarkHeld = rescued.kind === 'ai' && landmarkDrawnAmongPhotos({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes, namesLandmark: namesLandmarkAt(slide), styleSetDrawn: styleDrawnAt(index) })
+        return { bytes: rescuedBytes, slide: { ...slide, resolvedImageUrl: rescued.resolvedImageUrl, asset: rescued.asset }, codes: landmarkHeld ? [LANDMARK_DRAWN_AMONG_PHOTOS_CODE] : [], rescued: rescued.kind }
       }
       return { slide, codes: [DECK_NO_PICTURE_CODE] }
     }
@@ -2834,7 +2950,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-2231 review — the deck layout's likeness (photo-real or drawn) gets its label too, clear of the words and logo.
       const likenessShown = Boolean(picture.bytes) && !pictureDropped && !result.photoDropped && Boolean(picture.slide.resolvedImageUrl)
       const deckLabel = likenessShown
-        ? await labelLikeness(result.composite, picture.slide, templateLabelAvoid(result))
+        ? await labelLikeness(result.composite, picture.slide, templateLabelAvoid(result), undefined, undefined, photoStyleLabelApplies(picture.slide))
         : { png: result.composite, reasonCodes: [] as string[], record: undefined }
       const url = await upload(`${fileBase}/slide-${index + 1}.png`, deckLabel.png)
       const backgroundUrl = await upload(`${fileBase}/slide-${index + 1}-bg.png`, result.background)
@@ -3209,7 +3325,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       let slide: CarouselRenderSlide = referencePosition === undefined ? rescue.slide : { ...rescue.slide, routedReferencePosition: referencePosition }
       // ENG-2326 — a product photo only the painter could use (its layout has no picture box): the template page stays text.
       const productLeftOff = Boolean(brandProductOf(slide.asset)) && !referenceSlideHasPictureBox(context.input.styleProfile, slide)
-      if (productLeftOff) slide = { ...slide, resolvedImageUrl: undefined }
+      // ENG-2421 — nor does a scene slide paste the saved photo itself: the rescue below draws it in the slide's scene.
+      if (productLeftOff || brandProductOf(slide.asset)?.scene) slide = { ...slide, resolvedImageUrl: undefined }
       // ENG-2038 (Andre, 11 Nov: "No slide should be empty or have no images") — a picture slide the
       // template would draw with no picture gets one first: a Pexels photo, else a photo-style AI picture.
       // Before this it shipped as words on a bare page (Maserati Island, A47 News, slides 2, 3 and 6).
@@ -3227,7 +3344,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
           attribution: paintAttribution,
           avoidStock: rescuedStockPages,
-          ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
+          ...(productNoteOf(context.brandProduct, slide.position, { rescue: true }) ? { brandProductNote: productNoteOf(context.brandProduct, slide.position, { rescue: true }) } : {}),
+          ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhoto: context.brandProduct.drawFrom.get(slide.position)! } : {}),
+          // ENG-2433 — a stock photo only when it fits where the story is set.
+          stockFit: { story: storyOf(context.input.slides), requirements: context.subjectRequirements ?? [], attribution: paintAttribution },
         }).catch((error) => {
           console.warn('[render-ai-reference-carousel] no rescue picture:', error instanceof Error ? error.message : error)
           return null
@@ -3251,7 +3371,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
       // ENG-2231 — a template slide carrying a likeness as its picture gets the label too.
       const rescueLabel = slide.resolvedImageUrl && !fallback.photoDropped
-        ? await labelLikeness(fallback.composite, slide, templateLabelAvoid(fallback))
+        ? await labelLikeness(fallback.composite, slide, templateLabelAvoid(fallback), undefined, undefined, photoStyleLabelApplies(slide))
         : { png: fallback.composite, reasonCodes: [] as string[], record: undefined }
       const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, rescueLabel.png, {
         contentType: 'image/png',
@@ -3416,6 +3536,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       product: brandProductOf(slide.asset)!.product,
       ...(brandProductOf(slide.asset)!.visibleParts ? { parts: brandProductOf(slide.asset)!.visibleParts } : {}),
       ...(closesOnProduct(slide) ? { closing: true } : {}),
+      ...(brandProductOf(slide.asset)!.scene ? { scene: true } : {}),
+      ...(brandProductOf(slide.asset)!.focus ? { focus: brandProductOf(slide.asset)!.focus } : {}),
     })
     /** A redo: the source render's record of a slide, and the product view it was painted in. */
     const sourceRecord = (index: number) => {
@@ -3431,7 +3553,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const keepsProduct = (index: number): boolean => ['painted', 'drawn'].includes(productShown(index) ?? '')
     const keptProductView = (index: number): string | undefined => {
       const view = keepsProduct(index) ? sourceRecord(index)?.planned_picture : undefined
-      return typeof view === 'string' ? view : undefined
+      return typeof view === 'string' ? currentProductView(view) : undefined
     }
     /** The views the kept slides of a redo were painted in. */
     const keptViews = () => (repaintIndexes ? context.input.slides.flatMap((_, index) => (repaintIndexes.includes(index) ? [] : keptProductView(index) ?? [])) : [])
@@ -3703,6 +3825,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const paintSlots = createPaintSlots(CAROUSEL_AI_PAINT_CONCURRENCY)
     // ENG-1911 — and never more than that many provider calls at once, whatever holds the slots.
     const providerCalls = createProviderCallGate(CAROUSEL_AI_PAINT_CONCURRENCY)
+    /**
+     * ENG-2244 (27 Nov) — the first pass's allowance for a slide's style examples
+     * (`carouselReferencesAllowanceMs`), set while the queue runs; null on the repaint passes after it.
+     */
+    let referencesAllowanceFor: ((index: number) => number) | null = null
     const renderSlide = async (index: number): Promise<void> => {
       const slideStartedAt = Date.now()
       // ENG-1501 — a repeat repaint ships under its own file name, so the first paint survives until
@@ -3711,6 +3838,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const timing: SlideTiming = {
         wait: slideStartedAt - (paintingStartedAt ?? slideStartedAt),
         references: null,
+        references_wait: null,
         paint: null,
         normalize: null,
         checks: null,
@@ -3796,8 +3924,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-2241 review — with no painted cover it is the slide's one reference for how its thing looks: it stays,
       // and the redraw's last word says to take only that from it.
       const dropStoryPicture = repeatRepaints.has(index) && slide.asset?.assetType === 'ai_fallback' && index > 0 && Boolean(anchorUrl)
+      // ENG-2446 — a likeness drawn from the person's real photo keeps that photo as its CONTENT, the desk's artwork
+      // slide included (staging c5f4f01f: the likeness was a photo spot no photo passed).
+      // Review of #2886 — a repeat repaint still drops its CONTENT (it then keeps its hold: nothing was drawn from the photo).
+      const drawsFromPhoto = drawnFromPhotoSlides.has(index) && !windowPlan && !spotPlan && !repeatRepaints.has(index)
       const baseManifest = windowPlan
         ? windowPlan.window.manifest
+        : drawsFromPhoto ? manifests[index]
         : photoPlan?.mode === 'artwork' || spotPlan || dropStoryPicture
           ? { ...manifests[index], entries: manifests[index].entries.filter((entry) => entry.role !== 'content') }
           : manifests[index]
@@ -3813,7 +3946,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const pictureRegister: NoPhotoPictureRegister = slide.endCard && !brandProductOf(slide.asset)
         ? 'illustration'
         // ENG-2233 PR B — a story picture made before the paint keeps the register it was made in.
-        : noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index) && slide.asset?.assetType !== 'ai_fallback' })
+        // ENG-2446 — a likeness drawn from the person's real photo is painted in the set's drawn register: its story
+        // picture is not under it.
+        : noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index) && (slide.asset?.assetType !== 'ai_fallback' || drawnFromPhotoSlides.has(index)), namesLandmark: namesLandmarkAt(slide) })
       const photographic = pictureRegister === 'photographic' && !windowPlan && !spotPlan
         && !textOnlyByRequest(slide) && !carriesRealPhoto(slide, manifest)
       if (photographic) photographicSlides.add(index)
@@ -3822,7 +3957,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-995 — an end card in its cover's look has no picture at all (`END_CARD_COVER_LOOK_CLOSING_NOTE`).
       // ENG-1501 — a slide painted with a picture of its own (no real photo, no story picture), anchored
       // or not: the deck's repeat check reads it.
-      const paintedOwnPicture = !windowPlan && !spotPlan && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
+      // Review of #2886 — a slide drawn from the person's photo carries its picture: it paints no planned subject of its own.
+      const paintedOwnPicture = !windowPlan && !spotPlan && !drawsFromPhoto && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
         && (photoPlan?.mode === 'artwork' || ((!photoPlan || photoPlan.mode === 'standard') && !slideCarriesStoryPicture(manifest)))
       const ownPicture = manifest !== baseManifest && paintedOwnPicture
       // ENG-2231 (closing-slide gap review) — a slide that paints no picture at all (an end card in its cover's
@@ -3896,7 +4032,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       if (productView) productViewsPainted.set(index, [...productViewsPainted.get(index) ?? [], productView])
       const slidePhotoRules = slideProduct
         ? brandProductPromptRules(slideProduct, pictureRegister)
-        : photoPlan?.mode === 'artwork'
+        // Review of #2886 — never the artwork rules ("no real photo of them was found") on a slide drawn from their photo.
+        : photoPlan?.mode === 'artwork' && !drawsFromPhoto
         ? photoArtworkPromptRules({
             figureBan: isNamedPersonSlideAsset(slide.asset),
             ...(photographic ? { register: 'photographic' as const } : {}),
@@ -3981,11 +4118,21 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(photoWindowRecord ? { photo_window: photoWindowRecord } : {}),
         }
       }
-      const paintStartedAt = Date.now()
+      // ENG-2244 (27 Nov) — moved on to after the slide's wait for its style examples (below), so the
+      // paint and its checks keep their whole budget.
+      let paintStartedAt = Date.now()
       // ENG-860 — a slide painted WITH a story picture (a `content` reference in the manifest the
       // painter is handed) is the slow kind, so its second paint starts at once; any other slide
       // keeps the 40 s insurance copy.
       const storyPicture = slideCarriesStoryPicture(manifest)
+      /** The references a paint is handed (ENG-2244: the first paint's are also what its examples' wait reads). */
+      const paintManifestOf = (options: { window?: PreparedPhotoWindow; references?: CarouselReferenceManifest; illustrated?: true; photographic?: true }) => {
+        const window = options.window ?? windowPlan?.window ?? null
+        return options.references ?? withBodyType(window
+          ? withAnchor(window.manifest)
+          // ENG-2326 — a product slide is never repainted without the product it must show.
+          : (options.illustrated || options.photographic) && !slideProduct ? withoutContentReference(manifest) : manifest)
+      }
       /**
        * One paint of this slide on the production graphic tool. Raw whole-slide defaults to GPT
        * Image 2; operators can still choose another explicit provider or the shared fallback ladder.
@@ -4034,10 +4181,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           return Promise.reject(new GraphicModerationError((options.model ?? requestedModel) as GraphicModel, 'Forced refusal (ENG-2231 staging test switch)'))
         }
         const window = options.window ?? windowPlan?.window ?? null
-        const paintManifest = options.references ?? withBodyType(window
-          ? withAnchor(window.manifest)
-          // ENG-2326 — a product slide is never repainted without the product it must show.
-          : (options.illustrated || options.photographic) && !slideProduct ? withoutContentReference(manifest) : manifest)
+        const paintManifest = paintManifestOf(options)
         // ENG-1910 — once the slide's first paint was refused, every later paint of it blurs the words too.
         const textMaskIndexes = (options.maskStyleText || refusalRepainted) && !window
           ? paintManifest.entries.flatMap((entry, position) => (entry.role === 'layout' || (entry.role === 'style' && !isDeckReference(entry)) ? [position] : []))
@@ -4142,16 +4286,21 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // closing slide, a layout with no picture box) is told the likeness as its last word too, so its picture
         // comes out photo-real or drawn as the deck's register decided, never in whatever look the note implied.
         const ownPictureLikeness = paintedOwnPicture && photoPlan?.mode !== 'artwork'
-        const likenessNote = !window && slideLikeness && !sketchNote && (aiStoryPicture || ownPictureLikeness)
-          ? personLikenessClosingNote(slideLikeness.names, slideLikeness.depiction, aiStoryPicture)
-          : undefined
+        const likenessNote = !window && slideLikeness && !sketchNote && drawsFromPhoto
+          ? personLikenessClosingNote(slideLikeness.names, 'drawn', true)
+          : !window && slideLikeness && !sketchNote && (aiStoryPicture || ownPictureLikeness)
+            ? personLikenessClosingNote(slideLikeness.names, slideLikeness.depiction, aiStoryPicture)
+            : undefined
         // ENG-2326 — a slide about the brand's own product that does not take its photo: no other company's product.
-        const productDeckNote = context.brandProduct?.guarded.has(slide.position) && !slideProduct && !window && !spotPlan && !noPicture && !slide.endCard
-          ? brandProductDeckNote(context.brandProduct)
+        // ENG-2330 — on a painted product deck, a slide not painted from the photo shows no product at all.
+        const productDeckNote = !slideProduct && !window && !spotPlan && !noPicture && !slide.endCard
+          ? productNoteOf(context.brandProduct, slide.position)
           : undefined
+        // ENG-2424 review — a scene slide's last word turns the product to its words, whatever view a redraw names.
+        const sceneTurnNote = slideProduct?.scene && !window ? PRODUCT_SCENE_TURN_CLOSING_NOTE : undefined
         // ENG-2330 — the closing product slide: the product, its name, and nothing else.
         const productCloseNote = slide.productClose && slideProduct ? productCloseClosingNote(slideProduct.product) : undefined
-        const closingNote = [endingNote, repeatNote, noteNote, planNote, sketchNote, likenessNote, productDeckNote, productCloseNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
+        const closingNote = [endingNote, repeatNote, noteNote, planNote, sketchNote, likenessNote, productDeckNote, productCloseNote, sceneTurnNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
         // ENG-2133 — a word repaint of that repaint is never told to set the type smaller.
         const copyCorrections = options.copyCorrections && typeSize
           ? { ...options.copyCorrections, keepHeadlineCapPx: capHeightFloorPx(typeSize.targetCapPx) }
@@ -4394,6 +4543,22 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       try {
         // ENG-891 — a real photo with no window to go in: the template places it untouched, no paint.
         if (photoWindowRecord?.mode === 'template') throw new PhotoPlacedInTemplate(String(photoWindowRecord.reason))
+        // ENG-2244 (27 Nov) — Andre's rule: wait longer for the style examples rather than paint without
+        // them. Up to the slide's allowance (the deadline's spare, at most a minute; none on a repaint
+        // pass), the slide waits for the render's shared preparation of its STYLE / LAYOUT examples
+        // BEFORE its paint clock starts, so a slow description or face scan no longer eats the paint's
+        // budget. Ready ones return at once: a normal slide waits nothing more than its ladder would.
+        const referencesAllowanceMs = referencesAllowanceFor?.(index) ?? 0
+        if (referencesAllowanceMs > 0) {
+          const firstManifest = paintManifestOf({})
+          const examples = await awaitPreparedReferences(
+            painterPrewarm,
+            firstManifest.entries.map((entry) => ({ url: entry.url, label: entry.role })),
+            { describeStyle: referenceMode === 'raw', allowanceMs: referencesAllowanceMs, attribution: paintAttribution },
+          )
+          timing.references_wait = examples.waitedMs
+          paintStartedAt = Date.now()
+        }
         // ENG-860 — the slide is painted by its plan's ladder; if it is still painting after its
         // threshold (above), a second paint of the SAME slide (same prompt builder, references,
         // model and quality — the same rung only, never a fallback model) starts in a free painter
@@ -4600,6 +4765,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
          * an illustration (the ENG-1132 flat icon) is kept in its place.
          */
         let shippedRegister: NoPhotoPictureRegister | undefined = photographic ? 'photographic' : undefined
+        // ENG-2431 — the slide ships a photo-style AI picture (as `photoStylePicture` below, before its probe is read): labelled.
+        const shipsPhotoStylePicture = (probe?: PaintedPictureCheck) => shippedRegister === 'photographic' && !windowFinish && !photorealTextOnly
+          && pictureSubject?.stylePicture !== false && !(probe && probeReadNoPicture(probe.record))
         let pictureRepaintRecord: Record<string, unknown> | null = null
         if (normalized.verdict?.status !== 'outside_safe_area') {
           // ENG-985 — the picture check reads the first paint beside its word check (not after the
@@ -5409,7 +5577,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             const logoFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, logoCopy(normalized, expectedLines, slideLeftMs()))
             // ENG-2231 — a likeness (photo-real or drawn) gets its label here too.
             const flaggedLabel = likenessCanShow
-              ? await labelLikeness(logoFlagged.png, slide, wordBoxesPx(normalized.wordBoxes), logoFlagged.logoStamp?.box, shippedRegister === 'photographic')
+              ? await labelLikeness(logoFlagged.png, slide, wordBoxesPx(normalized.wordBoxes), logoFlagged.logoStamp?.box, shippedRegister === 'photographic', shipsPhotoStylePicture())
               : { png: logoFlagged.png, reasonCodes: [] as string[] }
             const stampedFlagged = { ...logoFlagged, png: flaggedLabel.png, reasonCodes: [...logoFlagged.reasonCodes, ...flaggedLabel.reasonCodes] }
             const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, stampedFlagged.png, {
@@ -5575,9 +5743,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // uploads into the legacy selected output. A comparison render must remain isolated.
         const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
         const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, logoCopy(normalized, expectedLines, slideLeftMs()))
+        // ENG-2431 review — the paint check is read first, so the label goes only on a slide that shows a picture.
+        const pictureProbe = await styleMediaCheck
         // ENG-2231 — every likeness gets its "AI-generated image" label, last.
         const likenessLabel = likenessCanShow
-          ? await labelLikeness(logoStamped.png, slide, wordBoxesPx(normalized.wordBoxes), logoStamped.logoStamp?.box, shippedRegister === 'photographic')
+          ? await labelLikeness(logoStamped.png, slide, wordBoxesPx(normalized.wordBoxes), logoStamped.logoStamp?.box, shippedRegister === 'photographic', shipsPhotoStylePicture(pictureProbe))
           : { png: logoStamped.png, reasonCodes: [] as string[] }
         const stamped = { ...logoStamped, png: likenessLabel.png, reasonCodes: [...logoStamped.reasonCodes, ...likenessLabel.reasonCodes] }
         const uploadStartedAt = Date.now()
@@ -5618,6 +5788,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // ...and a story picture swapped for an illustration before the paint (ENG-1358), on a slide that would
             // otherwise be photo-style.
             ...(storyPictureDrawnAmongPhotos(slide, index) && !windowFinish ? [DRAWN_IN_PHOTO_CAROUSEL_CODE] : []),
+            // ENG-2431 — drawn only because it names a landmark, on a slide its style would show as a photo: held the same way.
+            ...(!windowFinish && (paintedOwnPicture || slide.asset?.assetType === 'ai_fallback')
+              && landmarkDrawnAmongPhotos({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index), namesLandmark: namesLandmarkAt(slide) })
+              ? [LANDMARK_DRAWN_AMONG_PHOTOS_CODE] : []),
             ...carouselBrandIsolationReasonCodes(manifest),
             ...stamped.reasonCodes,
             ...contentAssetReviewCodes(slide, likenessCanShow && !styleMedia.reasonCodes.includes(STYLE_TEXT_ONLY_SLIDE_CODE)),
@@ -6156,7 +6330,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${stem}-bg.png`
         // ENG-2231 — the re-composed slide keeps its likeness's label, clear of its words and logo.
         const matchedLabel = rescue.slide.resolvedImageUrl && !matched.photoDropped
-          ? await labelLikeness(matched.composite, rescue.slide, templateLabelAvoid(matched))
+          ? await labelLikeness(matched.composite, rescue.slide, templateLabelAvoid(matched), undefined, undefined, photoStyleLabelApplies(rescue.slide))
           : { png: matched.composite, reasonCodes: [] as string[] }
         const [{ error: uploadError }, { error: bgError }] = await Promise.all([
           uploadWithRetry(params.serviceClient, 'A47', path, matchedLabel.png, { contentType: 'image/png', upsert: true }),
@@ -6830,11 +7004,29 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         if (register === 'illustration') slide.asset = { ...slide.asset, personLikeness: { ...likeness, depiction: 'drawn' } }
       })
     }
+    // ENG-2446 (Andre, 27 Nov) — a likeness slide the set paints drawn, with a real photo of the person the render found:
+    // the photo is its CONTENT (in place of its story picture), so the drawing looks like them. It keeps its hold until
+    // the slide is known to have shipped as that drawing (`liftDrawnFromPhotoHolds`, after every slide is painted).
+    for (const [index, slide] of context.input.slides.entries()) {
+      const likeness = personLikenessOf(slide.asset)
+      if (!likeness?.photo || slide.endCard || !manifests[index] || !styleDrawnAt(index)) continue
+      if (noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes, styleSetDrawn: true }) !== 'illustration') continue
+      const signed = await params.serviceClient.storage.from('A47').createSignedUrl(likeness.photo.path, 3600).catch(() => null)
+      const url = signed?.data?.signedUrl
+      if (!url) continue
+      manifests[index] = {
+        ...manifests[index],
+        entries: [...manifests[index].entries.filter((entry) => entry.role !== 'content'), { role: 'content', url, sourceUrl: likeness.photo.sourceUrl }],
+      }
+      slide.asset = { ...slide.asset, personLikeness: { ...likeness, depiction: 'drawn' } }
+      drawnFromPhotoSlides.add(index)
+    }
     // ENG-2326 / ENG-2241 — the slides painted from the brand's own product photo. A redo counts the kept ones too, so
     // a slide redone alone still has a view of its own.
     if (referenceMode === 'raw') {
       const paintsProduct = context.input.slides.flatMap((slide, index) => (
-        (brandProductOf(slide.asset)?.use === 'reference' && slideCarriesStoryPicture(manifests[index]) && !textOnlyByRequest(slide)
+        // ENG-2421 — a scene slide's own topic is its setting: never a plain product view.
+        (brandProductOf(slide.asset)?.use === 'reference' && !brandProductOf(slide.asset)?.scene && slideCarriesStoryPicture(manifests[index]) && !textOnlyByRequest(slide)
           && manifests[index].endCard !== 'cover' && !slideNotes.has(slide.position)
           && (!photoPlans?.[index] || photoPlans[index]?.mode === 'standard'))
         || (repaintIndexes && !repaintIndexes.includes(index) && keepsProduct(index))
@@ -6912,6 +7104,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // first, then joins the queue, so the fan-out stays CAROUSEL_AI_PAINT_CONCURRENCY throughout.
     const queue = anchorPlan.use ? allIndexes.slice(1) : allIndexes
     let cursor = 0
+    // ENG-2244 — each slide's allowance comes out of what the deadline spares after it and the waves still queued.
+    // Review — never the anchoring cover's: slides 2..n wait for it on a clock sized for a cover that paints at once.
+    referencesAllowanceFor = (index) => (anchorPlan.use && index === 0 ? 0 : carouselReferencesAllowanceMs({
+      slideBudgetMs: plan.budgetMs,
+      slidesQueuedAfter: queue.length - cursor,
+      concurrency: CAROUSEL_AI_PAINT_CONCURRENCY,
+      ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
+    }))
     const paintWorker = async (cover?: number): Promise<void> => {
       // ENG-860 — each worker holds a painter slot while it has slides to paint; a second paint
       // of a slow slide may take only a slot no worker holds. ENG-889 — and a worker WAITS for its
@@ -6966,6 +7166,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         deckAnchor = { enabled: true, used: anchoredSet.size > 0, anchored_slides: anchoredSet.size, kept_cover: { variant_id: repaintSource!.anchorVariantId! }, ...(bodyType ? { body_type: { position: bodyType.position, sent_to: [...bodyTypeSent].sort((a, b) => a - b) } } : {}) }
       }
     }
+    // ENG-2244 — the repaint passes below have no allowance: their examples are prepared by now.
+    referencesAllowanceFor = null
     // ENG-2133 — a template slide's headline set at its painted siblings' measured size, when it reads smaller.
     // ENG-2207 — first: it makes no model call, and run last it was starved of time. A later repaint of the
     // slide that is not kept puts the matched slide back; one that is kept replaces it, as it would the first.
@@ -7024,6 +7226,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
     slideMetadata[index] = { ...record, reason_codes: Array.from(new Set([...codes, PHOTO_NOTE_NOT_FOLLOWED_CODE])) }
   }
+  // ENG-2446 — a likeness drawn from the person's real photo that shipped as that drawing is not held (Andre, 27 Nov).
+  liftDrawnFromPhotoHolds(slideMetadata, context.input.slides, drawnFromPhotoSlides)
   // ENG-712 — the summary says what the per-slide text gate found, so the publish gate and the QA
   // panel can read it without opening every slide: pending only while some slide is unmeasured,
   // inside only when every painted slide measured inside, outside when any word left the area.
@@ -7098,7 +7302,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...PHOTO_WINDOW_SUMMARY_CODES.filter((code) => slideReasonCodes.has(code) && !CONTENT_ASSET_REVIEW_CODES.has(code)),
             // ENG-1731 review — a template slide whose words were fitted to its box, lifted as the
             // html loop's snapshot raises them.
-            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box', COPY_FIT_BELOW_THRESHOLD_CODE, HEADLINE_OVER_CONTENT_CODE, UNDRAWABLE_SCRIPT_CODE].filter((code) => slideReasonCodes.has(code)),
+            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box', COPY_FIT_BELOW_THRESHOLD_CODE, HEADLINE_OVER_CONTENT_CODE, UNDRAWABLE_SCRIPT_CODE, SECONDARY_BODY_SHORTENED_CODE, 'cover_headline_cut'].filter((code) => slideReasonCodes.has(code)),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
       // ENG-856 — the text-only slides by name, so the chat can say which had no suitable photo.
@@ -7126,7 +7330,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             photorealTextOnly: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_TEXT_ONLY_CODE),
             photorealPeopleOrSigns: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE),
             pictureUnchecked: slidePositionsWith(slideMetadata, PAINTED_PICTURE_UNCHECKED_CODE),
-            drawnInPhotoCarousel: slidePositionsWith(slideMetadata, DRAWN_IN_PHOTO_CAROUSEL_CODE),
+            drawnInPhotoCarousel: [...new Set([...slidePositionsWith(slideMetadata, DRAWN_IN_PHOTO_CAROUSEL_CODE), ...slidePositionsWith(slideMetadata, LANDMARK_DRAWN_AMONG_PHOTOS_CODE)])].sort((a, b) => a - b),
           }),
         ].filter(Boolean).join(' ') || undefined,
       ),

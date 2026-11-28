@@ -21,7 +21,9 @@ export const MCP_V1_VIDEO_MODEL_IDS = [
   'kling-3-0-omni',
   'gemini-omni-flash',
   'wan3.0-t2v',
+  'wan3.0-i2v',
   'happyhorse-1.1-t2v',
+  'happyhorse-1.1-i2v',
   'minimax-h3-max',
 ] as const
 
@@ -71,9 +73,10 @@ function ratioChoices(modelId: ModelId): string[] {
   return ratio?.choices ? [...ratio.choices] : []
 }
 
-function ratioDefault(modelId: ModelId): string {
+function ratioDefault(modelId: ModelId): string | undefined {
   const ratio = (AI_VIDEO_MODELS[modelId].options as { ratio?: { default?: string } }).ratio
-  return ratio?.default ?? '16:9'
+  if (!ratio) return undefined
+  return ratio.default ?? '16:9'
 }
 
 /** Roles and caps come from the registry flags, not a second copy of the model list. */
@@ -103,13 +106,16 @@ export function referenceCapsForModel(modelId: string): McpVideoReferenceCap[] {
   }
   // No frame flag means text only (Gemini, Wan T2V, HappyHorse T2V). Kling Turbo sets the
   // flag to false and still takes one first frame. MiniMax sets it true, so it gets both frames.
-  if (!('supportsFirstLastFrame' in model) && !('supportsReferenceImages' in model && model.supportsReferenceImages === true)) {
+  // An image-to-video model (requiresImage) always takes its first frame; Wan 3.0 I2V also sets
+  // the flag for a last frame, HappyHorse 1.1 I2V does not (ENG-2453).
+  const takesFirstFrame = 'supportsFirstLastFrame' in model || model.requiresImage === true
+  if (!takesFirstFrame && !('supportsReferenceImages' in model && model.supportsReferenceImages === true)) {
     return []
   }
   const caps: McpVideoReferenceCap[] = []
-  if ('supportsFirstLastFrame' in model) {
+  if (takesFirstFrame) {
     caps.push({ role: 'first_frame', max: 1, media: 'image' })
-    if (model.supportsFirstLastFrame === true) {
+    if ('supportsFirstLastFrame' in model && model.supportsFirstLastFrame === true) {
       caps.push({ role: 'last_frame', max: 1, media: 'image' })
     }
   }
@@ -169,7 +175,8 @@ export function validateReferenceRoles(
   return null
 }
 
-export function mcpVideoRatioDefault(modelId: McpV1VideoModelId): string {
+/** Undefined for a model with no shape option (an image-to-video model takes its first frame's shape). */
+export function mcpVideoRatioDefault(modelId: McpV1VideoModelId): string | undefined {
   return modelId === MCP_VIDEO.model ? '16:9' : ratioDefault(modelId)
 }
 

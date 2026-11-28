@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 import { SocialConnectModal } from '@/components/settings/SocialConnectModal'
+import { ChooseConnectAccountDialog } from '@/components/workspace/ChooseConnectAccountDialog'
 import { WordPressConnectModal } from '@/components/workspace/WordPressConnectModal'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -83,6 +84,8 @@ export function WorkspaceConnectors() {
     platform: null,
   })
   const [disconnecting, setDisconnecting] = useState<string | null>(null)
+  // ENG-2436: the callback brought back several usable accounts; the person picks one.
+  const [choosing, setChoosing] = useState<PlatformDef | null>(null)
 
   // WordPress (per-client) state.
   const [wpConnection, setWpConnection] = useState<WordPressConnectionPublic | null>(null)
@@ -95,10 +98,13 @@ export function WorkspaceConnectors() {
     const connectedPlatform = SOCIAL_PLATFORMS.find(
       (platform) => searchParams.get(platform.id) === 'connected',
     )
-    if (!callbackError && !connectedPlatform) return
+    const choosePlatform = SOCIAL_PLATFORMS.find((platform) => platform.id === searchParams.get('choose'))
+    if (!callbackError && !connectedPlatform && !choosePlatform) return
 
-    if (callbackError) {
-      toast.error(socialConnectionErrorMessage(callbackError))
+    if (choosePlatform) {
+      setChoosing(choosePlatform)
+    } else if (callbackError) {
+      toast.error(socialConnectionErrorMessage(callbackError, searchParams))
     } else if (connectedPlatform) {
       toast.success(`${connectedPlatform.name} connected successfully!`)
     }
@@ -360,6 +366,28 @@ export function WorkspaceConnectors() {
           )
         })}
       </div>
+
+      <ChooseConnectAccountDialog
+        workspaceId={workspace.id}
+        platformId={choosing?.id ?? null}
+        platformName={choosing?.name ?? ''}
+        onClose={() => setChoosing(null)}
+        onConnected={(username) => {
+          if (!choosing) return
+          const platform = choosing
+          setConnections((current) => ({
+            ...current,
+            [platform.id]: {
+              platform: platform.id,
+              connected: true,
+              connected_at: new Date().toISOString(),
+              platform_username: username,
+            },
+          }))
+          setChoosing(null)
+          toast.success(`${platform.name} connected successfully!`)
+        }}
+      />
 
       {connectModal.platform && (
         <SocialConnectModal

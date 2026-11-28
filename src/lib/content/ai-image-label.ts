@@ -4,6 +4,9 @@
  * without consent; Google: no impersonation without disclosure), so the label is stamped onto the final slide
  * after it is painted, like the logo: never asked of the painter, never left to chance.
  *
+ * ENG-2431 (Andre, 27 Nov) — and on every slide whose AI picture is photo-style (realistic): it reads as a real photo,
+ * so it says it is not one. A drawn picture stays unlabelled, unless it is a likeness.
+ *
  * It goes in the first corner (bottom-left, bottom-right, top-left, top-right) that covers none of the slide's
  * words or its stamped logo, and falls back to bottom-left: the label must always be there.
  */
@@ -104,6 +107,11 @@ export function paintedSlideLabelAvoid(params: { width: number; height: number; 
  */
 export function likenessLabelApplies(slide: { resolvedImageUrl?: string | null; personLikeness?: unknown; photoDropped?: boolean }): boolean {
   return Boolean(slide.resolvedImageUrl && slide.personLikeness && !slide.photoDropped)
+}
+
+/** ENG-2431 — the slide's picture is an AI photo-style (realistic) picture, and the composer drew it. */
+export function photoStyleLabelApplies(slide: { resolvedImageUrl?: string | null; asset?: { assetType?: string; imageRegister?: string } | null; photoDropped?: boolean }): boolean {
+  return Boolean(slide.resolvedImageUrl && !slide.photoDropped && slide.asset?.assetType === 'ai_fallback' && slide.asset.imageRegister === 'photographic')
 }
 
 export async function stampAiImageLabel(png: Buffer, options: { avoid?: readonly AiImageLabelBox[] } = {}): Promise<{ png: Buffer; stamped: boolean; box?: AiImageLabelBox }> {

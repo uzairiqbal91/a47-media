@@ -5,10 +5,13 @@ import {
   deriveCarouselSubjectRequirements,
   entityNamesAlign,
   evaluateCarouselSubjectGate,
+  eventIsPastBackground,
+  PAST_EVENT_BACKGROUND,
   foldPersonAliases,
   identityNames,
   isSourceVideoStillCandidate,
   isTitleCaseCopy,
+  NAMED_PERSON_PAGE_PORTRAIT,
   NAMED_PERSON_PORTRAIT,
   properNounPhrases,
   redactProtectedPersonNames,
@@ -16,6 +19,9 @@ import {
   pageAndReadingName,
   readsAsPerson,
   sourceIsAnotherOccasion,
+  takesPagePortrait,
+  takesPortrait,
+  takesPortraitForEvent,
   sourceNamesAnotherOccasion,
   occasionInSource,
   isOccasionSlide,
@@ -1592,6 +1598,149 @@ describe('ENG-2385 — a portrait of the right person when no photo of the event
   })
 })
 
+describe('ENG-2444 — a portrait its own page names, on a slide naming a person and no event', () => {
+  // Staging render adf3d064 (27 Nov), the Mattar Al Tayer carousel: slide 2's requirement as stored, and the two Business
+  // Year portraits Google found for it (Serper's title and addresses, read 27 Nov), refused as
+  // `identity_evidence_unavailable`: one man in the frame, no name read off it. The slide got a held AI likeness.
+  const mattar: CarouselSubjectRequirement = {
+    position: 2, kind: 'named_person', reasonCodes: ['entity_not_corroborated_by_research', 'requires_named_person_photo', 'picture_brief_names_person'],
+    personEntities: ['Mattar Al Tayer'], identityEntities: ['Mattar Al Tayer'], protectedEntities: ['Ministry', 'Energy', 'Al Nahda', 'Mattar Al Tayer'],
+    storyEntities: ['Mattar Al Tayer', 'Suhail Al Mazrouei'], requiresExactEvent: false,
+  }
+  // What `ownSourceText` reads: the page's title, its name, the page's and the file's paths and queries.
+  const businessYear = 'Mattar Al Tayer - The Business Year . The Business Year . /interview/mattar-al-tayer/ ?srsltid=AY6E960CzVAZwA5gecaRDRmFhrP0sknBO6xleYmLNG_yFp2Cjra-0LJB . /wp-content/uploads/2022/08/06211822/2ac9fd85-10cd-4e6f-88c6-c8319bdb1c1f.jpg '
+  const headshot = { entities: [] as string[], subjects: ['man', 'portrait'], depictsIdentifiablePeople: true, prominentPeople: 1 }
+  const gate = (over: Partial<Parameters<typeof evaluateCarouselSubjectGate>[0]> = {}) => evaluateCarouselSubjectGate({
+    requirement: mattar,
+    candidateId: 'visual-search-image-google-2-2',
+    analysis: headshot,
+    score: { entityMatch: 0, sameEvent: false, namedPortrait: true },
+    portraitSource: { text: businessYear, anotherOccasion: sourceIsAnotherOccasion(businessYear, 'Mattar Al Tayer opens the Al Ittihad Road upgrade', 2026, true) },
+    ...over,
+  })
+
+  it('is a slide that may take one: a named person, no event', () => {
+    expect([takesPagePortrait(mattar), takesPortrait(mattar), takesPortraitForEvent(mattar)]).toEqual([true, true, false])
+    expect(takesPagePortrait({ ...mattar, kind: 'generic' })).toBe(false)
+    expect(takesPagePortrait({ ...mattar, requiresExactEvent: true })).toBe(false)
+  })
+
+  it('places the Business Year portrait as a page portrait, never as the event portrait; unasked, it is refused as on staging', () => {
+    expect(gate()).toMatchObject({ passed: true, reasonCodes: [NAMED_PERSON_PAGE_PORTRAIT] })
+    expect(gate().reasonCodes).not.toContain(NAMED_PERSON_PORTRAIT)
+    expect(gate({ score: { entityMatch: 0, sameEvent: false } })).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+  })
+
+  it('a year in its file\'s address is no other occasion on a slide naming no event; an occasion in its words still is', () => {
+    expect(sourceIsAnotherOccasion(businessYear, 'Mattar Al Tayer', 2026)).toBe(true)
+    expect(sourceIsAnotherOccasion(businessYear, 'Mattar Al Tayer', 2026, true)).toBe(false)
+    expect(sourceIsAnotherOccasion('Mattar Al Tayer speaks at the World Government Summit', 'Mattar Al Tayer', 2026, true)).toBe(true)
+  })
+
+  it('a plain word ("talks", "interview", "panel") is no named event there: placed, held (review)', () => {
+    const talks = 'Mattar Al Tayer talks infrastructure - The Business Year'
+    expect(sourceIsAnotherOccasion(talks, 'Mattar Al Tayer', 2026)).toBe(true)
+    expect(sourceIsAnotherOccasion(talks, 'Mattar Al Tayer', 2026, true)).toBe(false)
+    expect(gate({ portraitSource: { text: talks, anotherOccasion: sourceIsAnotherOccasion(talks, 'Mattar Al Tayer', 2026, true) } }).reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
+    expect(sourceIsAnotherOccasion('Mattar Al Tayer on a panel at the Arab Health Expo', 'Mattar Al Tayer', 2026, true)).toBe(true)
+  })
+
+  it.each([
+    ['a page naming someone else', { portraitSource: { text: 'Suhail Al Mazrouei - The Business Year', anotherOccasion: false } }],
+    ['a page naming him and another of the story\'s people', { portraitSource: { text: 'Mattar Al Tayer and Suhail Al Mazrouei inspect the road', anotherOccasion: false } }],
+    ['a page of a namesake with a "Jr"', { portraitSource: { text: 'Mattar Al Tayer Jr. - The Business Year', anotherOccasion: false } }],
+    ['a page of a son, "bin Mattar Al Tayer"', { portraitSource: { text: 'Rashid bin Mattar Al Tayer - profile', anotherOccasion: false } }],
+    ['a page naming no one', { portraitSource: { text: 'The Business Year . /interview/', anotherOccasion: false } }],
+    ['a page whose address runs his name on into another', { portraitSource: { text: 'The Business Year . /interview/mattar-al-tayer-alhashimi/', anotherOccasion: false } }],
+    ['a page whose caption runs his name on into another', { portraitSource: { text: 'Mattar Al Tayer Alhashimi, investor', anotherOccasion: false } }],
+    ['a source from another occasion', { portraitSource: { text: businessYear, anotherOccasion: true } }],
+    ['a source nobody read', { portraitSource: undefined }],
+    ['a second main person', { analysis: { ...headshot, prominentPeople: 2 } }],
+    ['an uncounted frame', { analysis: { ...headshot, prominentPeople: undefined } }],
+    ['a frame with a reading that could be a name', { analysis: { ...headshot, entities: ['MESSI 10'] } }],
+    ['a frame the matcher is not sure is a portrait', { score: { entityMatch: 0, sameEvent: false, namedPortrait: false } }],
+  ])('refuses %s', (_, over) => {
+    expect(gate(over).passed).toBe(false)
+  })
+
+  it('a page naming the person only as a father ("bin Mohammed bin Rashid") is refused for either portrait (review)', () => {
+    const mbr = { ...mattar, personEntities: ['Mohammed bin Rashid'], identityEntities: ['Mohammed bin Rashid'], protectedEntities: ['Mohammed bin Rashid'], storyEntities: ['Mohammed bin Rashid'] }
+    const hamdan = { text: 'Sheikh Hamdan bin Mohammed bin Rashid - The Business Year', anotherOccasion: false }
+    expect(gate({ requirement: mbr, portraitSource: hamdan }).passed).toBe(false)
+    expect(gate({ requirement: mbr, portraitSource: { text: 'Sheikh Mohammed bin Rashid - The Business Year', anotherOccasion: false } }).reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
+    // The event slide's portrait, read as him by the matcher: a page of his son is refused there too.
+    const event = { requirement: { ...mattar, requiresExactEvent: true, eventLabel: 'visit' }, analysis: { ...headshot, entities: ['Mattar Al Tayer'] }, score: { entityMatch: 1, sameEvent: false, namedPortrait: true } }
+    expect(gate({ ...event, portraitSource: { text: 'Rashid bin Mattar Al Tayer - The Business Year', anotherOccasion: false } }).passed).toBe(false)
+    expect(gate({ ...event, portraitSource: { text: 'Mattar Al Tayer - The Business Year', anotherOccasion: false } }).reasonCodes).toEqual([NAMED_PERSON_PORTRAIT])
+  })
+
+  it('the desk\'s right-person reading is not touched: a caption naming him beside his son still names him (review)', () => {
+    const slide = deriveCarouselSubjectRequirements({
+      articleTitle: 'Mohammed bin Rashid opens the Blue Line', articleSummary: 'Sheikh Mohammed bin Rashid opened it with Sheikh Hamdan bin Mohammed bin Rashid.',
+      verifiedSources: [], slides: [{ position: 1, headline: 'Mohammed bin Rashid opens the Blue Line', body: 'He rode the first train.' }],
+    })[0]
+    expect(pageAndReadingName(slide, 'Mohammed bin Rashid', 'Sheikh Mohammed bin Rashid with Sheikh Hamdan bin Mohammed bin Rashid at the opening', ['Mohammed bin Rashid']).named).toBe(true)
+  })
+
+  it('a frame naming someone else is refused as that, whatever its page says', () => {
+    expect(gate({ analysis: { ...headshot, entities: ['Suhail Al Mazrouei'] } })).toMatchObject({ passed: false, reasonCodes: ['depicts_different_person_than_named'] })
+  })
+
+  it('a frame the matcher names as him is judged as before, never held', () => {
+    expect(gate({ analysis: { ...headshot, entities: ['Mattar Al Tayer'] }, score: { entityMatch: 1, sameEvent: false, namedPortrait: true } }))
+      .toMatchObject({ passed: true, reasonCodes: ['named_entity_confirmed'] })
+  })
+
+  describe('a page naming the person by a short form, under the ENG-2402 rules', () => {
+    const rupa: CarouselSubjectRequirement = { ...mattar, personEntities: ['Rupa Biswas Sen'], identityEntities: ['Rupa Biswas Sen'], protectedEntities: ['Rupa Biswas Sen'], storyEntities: ['Rupa Biswas Sen'] }
+    const page = (text: string, requirement = rupa) => gate({ requirement, portraitSource: { text, anotherOccasion: false } })
+
+    it('takes "Rupa Biswas" for "Rupa Biswas Sen", held as a page portrait', () => {
+      expect(page('Rupa Biswas, singer, at home in Kolkata').reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
+    })
+
+    it.each([
+      ['a longer name', 'Rupa Biswas Roy, singer'],
+      ['an address running on into another family name', '/uploads/rupa-biswas-roy.jpg'],
+      ['a first name alone', 'Rupa, singer'],
+    ])('refuses %s', (_, text) => {
+      expect(page(text).passed).toBe(false)
+    })
+
+    it('refuses a short form another of the story\'s people shares, unless the page writes her whole name', () => {
+      const both = { ...rupa, storyEntities: ['Rupa Biswas Sen', 'Rupa Biswas Roy'] }
+      expect(page('Rupa Biswas, singer', both).passed).toBe(false)
+      expect(page('Rupa Biswas Sen, singer', both).reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
+    })
+
+    it('a whole name running on into another name is someone else\'s (review)', () => {
+      const adams = { ...rupa, personEntities: ['John Adams'], identityEntities: ['John Adams'], protectedEntities: ['John Adams'], storyEntities: ['John Adams'] }
+      expect(page('John Adams Smith, musician', adams).passed).toBe(false)
+      expect(page('John Adams, musician', adams).reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
+    })
+
+    it('a two-word name or one with a joining word has no short form', () => {
+      expect(page('Mattar, minister').passed).toBe(false)
+      expect(gate({ portraitSource: { text: 'Mattar Tayer - The Business Year', anotherOccasion: false } }).passed).toBe(false)
+    })
+  })
+
+  it('leaves every other slide as it was: an event slide refuses an unnamed face, a generic one permits it', () => {
+    expect(gate({ requirement: { ...mattar, requiresExactEvent: true, eventLabel: 'visit' } }))
+      .toMatchObject({ passed: false, reasonCodes: ['exact_event_not_confirmed'] })
+    expect(gate({ requirement: { ...mattar, kind: 'generic', identityEntities: [], protectedEntities: [] } }).reasonCodes).toEqual(['unnamed_person_permitted_on_generic_slide'])
+  })
+
+  it('an event slide\'s portrait keeps its own code', () => {
+    expect(gate({
+      requirement: { ...mattar, requiresExactEvent: true, eventLabel: 'visit' },
+      analysis: { ...headshot, entities: ['Mattar Al Tayer'] },
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
+      portraitSource: { text: 'Mattar Al Tayer - The Business Year', anotherOccasion: false },
+    })).toMatchObject({ passed: true, reasonCodes: [NAMED_PERSON_PORTRAIT] })
+  })
+})
+
 describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter form of her name', () => {
   // Staging piece 5dd61d9c, render 9b0e5f32 (26 Nov), its news row 1795633570: the story calls her "Rupa Biswas Sen"; the
   // matcher read every portrait of her as "Rupa Biswas", the name her web pages use (indulgexpress's address below was
@@ -1645,6 +1794,7 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
   })
 
   it('a shorter reading that is another person the story names is that person, not her', () => {
+    // ENG-2385 — a story name the derivation keeps (not her own short form, or given as a relative) is someone else.
     const two = { ...slide, storyEntities: [...slide.storyEntities, 'Rupa Biswas'] }
     expect(evaluateCarouselSubjectGate({
       requirement: two, candidateId: 'c', analysis: { entities: ['Rupa Biswas'], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
@@ -1735,5 +1885,190 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     expect(pageAndReadingName(slide, rupa, 'Rupa Biswas Sen at home', ['Rupa Biswas'])).toEqual({ named: true, confirmed: true, shortNameOnly: false })
     expect(pageAndReadingName(slide, rupa, page, ['Mita Biswas Sen']).confirmed).toBe(false)
     expect(pageAndReadingName(slide, rupa, 'Mita Biswas Sen sings', ['Rupa Biswas']).named).toBe(false)
+  })
+})
+
+// ENG-2433 (production, 27 Nov) — "Promoter Sia Farr" was read as one person's name with the job glued on, and the app
+// drew an AI likeness of that "person". A job title before a name is a title, never part of it.
+describe('a job title before a name is not part of it (ENG-2433)', () => {
+  const SIA = {
+    articleTitle: 'Kanye West to play Abu Dhabi on January 2',
+    articleSummary: 'Promoter Sia Farr confirmed the date at Zayed Sports City Stadium.',
+    verifiedSources: [{ title: 'Kanye West confirms Abu Dhabi show', excerpt: 'Promoter Sia Farr said tickets go on sale next week.' }],
+  }
+  const names = (requirement: { protectedEntities: string[]; identityEntities?: string[]; storyEntities?: string[] }) =>
+    [...requirement.protectedEntities, ...(requirement.identityEntities ?? []), ...(requirement.storyEntities ?? [])]
+
+  it.each([
+    ['in a sentence', { headline: 'Tickets go on sale next week', body: 'Promoter Sia Farr confirmed the date.' }],
+    ['as the whole headline', { headline: 'Promoter Sia Farr' }],
+  ])('%s: "Promoter Sia Farr" resolves to "Sia Farr"', (_where, copy) => {
+    const [requirement] = deriveCarouselSubjectRequirements({ ...SIA, slides: [{ position: 2, ...copy }] })
+    expect(names(requirement)).toContain('Sia Farr')
+    expect(names(requirement).some((name) => /promoter/i.test(name))).toBe(false)
+  })
+
+  it('the cutter splits the run at the job', () => {
+    expect(properNounPhrases('Promoter Sia Farr confirmed the date')).toContain('Sia Farr')
+    expect(properNounPhrases('Promoter Sia Farr confirmed the date')).not.toContain('Promoter Sia Farr')
+  })
+})
+
+describe('ENG-2433 review — a job word splits nothing else', () => {
+  it('a job word inside a show\'s or an event\'s name is part of it', () => {
+    expect(properNounPhrases('Top Chef Middle East returns to Dubai')).not.toContain('Middle East')
+    expect(properNounPhrases('Top Chef Middle East returns to Dubai')).toContain('Top Chef Middle East')
+  })
+
+  it('a leading "Sultan" stays in the name a headline opens', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Sultan Al Jaber opens the climate summit',
+      articleSummary: 'Sultan Al Jaber opened the summit in Dubai.',
+      verifiedSources: [{ title: 'Sultan Al Jaber opens summit', excerpt: 'Sultan Al Jaber opened the summit.' }],
+      slides: [{ position: 1, headline: 'Sultan Al Jaber' }],
+    })
+    expect(requirement.protectedEntities).toContain('Sultan Al Jaber')
+    expect(requirement.protectedEntities).not.toContain('Al Jaber')
+  })
+})
+
+describe('ENG-2385 / ENG-2402 (production 05ae4797, 27 Nov) — the Rupa Biswas Sen deck: real photos of her, not AI likenesses', () => {
+  const rupa = 'Rupa Biswas Sen'
+  const kinds = {
+    [carouselEntityKey(rupa)]: 'person', [carouselEntityKey('Aaj Shanibar')]: 'other', [carouselEntityKey('Disco Jazz')]: 'other',
+    [carouselEntityKey('Worldwide FM')]: 'organization', [carouselEntityKey('Grand Theft Auto VI GTA')]: 'organization',
+  } as Record<string, CarouselEntityKind>
+  // The production deck's words, and its two cited sources (shortened): NDTV calls her "Rupa Sen" too.
+  const [cover, visit] = deriveCarouselSubjectRequirements({
+    articleTitle: 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6',
+    articleSummary: 'Singer Rupa Biswas Sen\'s 1982 track Aaj Shanibar features on Worldwide FM, an in-game radio station in Grand Theft Auto VI.',
+    verifiedSources: [
+      { title: 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6', excerpt: 'Singer Rupa Biswas Sen never imagined that a Bengali disco song she recorded more than four decades ago would reach a global audience. The song\'s journey began during Sen\'s visit to Canada, where she met Ashish Khan.' },
+      { title: 'Singer Rupa Biswas Sen Reacts As Bengali Disco Track Aaj Shanibar Features In GTA 6', excerpt: 'Will Rupa Sen return to making music now? Released in 1982, Aaj Shanibar was part of Rupa Biswas Sen\'s album Disco Jazz. What other songs were included in Rupa Sen\'s Disco Jazz album?' },
+    ],
+    slides: [
+      { position: 1, headline: 'A 44-year-old Bengali disco song finds new listeners in GTA 6', body: 'Rupa Biswas Sen\'s Aaj Shanibar is playing inside the game. Decades after it was recorded, players are discovering the Bengali track.' },
+      { position: 2, headline: 'Meet Aaj Shanibar', body: 'Rupa Biswas Sen recorded the song for her 1982 album Disco Jazz, during a visit to Canada.' },
+    ],
+    entityKinds: kinds,
+  })
+  // The four pages production refused her photos from, as the page reader reads them (title — description).
+  const indianExpress = { text: 'Bombed debut, dusty record in loft, GTA 6 comeback: The ‘Aaj Shanibar’ journey — Aaj Shanibar, Rupa Biswas recalled, was recorded during her 1982 trip to Canada at a modest studio in Calgary.', address: '/article/cities/kolkata/gta-6-rupa-biswas-aaj-shanibar-comeback-10976298/' }
+  const indiaToday = { text: 'GTA 6 features Bengali song Aaj Shanibar. But it was a heartbreak for singer Rupa Biswas — GTA 6: A song that barely sold in 1982 has found a new audience. Rupa Biswas\'s \'Aaj Shanibar\' is now reaching listeners across the world.', address: '/lifestyle/music/story/gta-6-music-radio-stations-rupa-biswas-aaj-shanibar-disco-jazz-album-itspc-3043303-2026-11-21' }
+  const ndtv = { text: 'How Bengali Disco Classic Aaj Shanibar Found Its Way Into GTA VI Decades After Its Release', address: '/entertainment/bengali-track-aaj-shanibar-once-struggled-to-find-listeners-now-it-is-part-of-gta-vi-12357817' }
+  const read = (requirement: CarouselSubjectRequirement, page: { text: string; address: string }, readings = ['Rupa Biswas']) =>
+    pageAndReadingName(requirement, rupa, page.text, readings, page.address)
+
+  it('the story\'s "Rupa Sen" is her own short form: pages naming her "Rupa Biswas" are hers, held for a check', () => {
+    expect(cover.storyEntities).not.toContain('Rupa Sen')
+    expect(read(cover, indianExpress)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+    expect(read(cover, indianExpress, ['Rupa Sen'])).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+  })
+
+  it('an address runs on into a whole story name that is no person, never into one word of it', () => {
+    const records = { ...cover, storyEntities: [...cover.storyEntities, 'Roy Records'], entityKinds: { ...cover.entityKinds, [carouselEntityKey('Roy Records')]: 'organization' as const } }
+    expect(read(records, { text: 'Rupa Biswas at home', address: '/people/rupa-biswas-roy' }).named).toBe(false)
+    expect(read(records, { text: 'Rupa Biswas at home', address: '/people/rupa-biswas-roy-records-launch' }).named).toBe(true)
+  })
+
+  it('the page reader\'s " — " between title and description ends her name: "singer Rupa Biswas — GTA 6" is no "Rupa Biswas GTA"', () => {
+    expect(read(cover, indiaToday)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+    // A dash with no space, as an address joins words, still runs on into a name.
+    expect(read(cover, { text: 'Rupa Biswas—Roy at home', address: '' }).named).toBe(false)
+    expect(read(cover, { text: 'Rupa Biswas at home', address: '/people/rupa-biswas-roy' }).named).toBe(false)
+  })
+
+  it('an address may run on into a story name the classifier placed as no person ("aaj-shanibar"), on any slide', () => {
+    expect(visit.protectedEntities).not.toContain('Aaj Shanibar')
+    expect(read(visit, indianExpress)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+  })
+
+  it('the research calling her "Rupa Sen" leaves "Rupa Sen" out of the story\'s other people; a relative stays in', () => {
+    expect(visit.storyEntities).not.toContain('Rupa Sen')
+    const [bush] = deriveCarouselSubjectRequirements({
+      articleTitle: 'George Walker Bush opens his presidential library',
+      articleSummary: 'George Walker Bush opened the library on Tuesday, joined by his father, George Bush.',
+      slides: [{ position: 1, headline: 'George Walker Bush opens his library', body: 'He thanked the staff.' }],
+      entityKinds: { [carouselEntityKey('George Walker Bush')]: 'person', [carouselEntityKey('George Bush')]: 'person' },
+    })
+    expect(bush.storyEntities).toContain('George Bush')
+    expect(pageAndReadingName(bush, 'George Walker Bush', 'Former president George Bush, the 41st president', ['George Bush']).confirmed).toBe(false)
+  })
+
+  it('a page that does not name her is still refused, and so is a longer, different name', () => {
+    expect(read(cover, ndtv).named).toBe(false)
+    expect(read(cover, { text: 'Rupa Biswas Roy, singer, at home', address: '' }).named).toBe(false)
+    expect(read({ ...cover, storyEntities: [...cover.storyEntities, 'Rupa Biswas Roy'] }, indianExpress).confirmed).toBe(false)
+  })
+
+  it('her 1982 visit to Canada is past background: the slide asks for a photo of her, not of that visit', () => {
+    expect(visit).toMatchObject({ kind: 'named_person', identityEntities: [rupa], requiresExactEvent: false })
+    expect(visit.eventLabel).toBeUndefined()
+    expect(visit.reasonCodes).toContain(PAST_EVENT_BACKGROUND)
+    // So a real portrait of her passes the gate there, as on any slide that names her.
+    expect(evaluateCarouselSubjectGate({
+      requirement: visit, candidateId: 'visual-search-image-11',
+      analysis: { entities: [rupa], subjects: ['woman'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false },
+    })).toMatchObject({ passed: true, reasonCodes: ['named_entity_confirmed'] })
+    // A face that is someone else is still refused.
+    expect(evaluateCarouselSubjectGate({
+      requirement: visit, candidateId: 'c',
+      analysis: { entities: ['Asha Bhosle'], subjects: ['woman'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 0, sameEvent: false },
+    }).passed).toBe(false)
+  })
+})
+
+describe('ENG-2385 — eventIsPastBackground: a past event told as background, against an event happening now', () => {
+  it.each([
+    'Rupa Biswas Sen recorded the song for her 1982 album Disco Jazz, during a visit to Canada.',
+    'She won the Filmfare award in 1999.',
+    'He met his wife during his 1985 tour of Japan.',
+    'Decades ago, she sang at a festival in Kolkata, and recorded the album there years ago.',
+    'Headline with no event. Sen first sang the song on a tour in 1984.',
+  ])('past: %s', (text) => {
+    expect(eventIsPastBackground(text, 2026)).toBe(true)
+  })
+
+  it.each([
+    // ENG-2403: a slide about the event happening now keeps its event.
+    'West\'s Abu Dhabi concert is set for January 2, 2027. The concert will take place at Zayed Sports City Stadium.',
+    // The year is the song's; the launch is the news.
+    'The game\'s launch brought her 1982 song to millions of players.',
+    'The 1982 album gets its first live tour.',
+    'She recorded it during a visit to Canada in 1982. She returns to Canada for a tour this week.',
+    'He visited the region during his 2025 tour.',
+    'She will tour Canada, decades after a 1982 visit there.',
+    // The review of PR 2849: the event of the news, told with an old year that belongs to something else.
+    'At Sunday\'s Grammy awards, she thanked fans for her 1999 album.',
+    'Speaking on a visit to Kolkata on Friday, she recalled recording the song in 1982.',
+    'At the festival on Saturday, she sang the song she recorded decades ago.',
+    'Kanye West performed songs from his 2004 debut album during last night\'s concert in Abu Dhabi.',
+    'During a visit to Canada, she recorded the song.',
+    'Rupa Biswas Sen recorded the song in 1982.',
+  ])('not past: %s', (text) => {
+    expect(eventIsPastBackground(text, 2026)).toBe(false)
+  })
+
+  it.each([
+    ['At the concert, West performed his 2007 hit Stronger to 60,000 fans.', false],
+    ['Kanye West brought out Travis Scott at the Abu Dhabi concert, playing hits from 2010.', false],
+    ['During Saturday\'s concert in Abu Dhabi, Kanye West performed songs from his 2004 debut album.', false],
+    ['He first played Abu Dhabi at his 2013 concert there.', true],
+    ['West last headlined the stadium on his tour in 2013.', true],
+  ] as const)('in a story about an event, only a date on the event itself makes it past: %s', (text, past) => {
+    expect(eventIsPastBackground(text, 2026, { storyIsAnEvent: true })).toBe(past)
+  })
+
+  it('a deck about a concert keeps its concert slide an event slide, with the old year on the album', () => {
+    const [slide] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Kanye West to perform in Abu Dhabi on January 2 with a 360-degree show',
+      articleSummary: 'Kanye West will play Zayed Sports City Stadium on January 2.',
+      slides: [{ position: 1, headline: 'Inside the Abu Dhabi show', body: 'At the concert, Kanye West performed his 2007 hit Stronger to 60,000 fans.' }],
+      entityKinds: { [carouselEntityKey('Kanye West')]: 'person', [carouselEntityKey('Abu Dhabi')]: 'place' },
+    })
+    expect(slide).toMatchObject({ requiresExactEvent: true })
+    expect(slide.reasonCodes).not.toContain(PAST_EVENT_BACKGROUND)
   })
 })

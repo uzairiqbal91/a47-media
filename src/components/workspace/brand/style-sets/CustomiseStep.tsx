@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
 import type { StyleRound, StyleRoundReadingItem, StyleRoundVariation } from '@/lib/brand/style-set-generator'
 import { failedSetLine, isChargeUnderReview, paintingVersion, readyCount, slideLogoWarning, slideReadabilityWarning, slideWordWarning, styleRoundEtaLabel } from '@/lib/brand/style-set-generator'
+import { UNSAVED_LETTER_NOTE } from '@/lib/brand/style-generation-contract'
 import { RefineDeck, type DraftNote, type RefineActions } from './RefineDeck'
 import { ReadingProgress } from './ReadingStep'
 
@@ -67,6 +68,11 @@ export function CustomiseStep({
         {round.stage === 'painting' && round.eta && <span className="font-sans text-sm text-muted-foreground">{styleRoundEtaLabel(round.eta.secondsLeft)} · you can leave this page</span>}
       </div>
 
+      {/* ENG-2419 — unsaved letters are removed 30 days after the round's last activity. */}
+      {round.status !== 'running' && round.variations.some((variation) => !variation.adoptedReferenceSetId && !variation.removed) && (
+        <p className="m-0 font-sans text-sm text-muted-foreground" data-testid="unsaved-letter-note">{UNSAVED_LETTER_NOTE}</p>
+      )}
+
       {reading && <ReadingProgress paintsNext={round.approved === true} className="max-w-none p-6" />}
 
       <div role="radiogroup" aria-label="Sets" className="grid grid-cols-5 gap-4">
@@ -82,10 +88,10 @@ export function CustomiseStep({
               {failed ? (
                 <span className="flex aspect-[3/4] w-full flex-col items-center justify-center gap-2.5 rounded-md border border-border bg-card p-3 text-center">
                   <span className="font-sans text-sm leading-snug text-muted-foreground" data-testid={`set-${variation.letter}-reason`}>{failedSetLine(variation)}</span>
-                  {variation.error && isChargeUnderReview(variation) && (
+                  {variation.error && !variation.removed && isChargeUnderReview(variation) && (
                     <span className="font-sans text-xs leading-snug text-muted-foreground">The A47 team is checking this set’s charge.</span>
                   )}
-                  {round.status !== 'failed' && !isChargeUnderReview(variation) && (
+                  {round.status !== 'failed' && !variation.removed && !isChargeUnderReview(variation) && (
                     <button
                       type="button"
                       onClick={() => onRetry(variation.letter)}

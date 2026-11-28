@@ -180,6 +180,82 @@ export async function burnShowcaseLogo(input: {
   }
 }
 
+/** ENG-1316: Home card preview. 480 on the short side, the first 4 seconds, silent, under 800 KB. */
+export const SHOWCASE_CARD_SECONDS = 4
+const SHOWCASE_CARD_SCALE = "scale='if(gt(iw,ih),-2,480)':'if(gt(iw,ih),480,-2)'"
+
+export function showcaseCardVideoArgs(input: string, output: string): string[] {
+  return [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-i', input,
+    '-t', String(SHOWCASE_CARD_SECONDS),
+    '-an',
+    '-vf', `${SHOWCASE_CARD_SCALE},fps=24`,
+    '-c:v', 'libx264',
+    '-preset', 'veryfast',
+    '-crf', '32',
+    '-maxrate', '1200k',
+    '-bufsize', '2400k',
+    '-profile:v', 'main',
+    '-pix_fmt', 'yuv420p',
+    '-map_metadata', '-1',
+    '-movflags', '+faststart',
+    output,
+  ]
+}
+
+/** The card's still: the first frame, so it matches where the preview starts. */
+export function showcaseCardPosterArgs(input: string, output: string, format: 'webp' | 'jpg'): string[] {
+  return [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-i', input,
+    '-frames:v', '1',
+    '-vf', SHOWCASE_CARD_SCALE,
+    ...(format === 'webp' ? ['-c:v', 'libwebp', '-quality', '70'] : ['-q:v', '5']),
+    output,
+  ]
+}
+
+export type ShowcaseCardFiles = {
+  video: Buffer
+  poster: Buffer
+  posterType: 'image/webp' | 'image/jpeg'
+  width: number
+  height: number
+}
+
+/**
+ * The light files Home plays (ENG-1316 Part B): a 480p, 4 s, silent MP4 and a WebP still (JPEG when
+ * the binary has no WebP encoder). `width` and `height` are the source's, so the card keeps its ratio.
+ */
+export async function makeShowcaseCardFiles(video: Buffer, ffmpegPath?: string | null): Promise<ShowcaseCardFiles> {
+  const binary = showcaseFfmpegPath(ffmpegPath)
+  if (!binary) throw new Error('ffmpeg is not available for the showcase card')
+  const dir = await mkdtemp(join(tmpdir(), 'showcase-card-'))
+  try {
+    const inPath = join(dir, 'in.mp4')
+    const cardPath = join(dir, 'card.mp4')
+    await writeFile(inPath, video)
+    const size = await showcaseVideoSize(inPath, binary)
+    await execFileAsync(binary, showcaseCardVideoArgs(inPath, cardPath), { timeout: 120_000 })
+    let poster: Buffer
+    let posterType: ShowcaseCardFiles['posterType'] = 'image/webp'
+    try {
+      const webpPath = join(dir, 'poster.webp')
+      await execFileAsync(binary, showcaseCardPosterArgs(cardPath, webpPath, 'webp'), { timeout: 30_000 })
+      poster = await readFile(webpPath)
+    } catch {
+      const jpgPath = join(dir, 'poster.jpg')
+      await execFileAsync(binary, showcaseCardPosterArgs(cardPath, jpgPath, 'jpg'), { timeout: 30_000 })
+      poster = await readFile(jpgPath)
+      posterType = 'image/jpeg'
+    }
+    return { video: await readFile(cardPath), poster, posterType, width: size.width, height: size.height }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
 export async function extractShowcaseFrame(video: Buffer, timeSeconds = 0.5, ffmpegPath?: string | null): Promise<Buffer> {
   const binary = showcaseFfmpegPath(ffmpegPath)
   if (!binary) throw new Error('ffmpeg is not available for frame extraction')

@@ -15,6 +15,8 @@ import { callOpenRouter } from '@/lib/ai/openrouter'
 import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 import { foreignObjectIn, namesForeignObject } from '@/lib/storage/owned-media-url'
 import { parseShowcaseUseCase, writeWithUseCase, type ShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
+import { revalidateShowcaseHome } from '@/lib/dashboard/showcase-card-cache'
+import { storeShowcaseCardMedia } from '@/lib/dashboard/showcase-card-media'
 
 /**
  * The burn-and-publish half of "Put into Showcase" (ENG-1350).
@@ -140,6 +142,20 @@ export async function fetchOrDownloadMedia(
   return Buffer.from(await res.arrayBuffer())
 }
 
+/** Longest title a card shows in full. */
+export const SHOWCASE_TITLE_MAX = 80
+
+/**
+ * The reviewer's typed title, or null when there is none to keep (empty, or just the prompt or
+ * its first words, which the form sends when nothing was typed). ENG-1316: a typed title over four
+ * words used to be replaced by an AI title without a word; any length is kept now, cut at 80.
+ */
+export function showcaseTypedTitle(title: string | undefined, prompt: string): string | null {
+  const typed = (title ?? '').trim().replace(/\s+/g, ' ')
+  if (!typed || typed === prompt || prompt.startsWith(typed)) return null
+  return typed.length > SHOWCASE_TITLE_MAX ? `${typed.slice(0, SHOWCASE_TITLE_MAX - 1).trimEnd()}…` : typed
+}
+
 export type PromoteShowcaseInput = {
   actorId: string
   actorEmail: string
@@ -254,16 +270,8 @@ export async function promoteShowcaseInline(
     throw new Error('Video file or valid video URL is required')
   }
 
-  const customTitleProvided = Boolean(
-    input.title &&
-    input.title.trim().length > 0 &&
-    input.title.trim() !== prompt &&
-    !prompt.startsWith(input.title.trim()) &&
-    input.title.trim().split(/\s+/).length <= 4
-  )
-  const finalTitle = customTitleProvided
-    ? input.title!.trim()
-    : await generateShowcaseTitleSummary(prompt, 'A47 Showcase')
+  const finalTitle = showcaseTypedTitle(input.title, prompt)
+    ?? await generateShowcaseTitleSummary(prompt, 'A47 Showcase')
 
   // Probe media dimensions and duration
   const dir = await mkdtemp(join(tmpdir(), 'showcase-probe-'))
@@ -321,6 +329,8 @@ export async function promoteShowcaseInline(
 
   const ownedVideoUrl = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/${videoStoragePath}`
   const ownedPosterPath = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/${posterStoragePath}`
+  // ENG-1316 Part B: the light preview and still Home plays. Missing files only mean the full video plays.
+  const card = await storeShowcaseCardMedia(service, showcaseId, burnedVideo, ffmpegPath)
 
   // Reference image durability
   let finalRefUrl = referenceImageUrl
@@ -396,6 +406,7 @@ export async function promoteShowcaseInline(
         sourceVideoUrl: finalAttachedVideoUrl,
         attachedVideoUrl: finalAttachedVideoUrl,
         referenceImageUrls: finalRefUrls,
+        ...(card ? { card } : {}),
       },
       review_video_url: finalAttachedVideoUrl || rawSourceVideoUrl,
       owned_video_url: ownedVideoUrl,
@@ -414,7 +425,7 @@ export async function promoteShowcaseInline(
     throw new Error(`Failed to publish showcase item: ${insertError.message}`)
   }
 
-  revalidatePath('/dashboard')
+  revalidateShowcaseHome()
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
 

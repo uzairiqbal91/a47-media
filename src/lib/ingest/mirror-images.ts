@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { claimDedupedStylePicture } from '@/lib/brand/style-round-touch'
 
 /**
  * Mirror every ingested image into our own storage, in the same turn.
@@ -177,16 +178,21 @@ export async function persistAsset(
     caption: input.caption ?? null,
   }
 
-  const inserted = await client
-    .from('brand_kit_assets')
-    .insert(assetRow)
-    .select('id')
-    .maybeSingle()
-
-  let assetId = (inserted.data as { id?: string } | null)?.id ?? null
+  let assetId: string | null = null
   let reused = false
 
-  if (inserted.error) {
+  // A second pass only when the matched row was a style round's slide removed meanwhile (ENG-2419).
+  for (let attempt = 1; attempt <= 2 && !assetId; attempt += 1) {
+    const inserted = await client
+      .from('brand_kit_assets')
+      .insert(assetRow)
+      .select('id')
+      .maybeSingle()
+
+    assetId = (inserted.data as { id?: string } | null)?.id ?? null
+    reused = false
+    if (!inserted.error) break
+
     // 23505 — content dedupe is expected. Resolve the existing ID so this occurrence can still
     // receive its own source/carousel membership.
     if ((inserted.error as { code?: string }).code !== '23505') {
@@ -195,7 +201,7 @@ export async function persistAsset(
 
     const existing = await client
       .from('brand_kit_assets')
-      .select('id')
+      .select('id, storage_path')
       .eq('brand_kit_id', input.brandKitId)
       .eq('sha1', asset.sha1)
       .maybeSingle()
@@ -205,7 +211,12 @@ export async function persistAsset(
         `Failed to resolve deduplicated brand-kit asset: ${existing.error?.message ?? 'row missing'}`,
       )
     }
-    assetId = (existing.data as { id: string }).id
+    const found = existing.data as { id: string; storage_path?: string | null }
+    // ENG-2419 — a style round's unsaved slide with these bytes may be being removed right now: its
+    // round is touched first (waiting that out), and a row removed meanwhile frees the bytes again.
+    const kept = await claimDedupedStylePicture(client, { id: found.id, storagePath: found.storage_path })
+    if (!kept) continue
+    assetId = found.id
     reused = true
   }
 

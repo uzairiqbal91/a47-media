@@ -54,6 +54,7 @@ describe('showcase logo worker', () => {
   describe('scheduled run (ENG-1520)', () => {
     const nextShowcaseLogoPost = vi.fn()
     const publishStoredShowcaseLogo = vi.fn()
+    const backfillOneShowcaseCard = vi.fn()
     const service = { tag: 'service' }
 
     async function scheduledWorker() {
@@ -71,6 +72,7 @@ describe('showcase logo worker', () => {
         nextShowcaseLogoPost,
         publishStoredShowcaseLogo,
       }))
+      vi.doMock('@/lib/dashboard/showcase-card-media', () => ({ backfillOneShowcaseCard }))
       return import('./route')
     }
 
@@ -81,6 +83,8 @@ describe('showcase logo worker', () => {
     afterEach(() => {
       nextShowcaseLogoPost.mockReset()
       publishStoredShowcaseLogo.mockReset()
+      backfillOneShowcaseCard.mockReset()
+      vi.doUnmock('@/lib/dashboard/showcase-card-media')
       vi.doUnmock('node:fs')
       vi.doUnmock('fs')
       vi.doUnmock('@/lib/supabase/server')
@@ -103,6 +107,7 @@ describe('showcase logo worker', () => {
 
     it('returns idle when nothing is waiting', async () => {
       nextShowcaseLogoPost.mockResolvedValue(null)
+      backfillOneShowcaseCard.mockResolvedValue(null)
       const { GET } = await scheduledWorker()
 
       const response = await GET(cronRequest())
@@ -110,6 +115,18 @@ describe('showcase logo worker', () => {
       expect(response.status).toBe(200)
       expect(await response.json()).toEqual({ idle: true })
       expect(nextShowcaseLogoPost).toHaveBeenCalledTimes(1)
+      expect(publishStoredShowcaseLogo).not.toHaveBeenCalled()
+    })
+
+    it('makes card files for one older post when no logo is waiting (ENG-1316)', async () => {
+      nextShowcaseLogoPost.mockResolvedValue(null)
+      backfillOneShowcaseCard.mockResolvedValue({ id: 'old-1', outcome: 'made' })
+      const { GET } = await scheduledWorker()
+
+      const response = await GET(cronRequest())
+
+      expect(await response.json()).toEqual({ idle: false, card: { id: 'old-1', outcome: 'made' } })
+      expect(backfillOneShowcaseCard).toHaveBeenCalledWith(service, join(process.cwd(), 'node_modules/showcase-ffmpeg/ffmpeg'))
       expect(publishStoredShowcaseLogo).not.toHaveBeenCalled()
     })
 

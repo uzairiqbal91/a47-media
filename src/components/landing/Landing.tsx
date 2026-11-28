@@ -1,12 +1,12 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type CSSProperties } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { MusicCard } from '@/components/ui/music-card'
 import { PlainButton } from '@/components/ui/plain-button'
-import { STUDIO } from './landing-data'
-import { clock, initLanding, studioPanel } from './landing-runtime'
+import { IMAGE_CARDS, STUDIO } from './landing-data'
+import { clock, imagePanel, initLanding, studioPanel } from './landing-runtime'
 import { SocialLinks, Wordmark } from './LandingMarks'
 import { MissionControlArt } from './MissionControlArt'
 import './landing.css'
@@ -41,6 +41,32 @@ function RunsOnLogos({ hidden = false }: { hidden?: boolean }) {
         return l.label ? <span key={key} className="lk" aria-hidden={hidden || undefined}>{img}<span>{l.label}</span></span> : img
       })}
     </>
+  )
+}
+
+// Image studio, card 01 Make (ENG-1408, Fish signed prototype v6): the four runs as buttons. Hover, tap or Tab to
+// one and landing-runtime.ts rings it and swaps the line under the grid to describe it.
+function ImageMakePanel() {
+  const items = STUDIO.i1.items.slice(0, 4)
+  const r = (w?: number, h?: number) => (w && h ? w / h : 0.558)
+  const rsum = items.slice(0, 2).reduce((a, it) => a + r(it.w, it.h), 0)
+  const frame = { '--rows': 2, '--rsum': rsum.toFixed(4), '--gh': '8px', '--gv': '8px' } as CSSProperties
+  return (
+    <div className="st-panel ih" data-ih="make">
+      <div className="st-frame is-grid is-fit ih-grid" role="group" aria-label="Four runs" style={frame}>
+        {items.map((it, k) => (
+          <PlainButton key={it.poster ?? k} className="st-pane ih-pick" data-k={k} aria-pressed="false" aria-label={IMAGE_CARDS.i1.lines[k]}
+            style={{ '--r': r(it.w, it.h).toFixed(4) } as CSSProperties}>
+            {/* eslint-disable-next-line @next/next/no-img-element -- a real A47 output, sized by the frame */}
+            <img src={it.poster} alt="" loading="lazy" decoding="async" draggable={false} />
+          </PlainButton>
+        ))}
+      </div>
+      <div className="st-cap ih-cap" aria-live="polite">
+        <p className="ih-line">{IMAGE_CARDS.i1.rest}</p>
+        <p className="st-credit">{STUDIO.i1.caption}</p>
+      </div>
+    </div>
   )
 }
 
@@ -180,8 +206,8 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
             </div>
             <div className="vc-grid" tabIndex={0} role="region" aria-label="Image studio examples">
               <article className="vc-card" data-slot="i1" aria-labelledby="ic1-t">
-                <h3 className="vc-title"><span className="vc-num">01</span>Choose</h3>
-                <div className="vc-demo" dangerouslySetInnerHTML={{ __html: studioPanel('i1') }}></div>
+                <h3 className="vc-title"><span className="vc-num">01</span>Make</h3>
+                <div className="vc-demo"><ImageMakePanel /></div>
                 <div className="vc-foot">
                   <p className="vc-point" id="ic1-t">Up to 4 images from one prompt</p>
                   <p>Make up to four at once and keep the one that works.</p>
@@ -190,7 +216,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
 
               <article className="vc-card" data-slot="i2" aria-labelledby="ic2-t">
                 <h3 className="vc-title"><span className="vc-num">02</span>Place</h3>
-                <div className="vc-demo" dangerouslySetInnerHTML={{ __html: studioPanel('i2') }}></div>
+                <div className="vc-demo" dangerouslySetInnerHTML={{ __html: imagePanel('i2') }}></div>
                 <div className="vc-foot">
                   <p className="vc-point" id="ic2-t">Put your product in</p>
                   <p>Add your product photo as a reference and place it in a new scene.</p>
@@ -199,7 +225,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
 
               <article className="vc-card" data-slot="i3" aria-labelledby="ic3-t">
                 <h3 className="vc-title"><span className="vc-num">03</span>Retouch</h3>
-                <div className="vc-demo" dangerouslySetInnerHTML={{ __html: studioPanel('i3') }}></div>
+                <div className="vc-demo" dangerouslySetInnerHTML={{ __html: imagePanel('i3') }}></div>
                 <div className="vc-foot">
                   <p className="vc-point" id="ic3-t">Change one part only</p>
                   <p>Select an area and redo just that. The rest stays as it is.</p>

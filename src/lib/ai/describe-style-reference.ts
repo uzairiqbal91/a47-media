@@ -59,9 +59,21 @@ export interface StyleReferenceDescription {
   descriptionFailed?: true
 }
 
-/** A style read is a small structured description, not a generation. Kept under the reference
- *  budget so a slow vision call cannot dominate an image generation. */
-const DESCRIPTION_TIMEOUT_MS = 20_000
+/**
+ * ENG-2244 (27 Nov) — the careful read's time. Production, 14 days to 27 Nov: answered reads took 12 s
+ * (median) to 18 s (p99), close to the old 20 s cut, and 192 of 501 calls were cut there. Each cut read
+ * was asked twice more on the same 20 s, so a slow reference took 60+ s and the slide ran out of time
+ * to paint. A read cut at 20 s is usually one that needed a little longer.
+ */
+const DESCRIPTION_TIMEOUT_MS = 30_000
+/**
+ * ENG-2244 — a careful read that did not answer (cut off, cut short, or a provider error) is asked ONCE
+ * more, thinking less, as the face scan's retry is (ENG-2297): two tries, about 51 s at worst, instead
+ * of three 20 s tries (63 s).
+ */
+const DESCRIPTION_RETRY_TIMEOUT_MS = 20_000
+const DESCRIPTION_RETRY_DELAY_MS = 1_000
+const BRIEF_REASONING = { effort: 'low', exclude: true } as const
 /**
  * Vision's default. 1024 truncated the ENG-527 describer mid-JSON: jsonrepair then turned a
  * palette-only fragment into a "successful" description with an empty exclusion list, and the
@@ -222,24 +234,36 @@ export async function describeStyleReference(
         // A stored row this code would not accept is ignored, not trusted.
       }
     }
-    const completion = await callOpenRouterVisionWithFinishReason(
-      DESCRIPTION_PROMPT,
-      [{ base64: bytes.toString('base64'), mimeType }],
-      'Describe this image\'s visual style.',
-      {
-        model: GEMINI_FLASH_LATEST_MODEL,
-        temperature: 0,
-        maxTokens: DESCRIPTION_MAX_TOKENS,
-        timeout: DESCRIPTION_TIMEOUT_MS,
-        tag: 'graphic.reference-style',
-        attribution,
-      },
-    )
-    // ENG-250: refuse a length stop BEFORE parsing. jsonrepair would otherwise close a truncated
-    // object into a palette-only "success" and the prompt would never name the excluded subjects.
-    if (completion.finishReason === 'length') {
-      throw new Error('style description truncated (finish_reason=length)')
+    const ask = async (extra: { timeout: number; reasoning?: typeof BRIEF_REASONING }) => {
+      const completion = await callOpenRouterVisionWithFinishReason(
+        DESCRIPTION_PROMPT,
+        [{ base64: bytes.toString('base64'), mimeType }],
+        'Describe this image\'s visual style.',
+        {
+          model: GEMINI_FLASH_LATEST_MODEL,
+          temperature: 0,
+          maxTokens: DESCRIPTION_MAX_TOKENS,
+          tag: 'graphic.reference-style',
+          attribution,
+          maxRetries: 1,
+          ...extra,
+        },
+      )
+      // ENG-250: refuse a length stop BEFORE parsing. jsonrepair would otherwise close a truncated
+      // object into a palette-only "success" and the prompt would never name the excluded subjects.
+      if (completion.finishReason === 'length') {
+        throw new Error('style description truncated (finish_reason=length)')
+      }
+      return completion
     }
+    // An answer that came back but is not usable is not asked again: thinking less will not fix it.
+    // Nor is a request the provider refused as such (a 4xx other than 408 / 429): it can never succeed.
+    const completion = await ask({ timeout: DESCRIPTION_TIMEOUT_MS }).catch(async (error: unknown) => {
+      if (/error: 4(?!08|29)\d\d/.test(error instanceof Error ? error.message : '')) throw error
+      // A moment first, as the client's own retries wait: a rate limit is not asked again at once.
+      await new Promise((resolve) => setTimeout(resolve, DESCRIPTION_RETRY_DELAY_MS))
+      return ask({ timeout: DESCRIPTION_RETRY_TIMEOUT_MS, reasoning: BRIEF_REASONING })
+    })
     const parsed = parseAIResponse(completion.content) as Record<string, unknown> | null
     const accepted = acceptDescription(parsed ?? {})
     // ENG-848 (A4) — only an ACCEPTED answer is stored, in the reply's own field names, so the

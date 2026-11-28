@@ -9,6 +9,17 @@
 import { z } from 'zod'
 
 export const STYLE_LETTERS = ['A', 'B', 'C', 'D', 'E'] as const
+
+/**
+ * ENG-2419 (Andre, 27 Nov) — a style round's letters nobody saved are removed this many days after the
+ * round's last activity (painting, refining, retrying, restoring, saving or opening it).
+ */
+export const UNSAVED_LETTER_KEEP_DAYS = 30
+/** What a removed letter says on the Styles screen, in place of its slides or samples. */
+export const UNSAVED_LETTER_REMOVED = 'Not saved within 30 days, so it was removed. Start a new round to make another.'
+/** The line on a round's pick screen, while it has a set (or look) not saved yet. */
+export const UNSAVED_LETTER_NOTE = 'Sets you don’t save are removed after 30 days of no activity.'
+export const UNSAVED_LOOK_NOTE = 'Looks you don’t save are removed after 30 days of no activity.'
 export type StyleLetter = (typeof STYLE_LETTERS)[number]
 
 export const STYLE_STAGES = ['reading', 'awaiting_approval', 'painting', 'done'] as const
@@ -255,6 +266,10 @@ export const stylePaintStateSchema = z.object({
   /** A slide whose paint started and is not stored yet. Left set by a killed attempt. */
   pendingSlide: z.number().int().min(0).nullable().optional(),
   error: z.string().nullable().optional(),
+  /** ENG-2419 — not saved within 30 days: marked failed and its slides removed. Never painted again or saved. */
+  removed: z.literal(true).optional(),
+  /** ENG-2419 — what it was before it was removed: a painted one still counts as painted for its round. */
+  removedFrom: z.enum(['ready', 'failed']).optional(),
 })
 export type StylePaintState = z.infer<typeof stylePaintStateSchema>
 
@@ -293,6 +308,8 @@ export interface StyleGenerationVariationView {
   adoptedReferenceSetId: string | null
   /** Why the set did not paint, when it did not. */
   error: string | null
+  /** ENG-2419 — removed after 30 days unsaved: no "Try again", no charge line. */
+  removed?: boolean
   /** ENG-1550 — the trend-library format this set paints, on a trends round. */
   trendFormatId: string | null
   /** ENG-1550 — the format's topic tags, to pre-fill the Save modal's "Best for". Empty otherwise. */
@@ -492,6 +509,7 @@ export function styleGenerationView(input: {
       chargeStatus: row.charge_status,
       adoptedReferenceSetId: row.adopted_reference_set_id,
       error: state?.status === 'failed' ? (state.error ?? null) : null,
+      ...(state?.removed ? { removed: true } : {}),
       trendFormatId: inputs.trends?.formatIds[STYLE_LETTERS.indexOf(letter)] ?? null,
       suggestedTags: inputs.trends ? (input.trendTags?.(inputs.trends.formatIds[STYLE_LETTERS.indexOf(letter)] ?? '') ?? []) : [],
       currentVersion: current.version,

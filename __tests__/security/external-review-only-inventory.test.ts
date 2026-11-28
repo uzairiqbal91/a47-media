@@ -40,6 +40,7 @@ const REVIEW: Record<string, string> = {
 const CONNECTORS: Record<string, string> = {
   'api/w/[workspaceId]/connectors/social/connect/route.ts': 'allowlist may connect a social account on their workspace',
   'api/w/[workspaceId]/connectors/social/route.ts': 'allowlist may disconnect a social account on their workspace',
+  'api/w/[workspaceId]/connectors/social/choose/route.ts': 'ENG-2436 — allowlist may pick which of the offered accounts their workspace connects (finishes the same connect)',
   'api/w/[workspaceId]/connectors/wordpress/route.ts': 'allowlist may save or disconnect WordPress on their workspace',
   'api/w/[workspaceId]/connectors/wordpress/test/route.ts': 'allowlist may test WordPress credentials on their workspace',
 }
@@ -84,6 +85,9 @@ const STAFF_ONLY: Record<string, string> = {
   'api/billing/catalog/route.ts': 'is_staff RPC',
   // ENG-2040 — Fix slides' "Note for the whole post" starts a paid fix turn; isStaffActor runs before it.
   'api/content-feed/[id]/whole-note/route.ts': 'isStaffActor',
+  // ENG-1316 — the Manual Video Upload slot. canOpenShowcaseReview lets in staff and the five named A47
+  // reviewers (SHOWCASE_REVIEWER_EMAILS) only; an external user is neither. Same gate as dashboard/showcase-review/actions.ts.
+  'api/showcase/uploads/route.ts': 'canOpenShowcaseReview (is_staff RPC or a named A47 showcase reviewer)',
 }
 
 /** Refused inside a shared handler module; the module must carry the gate. */

@@ -29,6 +29,11 @@ const mocks = vi.hoisted(() => ({
   isSeedreamConfigured: vi.fn(() => false),
 }))
 
+// ENG-2444 — the picture brief is a model call: these renders run without one.
+vi.mock('@/lib/content/carousel-picture-brief', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-picture-brief')>()),
+  planCarouselPictureBriefs: async () => ({ status: 'skipped', briefs: [] }),
+}))
 // The ladder's painting is faked; its reference warm-up (`createReferencePrewarm`) is REAL, so the
 // fetch, the face scan and the description below are the calls it actually makes.
 // ENG-1358 — the photo-style story picture's check reads every picture clean here: no model call.

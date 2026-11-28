@@ -377,13 +377,30 @@ describe('composeHtmlFallbackSlide — the template cover fills its panel and is
     expect(rewriteMock).not.toHaveBeenCalled()
   })
 
-  it('rewrites a headline that does not fit, before any cut, when the render has time', async () => {
+  // ENG-2430 (Andre, 27 Nov) — a cover's headline is set smaller, whole, before anything rewrites or cuts it.
+  it('ENG-2430 — sets a cover headline that does not fit smaller, whole, before any rewrite or cut', async () => {
+    composeMock.mockReset()
+    rewriteMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(headlineOnPhoto)), slide: await photoCover('Fog is likely on several mornings.'), deadlineAt: Date.now() + 120_000 })
+    expect(rewriteMock).not.toHaveBeenCalled()
+    expect(result.copyFitFallback?.headline).toBe('smaller_type')
+    const { truncated, text } = await drawn()
+    expect(truncated).toBe(false)
+    expect(text.split(/\s+/)).toEqual(expect.arrayContaining(HEADLINE.toUpperCase().split(/\s+/)))
+    expect(result.copyShortening ?? []).not.toContain('cover_headline_cut')
+  })
+
+  // A box too small for the whole headline even at the readable minimum: the rewrite, then the cut (ENG-1733).
+  const tightOnPhoto = { ...headlineOnPhoto, box: { ...headlineOnPhoto.box, height: 0.04 } }
+
+  it('rewrites a headline that does not fit even smaller, before any cut, when the render has time', async () => {
     composeMock.mockReset()
     rewriteMock.mockReset()
     composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
     rewriteMock.mockResolvedValue({ headline: 'Morning fog returns as UAE cools', body: '', highlightPhrase: 'Morning fog' })
     // A standfirst keeps the headline on the picture, in its small box.
-    const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(headlineOnPhoto)), slide: await photoCover('Fog is likely on several mornings.'), deadlineAt: Date.now() + 120_000 })
+    const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(tightOnPhoto)), slide: await photoCover('Fog is likely on several mornings.'), deadlineAt: Date.now() + 120_000 })
     expect(rewriteMock).toHaveBeenCalledTimes(1)
     // Review — measured against the OTHER slides only: a trim of its own headline overlaps itself.
     const siblings = (rewriteMock.mock.calls[0][1] as { siblingSlides: Array<{ position: number }> }).siblingSlides
@@ -400,9 +417,11 @@ describe('composeHtmlFallbackSlide — the template cover fills its panel and is
       rewriteMock.mockReset()
       composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
       rewriteMock.mockResolvedValue(null)
-      const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(headlineOnPhoto)), slide: await photoCover('Fog is likely on several mornings.'), deadlineAt })
+      const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(tightOnPhoto)), slide: await photoCover('Fog is likely on several mornings.'), deadlineAt })
       expect(rewriteMock).toHaveBeenCalledTimes(deadlineAt - Date.now() > 60_000 ? 1 : 0)
       expect(result.copyFitFallback?.headline).toBe('shortened')
+      // ENG-2430 — a cover drawn with its headline cut waits for a person.
+      expect(result.copyShortening).toContain('cover_headline_cut')
       const { truncated } = await drawn()
       expect(truncated).toBe(false)
     }

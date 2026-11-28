@@ -6,6 +6,11 @@ import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract
 
 /** ENG-2326 — the painter's side: the brand's product photo is CONTENT, painted into a picture that is still checked. */
 const mocks = vi.hoisted(() => ({ context: vi.fn(), paint: vi.fn(), complete: vi.fn(), probe: vi.fn(), words: vi.fn(), plan: vi.fn(), repeats: vi.fn() }))
+// ENG-2444 — the picture brief is a model call: these renders run without one.
+vi.mock('@/lib/content/carousel-picture-brief', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-picture-brief')>()),
+  planCarouselPictureBriefs: async () => ({ status: 'skipped', briefs: [] }),
+}))
 vi.mock('@/lib/content/carousel-picture-plan', () => ({ planCarouselPictures: mocks.plan }))
 vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
@@ -51,7 +56,7 @@ const PRODUCT = { assetId: 'can', product: 'orange Kettle & Co cold brew can', w
 const CLEAR = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: true, buildings: false, writing: false, ownMark: true }
 let png: Buffer
 /** What one test changes of the deck, or redoes of a stored one. */
-let tweak: { change?: (slides: CarouselRenderSlide[]) => void; redo?: { positions: number[]; source: unknown; avoidRedonePhotos?: unknown } } = {}
+let tweak: { change?: (slides: CarouselRenderSlide[]) => void; product?: Record<string, unknown>; redo?: { positions: number[]; source: unknown; avoidRedonePhotos?: unknown } } = {}
 
 function deck(withProduct: boolean, guarded: number[] = [2], last: Record<string, unknown> = {}) {
   const product = (position: number): Partial<CarouselRenderSlide> => ({
@@ -82,7 +87,9 @@ function deck(withProduct: boolean, guarded: number[] = [2], last: Record<string
 }
 
 async function render(withProduct: boolean, guarded?: number[], last?: Record<string, unknown>) {
-  mocks.context.mockResolvedValue(deck(withProduct, guarded, last))
+  const made = deck(withProduct, guarded, last)
+  if (tweak.product && made.brandProduct) Object.assign(made.brandProduct, tweak.product)
+  mocks.context.mockResolvedValue(made)
   const storage = {
     upload: async () => ({ error: null }),
     getPublicUrl: (path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } }),
@@ -122,7 +129,12 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
       const [paint] = on(position)
       expect(paint.labels).toContain('content')
       expect(paint.prompt).toContain('THE PICTURE SHOWS THE BRAND\'S OWN PRODUCT')
-      expect(paint.closing).toContain('COPIED FROM THE CONTENT PHOTO: orange Kettle & Co cold brew can')
+      expect(paint.closing).toContain('ANCHORED ON THE CONTENT PHOTO: orange Kettle & Co cold brew can')
+      // ENG-2424 — any angle or part fits; never held to the photo's own side.
+      expect(paint.prompt).toContain('ANY ANGLE THAT FITS')
+      // ENG-2421 — always the whole product, logo in view: never a close-up of a part.
+      expect(paint.prompt).toContain('ALWAYS THE WHOLE PRODUCT')
+      expect(paint.prompt).not.toContain('SEEN FROM CONTENT\'S OWN SIDE')
     }
     // Which picture and why, on the slide's record and the deck's.
     expect(metadata.slides[2]).toMatchObject({
@@ -144,6 +156,27 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
     const [paint] = on(2)
     expect(paint.labels).not.toContain('content')
     expect(paint.closing).toContain('KETTLE & CO\'S OWN CAROUSEL')
+  })
+
+  it('ENG-2330 — on a painted product deck, a slide not painted from the photo is told to show no product at all', async () => {
+    tweak.product = { products: 'orange Kettle & Co cold brew can', withoutProduct: new Set([2]) }
+    const { on } = await render(true)
+    const [paint] = on(2)
+    expect(paint.labels).not.toContain('content')
+    expect(paint.closing).toContain('NO PRODUCT ON THIS SLIDE')
+    expect(paint.closing).not.toContain('OWN CAROUSEL')
+  })
+
+  it('ENG-2424 review — a scene slide\'s last word turns the product to its words; ENG-2421 — a lid slide shows the whole product toward the lid', async () => {
+    tweak.change = (slides) => {
+      slides[0].asset = { ...slides[0].asset, brandProduct: { ...PRODUCT, scene: true } }
+      slides[2].asset = { ...slides[2].asset, brandProduct: { ...PRODUCT, focus: 'chug lid' } }
+    }
+    const { on } = await render(true)
+    expect(on(1)[0].closing).toContain('THE PRODUCT IN THIS SCENE IS TURNED TO SHOW WHAT THE WORDS ARE ABOUT')
+    expect(on(3)[0].closing).not.toContain('THE PRODUCT IN THIS SCENE')
+    expect(on(3)[0].prompt).toContain('ARE ABOUT ITS CHUG LID')
+    expect(on(3)[0].closing).toContain('framed toward its chug lid')
   })
 
   it('one slide showing the product: the picture plan knows it, so no other slide plans it again, and it gets no view of its own', async () => {
@@ -251,7 +284,7 @@ describe('ENG-2326 / ENG-2241 — every slide showing the product shows it in a 
       expect(paint.closing).toContain(`The other slides show: `)
       expect(paint.closing).toContain(views.get(other)!)
       // Still the exact product, from its photo.
-      expect(paint.closing).toContain('COPIED FROM THE CONTENT PHOTO: orange Kettle & Co cold brew can')
+      expect(paint.closing).toContain('ANCHORED ON THE CONTENT PHOTO: orange Kettle & Co cold brew can')
       expect(paint.labels).toContain('content')
       expect(metadata.slides[position - 1].planned_picture).toBe(views.get(position))
     }
@@ -277,7 +310,7 @@ describe('ENG-2326 / ENG-2241 — every slide showing the product shows it in a 
     expect(on(1)).toHaveLength(1)
     const [, repaint] = on(3)
     expect(repaint.labels).toContain('content')
-    expect(repaint.closing).toContain('COPIED FROM THE CONTENT PHOTO: orange Kettle & Co cold brew can')
+    expect(repaint.closing).toContain('ANCHORED ON THE CONTENT PHOTO: orange Kettle & Co cold brew can')
     expect(repaint.closing).toContain('OWN VIEW OF THE PRODUCT: the can small on a park bench')
     expect(repaint.closing).toContain('Never again, or close to it: can on a counter 1')
     expect(metadata.picture_repeats!.repainted).toEqual([{ position: 3, status: 'kept', target: 'the can small on a park bench' }])

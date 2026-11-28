@@ -1,0 +1,554 @@
+[
+  {
+    "id": "gta6-rupa-biswas-sen",
+    "label": "GTA 6 / Rupa Biswas Sen (production, 24 Nov)",
+    "contentOutputId": "fa6de99a-7692-4c1e-8664-241abb5088c1",
+    "environment": "production",
+    "articleTitle": "Rupa Biswas Sen's 44-year-old Bengali disco hit finds global fame in GTA 6",
+    "sources": [
+      {
+        "title": "Rupa Biswas Sen's 44-year-old Bengali disco hit finds global fame in GTA 6",
+        "url": "https://gulfnews.com/entertainment/rupa-biswas-sens-44-year-old-bengali-disco-hit-finds-global-fame-in-gta-6-1.500758707"
+      },
+      {
+        "title": "Singer Rupa Biswas Sen Reacts As Bengali Disco Track 'Aaj Shanibar' Features In GTA 6: \"Extremely Happy\"",
+        "url": "https://www.ndtv.com/offbeat/singer-rupa-biswas-sen-reacts-as-bengali-disco-track-aaj-shanibar-features-in-gta-6-extremely-happy-12364836"
+      }
+    ],
+    "slides": [
+      {
+        "position": 1,
+        "headline": "A 44-year-old Bengali disco song finds new listeners in GTA 6",
+        "body": "Rupa Biswas Sen's Aaj Shanibar is playing inside the game. Decades after it was recorded, players are discovering the Bengali track.",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustName": [
+            "Rupa Biswas Sen"
+          ],
+          "occasionRequired": false,
+          "asad": "Real photo of Sen (Gulf News), text removed in Gemini"
+        }
+      },
+      {
+        "position": 2,
+        "headline": "Meet Aaj Shanibar",
+        "body": "Rupa Biswas Sen recorded the song for her 1982 album Disco Jazz, during a visit to Canada.",
+        "expect": {
+          "kinds": [
+            "work"
+          ],
+          "subjectHasAny": [
+            "Disco Jazz"
+          ],
+          "occasionRequired": false,
+          "asad": "The real Disco Jazz cover (Numero Group) on a GTA VI background"
+        }
+      },
+      {
+        "position": 3,
+        "headline": "Disco meets the sarod",
+        "body": "The track brings disco and funk rhythms together with Indian classical sounds, including the sarod. That mix gives it a sound of its own.",
+        "expect": {
+          "kinds": [
+            "scene",
+            "object",
+            "person"
+          ],
+          "subjectHasAny": [
+            "sarod"
+          ],
+          "asad": "A musician playing the sarod"
+        }
+      },
+      {
+        "position": 4,
+        "headline": "Its new home: Worldwide FM",
+        "body": "Aaj Shanibar features on GTA 6's in-game radio station, putting Sen's Bengali track on the playlist players can hear.",
+        "expect": {
+          "kinds": [
+            "scene",
+            "place",
+            "work",
+            "event"
+          ],
+          "subjectHasAny": [
+            "GTA",
+            "Grand Theft Auto"
+          ],
+          "subjectHasNone": [
+            "tower",
+            "mast",
+            "transmitter"
+          ],
+          "asad": "GTA VI game screenshot"
+        }
+      },
+      {
+        "position": 5,
+        "headline": "Players spotted the track",
+        "body": "After GTA 6's November 19 release, players noticed Aaj Shanibar on the radio. Their discovery brought fresh attention to Sen's music.",
+        "expect": {
+          "kinds": [
+            "scene",
+            "work",
+            "event"
+          ],
+          "subjectHasAny": [
+            "GTA",
+            "Grand Theft Auto"
+          ],
+          "subjectHasNone": [
+            "controller"
+          ],
+          "asad": "GTA VI driving scene"
+        }
+      },
+      {
+        "position": 6,
+        "headline": "Sen welcomes a younger audience",
+        "body": "Sen said the response from younger listeners was overwhelming. She had hoped the Bengali song would reach beyond Bengali speakers.",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustName": [
+            "Rupa Biswas Sen"
+          ],
+          "asad": "Real photo of Sen holding a cassette"
+        }
+      },
+      {
+        "position": 7,
+        "headline": "Your turn to pick the soundtrack",
+        "body": "Which track belongs in a game? Tell us below",
+        "expect": {
+          "kinds": [
+            "none"
+          ],
+          "asad": "Brand end card"
+        }
+      }
+    ]
+  },
+  {
+    "id": "sharjah-ruler-payment",
+    "label": "Sharjah Ruler Dh20,000 payment (production, 25 Nov)",
+    "contentOutputId": "4a04bbfc-84e9-4db7-a350-797b11c171cb",
+    "environment": "production",
+    "articleTitle": "Sharjah Ruler orders Dh20,000 payments for social services beneficiaries",
+    "sources": [
+      {
+        "title": "Sharjah Ruler orders Dh20,000 payments for social services beneficiaries",
+        "url": "https://www.khaleejtimes.com/uae/sharjah-ruler-payments-social-services-beneficiaries-retirees"
+      },
+      {
+        "title": "Sharjah Ruler orders Dh250 million to social welfare beneficiaries",
+        "url": "https://gulfnews.com/uae/government/sharjah-ruler-orders-dh250-million-to-social-welfare-beneficiaries-1.500759410"
+      },
+      {
+        "title": "Sultan orders Dhs20,000 payment to each social services beneficiary",
+        "url": "https://www.gulftoday.ae/news/2026/11/24/sultan-orders-dhs20000-payment-to-each-social-services-beneficiary"
+      }
+    ],
+    "slides": [
+      {
+        "position": 1,
+        "headline": "Dh20,000 payment ordered for Sharjah beneficiaries",
+        "body": "The payment is for people registered with Sharjah's Social Services Department. Here's who ordered it, how it will reach beneficiaries and the separate retiree measure.",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustName": [
+            "Sultan bin Mohammed Al Qasimi"
+          ],
+          "asad": "Real photo of the Ruler (Arabian Business)"
+        }
+      },
+      {
+        "position": 2,
+        "headline": "Who gets the payment",
+        "body": "Sheikh Dr Sultan bin Mohammed Al Qasimi directed the payment to registered beneficiaries of the emirate's Social Services Department.",
+        "expect": {
+          "kinds": [
+            "person",
+            "place"
+          ],
+          "asad": "Asad asked for the real Social Services Department HQ"
+        }
+      },
+      {
+        "position": 3,
+        "headline": "Who gets the payment",
+        "body": "Each person registered as a beneficiary with Sharjah's Social Services Department is to receive Dh20,000 under the order.",
+        "expect": {
+          "kinds": [
+            "place",
+            "scene",
+            "person"
+          ],
+          "mustNotName": [
+            "Sultan bin Mohammed Al Qasimi"
+          ]
+        }
+      },
+      {
+        "position": 4,
+        "headline": "The total: Dh250 million",
+        "body": "That is the stated total cost of the payments to Social Services Department beneficiaries across Sharjah.",
+        "expect": {
+          "kinds": [
+            "place",
+            "abstract",
+            "scene"
+          ]
+        }
+      },
+      {
+        "position": 5,
+        "headline": "Direct to bank accounts",
+        "body": "The department said transfers would go straight to beneficiaries' accounts within hours of the November 24, 2026 announcement.",
+        "expect": {
+          "kinds": [
+            "abstract",
+            "scene",
+            "object"
+          ]
+        }
+      },
+      {
+        "position": 6,
+        "headline": "Retiree grants lift monthly income",
+        "body": "Separate grants bring 784 eligible Emiratis retired from outside Sharjah Government to Dh20,000 in total monthly income.",
+        "expect": {
+          "kinds": [
+            "abstract",
+            "scene",
+            "person",
+            "place"
+          ]
+        }
+      },
+      {
+        "position": 7,
+        "headline": "Save this brief for the details",
+        "body": "Which social support initiatives matter to you?",
+        "expect": {
+          "kinds": [
+            "none"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "dhoni-tendulkar",
+    "label": "MS Dhoni retires, Tendulkar's tribute (production, 19 Nov)",
+    "contentOutputId": "92d6da0d-2c86-4cb5-b883-d8c544de8511",
+    "environment": "production",
+    "articleTitle": "Sachin Tendulkar reacts to MS Dhoni's retirement, sends heartfelt message",
+    "sources": [
+      {
+        "title": "Sachin Tendulkar reacts to MS Dhoni's retirement, sends heartfelt message",
+        "url": "https://gulfnews.com/sport/sachin-tendulkar-reacts-to-ms-dhonis-retirement-sends-heartfelt-message-1.500752735"
+      },
+      {
+        "title": "Sachin Tendulkar breaks silence on Dhoni's IPL retirement, shares heartfelt message",
+        "url": "https://news24online.com/sports/sachin-tendulkar-breaks-silence-on-ms-dhoni-ipl-retirement-shares-heartfelt-message/955062/"
+      },
+      {
+        "title": "Dhoni IPL retirement: Tendulkar pens ‘rare gift’ tribute for CSK mentor",
+        "url": "https://thefederal.com/sports/cricket/dhoni-ipl-retirement-tendulkar-pens-rare-gift-tribute-to-csk-mentor-263363"
+      },
+      {
+        "title": "'Told Sourav there was something special': Sachin Tendulkar's heartfelt message as MS Dhoni retires from IPL | Cricket News - The Times of India",
+        "url": "https://timesofindia.indiatimes.com/sports/cricket/news/told-sourav-there-was-something-special-sachin-tendulkars-heartfelt-message-as-ms-dhoni-retires-from-ipl/articleshow/135966220.cms"
+      },
+      {
+        "title": "'He Had A Rare Gift': Sachin Tendulkar Pays Heartfelt Tribute To MS Dhoni ...",
+        "url": "https://www.freepressjournal.in/amp/sports/he-had-a-rare-gift-sachin-tendulkar-pays-heartfelt-tribute-to-ms-dhoni-after-ipl-retirement"
+      }
+    ],
+    "slides": [
+      {
+        "position": 1,
+        "headline": "Tendulkar pays tribute as Dhoni retires from the IPL",
+        "body": "Chennai Super Kings announced the end of Dhoni's IPL playing career. Sachin Tendulkar's message went back to an early memory from Bangladesh.",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustNameAny": [
+            "Dhoni",
+            "Tendulkar"
+          ]
+        }
+      },
+      {
+        "position": 2,
+        "headline": "Sachin spotted the power-hitting early",
+        "body": "Watching Dhoni bat during India's tour of Bangladesh, Tendulkar told Sourav Ganguly there was “something special about his power hitting.”",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustName": [
+            "Dhoni"
+          ],
+          "mustNotName": [
+            "Sourav Ganguly"
+          ],
+          "occasionRequired": false,
+          "asad": "Young MS Dhoni batting in India kit; Bangladesh tour if found, else a File photo"
+        }
+      },
+      {
+        "position": 3,
+        "headline": "Dhoni had “a rare gift”",
+        "body": "That's how Tendulkar described Dhoni as he looked back on the career that followed his first impression.",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustNameAny": [
+            "Dhoni",
+            "Tendulkar"
+          ],
+          "mustNotName": [
+            "Sourav Ganguly"
+          ],
+          "asad": "Authentic photo of MS Dhoni batting"
+        }
+      },
+      {
+        "position": 4,
+        "headline": "The teammates shared more than matches",
+        "body": "Tendulkar called sharing India's dressing room with Dhoni “a real joy” and remembered memorable moments they experienced together.",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustNameAny": [
+            "Dhoni",
+            "Tendulkar"
+          ],
+          "mustNotName": [
+            "Sourav Ganguly"
+          ],
+          "asad": "Authentic photo of Tendulkar and Dhoni together"
+        }
+      },
+      {
+        "position": 5,
+        "headline": "Tendulkar's sign-off: “Well played, MS!”",
+        "body": "He told Dhoni, “You’ve given Indian cricket your very best,” before ending his tribute with that farewell.",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustNameAny": [
+            "Dhoni",
+            "Tendulkar"
+          ],
+          "mustNotName": [
+            "Sourav Ganguly"
+          ]
+        }
+      },
+      {
+        "position": 6,
+        "headline": "Dhoni's next chapter stays with CSK",
+        "body": "He'll become a Chennai Super Kings mentor ahead of the 2027 season. Fans will still see him involved with the team.",
+        "expect": {
+          "kinds": [
+            "person",
+            "scene",
+            "place"
+          ],
+          "subjectHasAny": [
+            "Chennai",
+            "CSK",
+            "Dhoni"
+          ]
+        }
+      },
+      {
+        "position": 7,
+        "headline": "Send this to your cricket group chat",
+        "body": "Share it with your watch-party crew.",
+        "expect": {
+          "kinds": [
+            "none"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "mattar-al-tayer-ittihad-road",
+    "label": "Al Ittihad Road bridges / Mattar Al Tayer (staging, 22 Nov, ENG-2245)",
+    "contentOutputId": "3c622e35-5eb7-4cd3-8911-57b43c26fe0d",
+    "environment": "staging",
+    "articleTitle": "Dubai-Sharjah traffic: Upgrades on Ittihad Road to cut journey times to 3 minutes",
+    "sources": [
+      {
+        "title": "Dubai-Sharjah traffic: Upgrades on Ittihad Road to cut journey times to 3 minutes",
+        "url": "https://www.khaleejtimes.com/uae/dubai-sharjah-traffic-upgrades-etihad-road-nahda-intersection-8-bridges"
+      },
+      {
+        "title": "Dubai-Sharjah traffic: UAE announces eight new bridges in major Al Ittihad Road upgrade",
+        "url": "https://gulfnews.com/living-in-uae/transport/dubai-sharjah-traffic-uae-announces-eight-new-bridges-in-major-al-ittihad-road-upgrade-1.500756042"
+      },
+      {
+        "title": "Tender issued for Al Ittihad Road upgrade; capacity set to increase by 90%",
+        "url": "https://www.gulftoday.ae/news/2026/11/21/tender-issued-for-al-ittihad-road-upgrade-capacity-set-to-increase-by-90"
+      }
+    ],
+    "slides": [
+      {
+        "position": 1,
+        "headline": "8 bridges planned for Al Ittihad Road at Al Nahda, plus 4.5 km of service roads",
+        "body": "",
+        "expect": {
+          "kinds": [
+            "place",
+            "scene",
+            "event"
+          ],
+          "subjectHasAny": [
+            "Ittihad",
+            "Nahda"
+          ]
+        }
+      },
+      {
+        "position": 2,
+        "headline": "Mattar Al Tayer’s RTA connection",
+        "body": "Al Tayer is Dubai RTA’s Director-General. The federal Ministry of Energy and Infrastructure issued the Al Nahda tender.",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustName": [
+            "Mattar Al Tayer"
+          ],
+          "asad": "ENG-2245: a credited real photo of Mattar Al Tayer"
+        }
+      },
+      {
+        "position": 3,
+        "headline": "15 minutes to 3 is projected",
+        "body": "The ministry estimates travel time on key routes affected by the upgrade could fall from 15 minutes to three after completion.",
+        "expect": {
+          "kinds": [
+            "place",
+            "scene",
+            "abstract"
+          ]
+        }
+      },
+      {
+        "position": 4,
+        "headline": "Bids come in first",
+        "body": "Phase I is at tender stage, with contractor bids due January 5, 2027. The planned upgrade has not changed your commute yet.",
+        "expect": {
+          "kinds": [
+            "abstract",
+            "scene",
+            "place",
+            "object"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "nvidia-huang",
+    "label": "Nvidia board and Jensen Huang (staging test story, 21 Nov)",
+    "contentOutputId": "5dd61d9c-dca4-4074-a534-5bf5d01f2952",
+    "environment": "staging",
+    "articleTitle": "Nvidia board will not reinstate Jensen Huang as chief: chairman",
+    "sources": [
+      {
+        "title": "Nvidia board will not reinstate Jensen Huang as chief: chairman",
+        "url": "https://gulfnews.com/technology/nvidia-board-will-not-reinstate-jensen-huang-as-chief-chairman-1.500751320"
+      },
+      {
+        "title": "Nvidia board says it does not intend to reinstate Jensen Huang as CEO | TPR",
+        "url": "https://www.tpr.org/2026-11-17/nvidia-board-says-it-does-not-intend-to-reinstate-jensen-huang-as-ceo"
+      },
+      {
+        "title": "Nvidia Board Shuts Down Jensen Huang Comeback, Launches Search for New CEO",
+        "url": "https://finance.yahoo.com/technology/articles/nvidia-board-shuts-down-jensen-223953463.html"
+      }
+    ],
+    "slides": [
+      {
+        "position": 1,
+        "headline": "Nvidia's board rejected Huang's comeback offer",
+        "body": "",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustName": [
+            "Jensen Huang"
+          ]
+        }
+      },
+      {
+        "position": 2,
+        "headline": "Nvidia's board won't bring back Jensen Huang as CEO. The decision stands.",
+        "body": "",
+        "expect": {
+          "kinds": [
+            "person",
+            "place",
+            "event",
+            "scene",
+            "object"
+          ]
+        }
+      },
+      {
+        "position": 3,
+        "headline": "",
+        "body": "Colette Kress, Nvidia's CFO, is now interim CEO while the board searches for a permanent replacement.",
+        "expect": {
+          "kinds": [
+            "person"
+          ],
+          "mustName": [
+            "Colette Kress"
+          ]
+        }
+      },
+      {
+        "position": 4,
+        "headline": "Nvidia's board will search for Huang's replacement inside and outside the company",
+        "body": "",
+        "expect": {
+          "kinds": [
+            "place",
+            "scene",
+            "abstract",
+            "person",
+            "object"
+          ]
+        }
+      },
+      {
+        "position": 5,
+        "headline": "",
+        "body": "Stay in the loop. Follow us for the next update, straight to your feed. No fluff, just what matters.",
+        "expect": {
+          "kinds": [
+            "none"
+          ]
+        }
+      }
+    ]
+  }
+]

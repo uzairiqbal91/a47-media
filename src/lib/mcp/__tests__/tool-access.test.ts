@@ -24,7 +24,7 @@ import {
 } from '@/lib/mcp/tool-access'
 
 /** Staff-only ads tools (implemented; not on the B2C allowlist). */
-const STAFF_ADS = ['search_ad_library'] as const
+const STAFF_ADS = ['search_ad_library', 'review_stills'] as const
 const b2c = { role: 'b2c' as const }
 const staff = { role: 'staff' as const }
 

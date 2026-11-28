@@ -16,6 +16,7 @@ import {
   resolveSourceImageUrl,
   resolveSourceImageUrls,
   citedSourceOutlet,
+  primarySourcePhotoRow,
   looksLikeLogoUrl,
   storyThumbnails,
   parseNamedPersonImage,
@@ -315,6 +316,24 @@ describe('ENG-2401 — citedSourceOutlet', () => {
     // A real name stays, and so does a headline that is cut short on the source itself.
     expect(citedSourceOutlet({ url, title: headline, source_name: 'Gulf News' })).toBe('Gulf News')
     expect(citedSourceOutlet({ url, title: `${headline.slice(0, 20)}…`, source_name: 'Gulf News' })).toBe('Gulf News')
+  })
+})
+
+describe('ENG-2385 — primarySourcePhotoRow, the story\'s own scraped photo as a candidate', () => {
+  const source = { url: 'https://gulfnews.com/entertainment/rupa-1.500758707', title: 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6', source_name: 'gulfnews.com' }
+  const imageUrl = 'https://media.assettype.com/gulfnews/Rupa-Biswas-Retro-Collage.png'
+
+  it('carries the words read off its page when that page\'s photo was resolved (production 05ae4797 had none)', () => {
+    const row = primarySourcePhotoRow(imageUrl, source, [
+      { sourceUrl: 'https://other.example/a', pageText: 'Someone else entirely' },
+      { sourceUrl: source.url, pageText: 'She once scolded her son for playing GTA. Now Rupa Biswas Sen\'s song features in GTA 6' },
+    ])
+    expect(row).toEqual({ imageUrl, sourceUrl: source.url, sourceName: 'gulfnews.com', outlet: 'gulfnews.com', pageText: 'She once scolded her son for playing GTA. Now Rupa Biswas Sen\'s song features in GTA 6' })
+  })
+
+  it('else the article\'s title; with no source at all, no words', () => {
+    expect(primarySourcePhotoRow(imageUrl, source, []).pageText).toBe(source.title)
+    expect(primarySourcePhotoRow(imageUrl, undefined)).toEqual({ imageUrl, sourceUrl: imageUrl, sourceName: undefined, outlet: 'media.assettype.com' })
   })
 })
 

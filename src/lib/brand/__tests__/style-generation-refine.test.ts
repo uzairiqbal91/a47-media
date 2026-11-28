@@ -23,6 +23,7 @@ const {
   staffStillAuthorised,
   callOpenRouter,
   callOpenRouterVisionWithFinishReason,
+  touchStyleRound,
 } = vi.hoisted(() => ({
   readStyleGeneration: vi.fn(),
   listStyleVariations: vi.fn(),
@@ -38,11 +39,12 @@ const {
   staffStillAuthorised: vi.fn(),
   callOpenRouter: vi.fn(),
   callOpenRouterVisionWithFinishReason: vi.fn(),
+  touchStyleRound: vi.fn(async () => undefined),
 }))
 
 vi.mock('@/lib/brand/style-generation-store', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-store')>()
-  return { ...actual, readStyleGeneration, listStyleVariations, savePaintState, saveStyleGeneration, findRunningStyleGeneration, insertPlannedVariation }
+  return { ...actual, readStyleGeneration, listStyleVariations, savePaintState, saveStyleGeneration, findRunningStyleGeneration, insertPlannedVariation, touchStyleRound }
 })
 vi.mock('@/lib/brand/style-generation-access', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-access')>()
@@ -68,10 +70,11 @@ import type { ChargedPaintResult } from '@/lib/brand/style-generation-charge'
 import {
   currentVariation,
   styleGenerationView,
+  UNSAVED_LETTER_REMOVED,
   type StyleGenerationInputs,
   type VariationRowForView,
 } from '@/lib/brand/style-generation-contract'
-import { finishStyleRound, openRefine, paintOneVariation, restoreVariationVersion } from '@/lib/brand/style-generation-run'
+import { finishStyleRound, openRefine, openRetry, paintOneVariation, restoreVariationVersion } from '@/lib/brand/style-generation-run'
 import { readableRepaintHint } from '@/lib/brand/style-generation-plan'
 import { slideReadabilityWarning } from '@/lib/brand/style-set-generator'
 
@@ -590,6 +593,53 @@ describe('the current version (ENG-1545)', () => {
     expect(lastSave()).toMatchObject({ status: 'ready', restoredAt: expect.any(String) })
     listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow({ status: 'painting' })])
     await expect(restoreVariationVersion(service() as never, job, 'A', 1)).rejects.toMatchObject({ status: 409 })
+  })
+})
+
+describe('a letter removed after 30 days unsaved (ENG-2419)', () => {
+  const removed = (version: number) => ({ ...painted(version), status: 'failed', error: UNSAVED_LETTER_REMOVED, removed: true })
+
+  it('records activity on the round before reading it, so it waits out a removal running at that moment', async () => {
+    readStyleGeneration.mockResolvedValue(round('ready', 'done'))
+    listStyleVariations.mockResolvedValue([row(1, painted(1)), row(2, painted(2))])
+    touchStyleRound.mockClear()
+    await restoreVariationVersion(service() as never, job, 'A', 1)
+    expect(touchStyleRound).toHaveBeenCalledWith(expect.anything(), WS, ROUND)
+    expect(touchStyleRound.mock.invocationCallOrder[0]).toBeLessThan(readStyleGeneration.mock.invocationCallOrder.at(-1)!)
+  })
+
+  it('a round whose painted letters were removed stays ready when another letter fails again', async () => {
+    readStyleGeneration.mockResolvedValue(round('running'))
+    listStyleVariations.mockResolvedValue([
+      row(1, { ...removed(1), removedFrom: 'ready' }),
+      row(1, { ...painted(1), status: 'failed', error: 'Did not paint' }, { id: V2, letter: 'B' }),
+    ])
+    await finishStyleRound(service() as never, job)
+    expect(saveStyleGeneration.mock.calls.at(-1)![4]).toBe('ready')
+    // Review: v1 painted, then a refine v2 failed; both removed. The newest is the failed one.
+    listStyleVariations.mockResolvedValue([
+      row(1, { ...removed(1), removedFrom: 'ready' }),
+      row(2, { ...removed(2), removedFrom: 'failed' }),
+    ])
+    await finishStyleRound(service() as never, job)
+    expect(saveStyleGeneration.mock.calls.at(-1)![4]).toBe('ready')
+    listStyleVariations.mockResolvedValue([
+      row(1, { ...removed(1), removedFrom: 'failed' }),
+      row(1, { ...painted(1), status: 'failed', error: 'Did not paint' }, { id: V2, letter: 'B' }),
+    ])
+    await finishStyleRound(service() as never, job)
+    expect(saveStyleGeneration.mock.calls.at(-1)![4]).toBe('failed')
+  })
+
+  it('cannot be restored, refined or tried again, and its slides are not signed', async () => {
+    readStyleGeneration.mockResolvedValue(round('ready', 'done'))
+    listStyleVariations.mockResolvedValue([row(1, removed(1)), row(2, removed(2))])
+    await expect(restoreVariationVersion(service() as never, job, 'A', 1)).rejects.toMatchObject({ status: 409 })
+    await expect(openRefine(service() as never, job, 'A', { fromVersion: 2, notes: [{ slide: 1, text: 'Bigger title' }] } as never)).rejects.toMatchObject({ status: 409 })
+    await expect(openRetry(service() as never, job, 'A')).rejects.toMatchObject({ status: 409, message: UNSAVED_LETTER_REMOVED })
+    expect(insertPlannedVariation).not.toHaveBeenCalled()
+    const view = styleGenerationView({ id: ROUND, status: 'ready', inputs: inputs('done'), variations: [row(1, removed(1)), row(2, removed(2))], sign: () => null } as never)
+    expect(view.variations[0]).toMatchObject({ status: 'failed', error: UNSAVED_LETTER_REMOVED, removed: true })
   })
 })
 
