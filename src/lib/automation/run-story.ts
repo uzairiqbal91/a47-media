@@ -9,7 +9,8 @@
  * ad/Reel automations runs (`saveAutomationPostCaption` → `creator_video_social_drafts`), so a
  * finished story shows in `list_ready_posts` / `post_it` / Autopilot like any other brand video.
  *
- * Charges through `startVideo` with confirmedUsageCents (same price-first pattern as ads).
+ * Charges through `startVideo` with confirmedUsageCents (same price-first pattern as ads). On an A47-paid
+ * workspace nothing is charged to anyone: A47's cost is recorded on `workspace_usage_events` (ENG-2470).
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -430,6 +431,10 @@ export async function executeStoryAutomation(
   })
 
   const videoOptions = storyVideoStartOptions(input.fields.durationSec)
+  // ENG-2470 (Andre, 28 Nov): on an A47-paid workspace A47 only pays. The start takes nothing from the
+  // owner's usage (`a47Pays`: the route re-reads who pays for the workspace, keeps the claim and stores
+  // credit_cost 0, so no refund or settle gives anything back); A47's cost is the record written below.
+  const a47Pays = input.billing?.paidBy === 'a47'
   let started: Awaited<ReturnType<typeof startVideo>>
   try {
     started = await (deps.startVideo ?? startVideo)(input.publisherId, {
@@ -438,7 +443,7 @@ export async function executeStoryAutomation(
       confirmedUsageCents: input.fields.confirmedRunCents,
       idempotencyKey: key,
       references: photos.ids.map((id) => ({ id, role: 'reference_image' as const })),
-    })
+    }, ...(a47Pays ? [{ a47Pays: true, a47PaysWorkspaceId: input.workspaceId }] as const : [] as const))
   } catch (error) {
     console.error('[automation] story run failed', error instanceof Error ? error.message : 'unknown')
     await noteAdRun(service, input.automationId, STORY_START_FAILED_MESSAGE, input.claimedAt)
@@ -538,7 +543,7 @@ export async function executeStoryAutomation(
     }
   }
 
-  if (input.billing?.paidBy === 'a47') {
+  if (a47Pays && input.billing) {
     const charge = deps.chargeUsage ?? chargeWorkspaceUsage
     await charge(service, {
       billing: { ...input.billing, chargeTo: null },

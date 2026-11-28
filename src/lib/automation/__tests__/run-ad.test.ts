@@ -336,6 +336,8 @@ describe('ad automation run', () => {
         billing: a47,
       }, { makeAd, chargeUsage })
       expect(started).toEqual({ ok: true, generationId: GEN })
+      // ENG-2470: the start itself takes nothing from the owner.
+      expect((makeAd.mock.calls[0] as unknown as unknown[])[3]).toEqual({ a47Pays: true, a47PaysWorkspaceId: WS })
       expect(chargeUsage).toHaveBeenCalledWith(client, expect.objectContaining({
         billing: expect.objectContaining({ paidBy: 'a47', chargeTo: null }),
         kind: 'media',
@@ -349,6 +351,10 @@ describe('ad automation run', () => {
     it('does not write a workspace usage event for a client-paid start', async () => {
       const { client } = store()
       const chargeUsage = vi.fn()
+      const makeAd = vi.fn(async () => ({
+        text: 'Started',
+        item: { id: GEN, type: 'video' as const, status: 'processing', title: 'Ad' },
+      }))
       await executeAdAutomation(client as never, {
         automationId: AUTO,
         ownerUserId: USER,
@@ -359,13 +365,12 @@ describe('ad automation run', () => {
         fields,
         billing: billing(),
       }, {
-        makeAd: async () => ({
-          text: 'Started',
-          item: { id: GEN, type: 'video' as const, status: 'processing', title: 'Ad' },
-        }),
+        makeAd,
         chargeUsage,
       })
       expect(chargeUsage).not.toHaveBeenCalled()
+      // The client pays through the start itself (no A47 waiver).
+      expect((makeAd.mock.calls[0] as unknown as unknown[])[3]).toBeUndefined()
     })
   })
 

@@ -49,7 +49,7 @@ import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { completePreviewMockRows, previewMockHttpResult, previewMockWriteShouldFail, PREVIEW_MOCK_OPTION } from '@/lib/ai/preview-mock-video-start'
 import { AD_VIDEO_FORCE_FAIL_OPTION, AD_VIDEO_FORCE_FAIL_VALUE } from '@/lib/ads/force-ad-video-fail'
 import { forcedAdCopyrightApplies } from '@/lib/ads/park-forced-ad-video'
-import { A47_PAID_CENTS, staffForA47Pays, type VideoStartServerOptions } from '@/lib/ads/a47-pays-remake'
+import { A47_PAID_CENTS, staffForA47Pays, workspaceForA47Pays, type VideoStartServerOptions } from '@/lib/ads/a47-pays-remake'
 import { existingPortraitAccount, faceLibraryFailureMessage, prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits, waitForAssetPool } from '@/lib/ai/seedance-face-portrait'
 import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, overflowVendorWhenByteplusFull, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
@@ -1040,14 +1040,22 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
 
   // ENG-2321: A47 pays for a staff brand's automatic ad remake. Staff is read again here, where the charge
-  // is waived: not staff, or not readable, starts nothing.
+  // is waived: not staff, or not readable, starts nothing. ENG-2470: an automation on an A47-paid
+  // workspace names that workspace instead, and its payer is read again here the same way.
   const a47Pays = server.a47Pays === true
   if (a47Pays) {
-    const staff = await staffForA47Pays(client, publisherId)
-    if (staff !== true) {
+    const workspaceId = typeof server.a47PaysWorkspaceId === 'string' ? server.a47PaysWorkspaceId : null
+    const allowed = workspaceId
+      ? await workspaceForA47Pays(client, workspaceId, publisherId)
+      : await staffForA47Pays(client, publisherId)
+    if (allowed !== true) {
       return NextResponse.json(
-        { error: staff === null ? 'Could not confirm who pays for this video, so nothing was started.' : 'A47 pays only for staff accounts, so nothing was started.' },
-        { status: staff === null ? 503 : 403 },
+        {
+          error: allowed === null
+            ? 'Could not confirm who pays for this video, so nothing was started.'
+            : workspaceId ? 'A47 does not pay for this workspace, so nothing was started.' : 'A47 pays only for staff accounts, so nothing was started.',
+        },
+        { status: allowed === null ? 503 : 403 },
       )
     }
   }

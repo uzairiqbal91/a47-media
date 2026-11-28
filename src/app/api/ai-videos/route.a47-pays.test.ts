@@ -22,6 +22,11 @@ vi.mock('@/lib/supabase/server', () => ({
 }))
 vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: vi.fn(), uploadVideoToStorage: vi.fn() }))
 vi.mock('@/lib/workspace/mc-capability-gates', () => ({ forbidIfLimited: async () => null }))
+const { mockWorkspaceForA47Pays } = vi.hoisted(() => ({ mockWorkspaceForA47Pays: vi.fn(async (..._a: unknown[]): Promise<boolean | null> => true) }))
+vi.mock('@/lib/ads/a47-pays-remake', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  workspaceForA47Pays: mockWorkspaceForA47Pays,
+}))
 vi.mock('@/lib/ai/ai-video-providers', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   submitSeedance2Job: vi.fn(async () => 'task-1'),
@@ -226,6 +231,23 @@ describe('who may have a start A47 pays for', () => {
     expect(db.rpcs).toEqual([])
     expect(db.tables.ai_video_generations).toEqual([])
     expect(submitSeedance2Job).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2470: an automation on an A47-paid workspace starts free for a non-staff owner, after the payer is read again', async () => {
+    db.tables.publishers[0].is_staff = false
+    mockWorkspaceForA47Pays.mockResolvedValueOnce(true)
+    expect((await runPublisherVideoPost(request(), USER, { a47Pays: true, a47PaysWorkspaceId: 'ws-1' })).status).toBe(202)
+    expect(mockWorkspaceForA47Pays).toHaveBeenCalledWith(expect.anything(), 'ws-1', USER)
+    expect(db.money()).toEqual([])
+    expect(video(db).credit_cost).toBe(0)
+    expect((db.tables.media_generation_requests[0].settings as Row).a47PaidCents).toBeGreaterThan(0)
+  })
+
+  it.each([[false, 403], [null, 503]] as const)('ENG-2470: a workspace A47 no longer pays for (%s) starts nothing, staff or not', async (answer, status) => {
+    mockWorkspaceForA47Pays.mockResolvedValueOnce(answer)
+    expect((await runPublisherVideoPost(request(), USER, { a47Pays: true, a47PaysWorkspaceId: 'ws-1' })).status).toBe(status)
+    expect(db.rpcs).toEqual([])
+    expect(db.tables.ai_video_generations).toEqual([])
   })
 
   it.each(['unreadable', 'no row'])('staff unknown (%s): nothing starts and nothing is charged', async (why) => {

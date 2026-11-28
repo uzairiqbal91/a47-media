@@ -61,6 +61,7 @@ import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
 import { saveProductReference } from '@/lib/mcp/product-reference'
 import { reelModeRefusal, type ActorLookup } from '@/lib/mcp/reel-mode'
 import { urlSafeToFetch } from '@/lib/net/safe-fetch'
+import type { VideoStartServerOptions } from '@/lib/ads/a47-pays-remake'
 import { startVideo } from '@/lib/mcp/start-media'
 import { guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
@@ -117,7 +118,7 @@ type BrandRead = (publisherId: string, workspaceId: string | null) => Promise<Ad
 type StartOne = (
   publisherId: string,
   input: McpVideoStartInput,
-  extra?: { forceAdCopyrightWorkspaceId?: string; guestOwnAccount?: boolean },
+  extra?: { forceAdCopyrightWorkspaceId?: string } & VideoStartServerOptions,
 ) => Promise<MediaLinkResult>
 type SaveCaptions = (
   publisherId: string,
@@ -572,6 +573,12 @@ export async function makeAd(
   publisherId: string,
   input: MakeAdInput,
   deps: MakeAdDeps = {},
+  /**
+   * ENG-2470: set by our own code only (an ad automation on an A47-paid workspace), never from tool
+   * input. `a47Pays` starts each video without charging the person; the video route re-reads who pays
+   * for `a47PaysWorkspaceId`.
+   */
+  server: Pick<VideoStartServerOptions, 'a47Pays' | 'a47PaysWorkspaceId'> = {},
 ): Promise<MediaLinkResult> {
   const forceRequested = productLinkRequestsAdVideoFail(input.productUrl)
   const productUrl = stripAdVideoForceFailQuery(input.productUrl)
@@ -801,10 +808,12 @@ export async function makeAd(
   }[] = []
   // ENG-2365: only the person's own chat call may start a guest's ad. An automation's run never does.
   const ownAccount = input.fromChat === true && guestOwnAccountEnabled()
-  const startOptions = forceWorkspaceId || ownAccount
+  const a47Pays = server.a47Pays === true
+  const startOptions = forceWorkspaceId || ownAccount || a47Pays
     ? {
         ...(forceWorkspaceId ? { forceAdCopyrightWorkspaceId: forceWorkspaceId } : {}),
         ...(ownAccount ? { guestOwnAccount: true } : {}),
+        ...(a47Pays ? { a47Pays: true, ...(server.a47PaysWorkspaceId ? { a47PaysWorkspaceId: server.a47PaysWorkspaceId } : {}) } : {}),
       }
     : undefined
   for (const [index, video] of charge.inputs.entries()) {

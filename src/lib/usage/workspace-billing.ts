@@ -245,9 +245,25 @@ export function adAutomationUsageDedupeKey(idempotencyKey: string | null | undef
   return `ad-auto.${match[1]}.${match[2]}`
 }
 
+/** ENG-2470: a story automation's run key (`story-auto.{id}.{stamp}`) is the claim key itself. */
+const STORY_AUTOMATION_USAGE_KEY = /^story-auto\.[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\..+$/i
+
 /**
- * ENG-2217: an A47-paid ad run records a positive workspace_usage_events row and moves no
- * client balance (chargeTo is null). When that video fails, mark the row reversed once.
+ * The workspace_usage_events keys an automation video's claim key can stand for. A story stamp may
+ * itself end in `:00`, so a trailing `:{slot}` is tried both kept and dropped; only the run's own key
+ * has a row.
+ */
+export function automationUsageDedupeKeys(idempotencyKey: string | null | undefined): string[] {
+  const ad = adAutomationUsageDedupeKey(idempotencyKey)
+  if (ad) return [ad]
+  if (!idempotencyKey || !STORY_AUTOMATION_USAGE_KEY.test(idempotencyKey)) return []
+  const withoutSlot = idempotencyKey.replace(/:\d+$/, '')
+  return withoutSlot !== idempotencyKey ? [idempotencyKey, withoutSlot] : [idempotencyKey]
+}
+
+/**
+ * ENG-2217: an A47-paid ad (ENG-2470: or story) run records a positive workspace_usage_events row and
+ * moves no client balance (chargeTo is null). When that video fails, mark the row reversed once.
  * The cents stay non-negative; the table forbids a negative offset. A second call matches
  * no row because reversed_at is already set. Client-paid runs have no such row.
  */
@@ -271,15 +287,15 @@ export async function reverseA47AdAutomationUsage(
       console.error('[workspace-billing] ad usage reversal could not read the claim:', requestError.message)
       return false
     }
-    const dedupeKey = adAutomationUsageDedupeKey(
+    const dedupeKeys = automationUsageDedupeKeys(
       (request as { idempotency_key?: string | null } | null)?.idempotency_key,
     )
-    if (!dedupeKey) return false
+    if (dedupeKeys.length === 0) return false
     const { data, error } = await service
       .from('workspace_usage_events')
       .update({ reversed_at: new Date().toISOString() })
       .eq('workspace_id', input.workspaceId)
-      .eq('dedupe_key', dedupeKey)
+      .in('dedupe_key', dedupeKeys)
       .eq('paid_by', 'a47')
       .is('reversed_at', null)
       .select('id')
@@ -514,6 +530,30 @@ export async function chargeAgentTool(
   if (charge.status === 'out_of_usage') return { ok: false, reason: 'out_of_usage', error: outOfUsageMessage(billing) }
   if (charge.status === 'error') return { ok: false, reason: 'charge_failed', error: 'The usage charge failed — try again.' }
   return { ok: true, charge }
+}
+
+/**
+ * ENG-2469 — an A47-paid agent tool that was given back in full (a chat Reel plan turned down, expired
+ * or failed before anything was made) cost A47 nothing: its `tool:{dedupeId}` record is marked reversed,
+ * once. A client-paid charge has its credit refund instead and is left alone. A record, never a gate:
+ * a failed write is logged.
+ */
+export async function reverseA47AgentToolRecord(
+  service: SupabaseClient,
+  input: { workspaceId: string; dedupeId: string },
+): Promise<void> {
+  try { // rpc-trycatch-ok: a record, never a gate — { error } checked below; try guards a network throw
+    const { error } = await service
+      .from('workspace_usage_events')
+      .update({ reversed_at: new Date().toISOString() })
+      .eq('workspace_id', input.workspaceId)
+      .eq('dedupe_key', `tool:${input.dedupeId}`)
+      .eq('paid_by', 'a47')
+      .is('reversed_at', null)
+    if (error) console.error('[workspace-billing] usage record not reversed:', error.message)
+  } catch (error) {
+    console.error('[workspace-billing] usage record not reversed:', error)
+  }
 }
 
 /**
