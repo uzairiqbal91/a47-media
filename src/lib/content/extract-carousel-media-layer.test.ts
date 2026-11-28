@@ -393,6 +393,33 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'unavailable' })
   })
 
+  it('ENG-2440 — asked about the brand\'s product, the same probe call says where it is; a missing, null or bad box costs nothing else', async () => {
+    const can = { product: 'orange "Kettle & Co"\ncold brew can' }
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ photoreal: true, product_box: { x: 0.35, y: 0.3, width: 0.3, height: 0.58 } }))
+    expect(await probeCarouselSlideMedia(await uniform(), can)).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1, photoreal: true, productBox: { x: 0.35, y: 0.3, width: 0.3, height: 0.58 } })
+    expect(mocks.callOpenRouterVision).toHaveBeenCalledTimes(1)
+    const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
+    expect(system).toContain('PRODUCT_BOX: the box of the product "orange Kettle & Co cold brew can" in the picture')
+    expect(system).toContain('never the hand or person holding it')
+    expect(shape).toContain('"product_box":{"x":0,"y":0,"width":1,"height":1}|null')
+    // On Gemini's 0–1000 grid; and a box running past the slide's edge is cut at it.
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ product_box: { x: 350, y: 300, width: 300, height: 800 } }))
+    expect(await probeCarouselSlideMedia(await uniform(), can)).toMatchObject({ productBox: { x: 0.35, y: 0.3, width: 0.3, height: 0.7 } })
+    for (const productBox of [null, undefined, { x: 0.2 }, { x: 0, y: 51, width: 100, height: 48.6 }, 'the can', { x: 1, y: 300, width: 400, height: 500 }]) {
+      mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ photoreal: true, product_box: productBox }))
+      const probe = await probeCarouselSlideMedia(await uniform(), can)
+      expect(probe, JSON.stringify(productBox)).toMatchObject({ status: 'found', photoreal: true })
+      expect(probe).not.toHaveProperty('productBox')
+    }
+    // Not asked about a product: not asked for its box, and none is kept.
+    mocks.callOpenRouterVision.mockClear()
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ product_box: { x: 0.35, y: 0.3, width: 0.3, height: 0.58 } }))
+    expect(await probeCarouselSlideMedia(await uniform())).not.toHaveProperty('productBox')
+    const [plain, , plainShape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
+    expect(plain).not.toContain('PRODUCT_BOX')
+    expect(plainShape).not.toContain('product_box')
+  })
+
   it('the layer recovery is not asked whether its picture is photoreal', async () => {
     mocks.callOpenRouterVision.mockResolvedValue(JSON.stringify({ found: false, box: { x: 0, y: 0, width: 0, height: 0 } }))
     const clean = await uniform()
@@ -403,6 +430,7 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     expect(shape).not.toContain('photoreal')
     expect(shape).not.toContain('signage')
     expect(shape).not.toContain('buildings')
+    expect(shape).not.toContain('product_box')
   })
 })
 

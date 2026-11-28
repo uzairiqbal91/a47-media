@@ -461,6 +461,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'slide_words_hard_to_read', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'Some words on one slide are hard to read against the picture behind them — have a look before it publishes.' },
   // ENG-2376 — the stamped logo covers words of the copy, and no clear place was found for it.
   { qaCode: 'logo_over_words', hold: HELD_REASONS.logoOverWords, carouselOnly: true, message: 'The logo covers some words on one slide, and we did not find a clear place to move it to — have a look before it publishes.' },
+  // ENG-2440 — the stamped logo sits on the brand's product, and no clear place was found for it.
+  { qaCode: 'logo_over_product', hold: HELD_REASONS.logoOverProduct, carouselOnly: true, message: 'The logo sits on your product on one slide, and we did not find a clear place to move it to — have a look before it publishes.' },
   // ENG-2330 (Andre, 27 Nov) — a product slide whose product no saved photo shows is painted with none: a person fixes it.
   { qaCode: 'brand_product_not_shown', hold: HELD_REASONS.brandProductNotShown, carouselOnly: true, message: 'One slide is about a product of yours that none of your saved product photos shows, so it shows no product — add a photo of it in Brand Setup or change the slide before it publishes.' },
   { qaCode: 'painted_text_mismatch', hold: HELD_REASONS.paintedWordsMismatch, carouselOnly: true, message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },

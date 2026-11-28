@@ -64,7 +64,36 @@ const candidateSchema = z.object({
   writing: z.boolean().nullable().optional(),
   /** ENG-2233, probe mode only: all the lettering in the picture is a thing's own real logo, badge or name. */
   own_mark: z.boolean().nullable().optional(),
+  /** ENG-2440, probe mode with a product only: the product's box; read on its own (`productBoxOf`), so a bad one never costs the read. */
+  product_box: z.unknown().optional(),
 }).strict()
+
+const unitBoxSchema = z.object({
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  width: z.number().positive().max(1),
+  height: z.number().positive().max(1),
+})
+
+/** ENG-2440 — a box side this short (of the slide), once cut at its edge, is no box. */
+const MIN_PRODUCT_BOX_SIDE = 0.01
+
+/** ENG-2440 — the product box the probe gave, cut at the slide's edge and rounded; none when absent, null, unreadable or a sliver. PURE. */
+function productBoxOf(box: unknown): CarouselCleanPlateBox | undefined {
+  const parsed = unitBoxSchema.safeParse(thousandthsBoxToUnit(box))
+  if (!parsed.success) return undefined
+  const round = (value: number) => Number(value.toFixed(4))
+  const { x, y } = parsed.data
+  const width = Math.min(parsed.data.width, 1 - x)
+  const height = Math.min(parsed.data.height, 1 - y)
+  if (width < MIN_PRODUCT_BOX_SIDE || height < MIN_PRODUCT_BOX_SIDE) return undefined
+  return { x: round(x), y: round(y), width: round(width), height: round(height) }
+}
+
+/** ENG-2440 — the product's name as the probe is told it: one plain line, no quotes. PURE. */
+function productNameLine(name: string): string {
+  return name.replace(/["\\\s]+/g, ' ').trim().slice(0, 120)
+}
 
 export interface CarouselPrimaryMediaCandidate {
   box: CarouselCleanPlateBox
@@ -84,6 +113,8 @@ export interface CarouselPrimaryMediaCandidate {
   writing?: boolean
   /** ENG-2233, probe mode only: all its lettering is a thing's own real logo, badge or name. */
   ownMark?: boolean
+  /** ENG-2440, probe mode with a product only: the box of that product in the picture (see {@link probeProductBoxLine}). */
+  productBox?: CarouselCleanPlateBox
 }
 
 export type CarouselPrimaryMediaRecovery =
@@ -200,6 +231,18 @@ a logo and ALL of it is a product's, vehicle's or building's own real logo, badg
 is on that thing; false when it has none, or any other lettering.`
 
 /**
+ * ENG-2440 (Andre, 27 Nov: production Kettle & Co `61921b2f`, the logo badge stamped on the bottom of a painted can) — where
+ * the brand's product the painter drew is, so the stamped logo keeps off it. Asked only of a slide painted with one, in the
+ * same call as the rest of the probe: no extra call. The product, never the person holding it (review).
+ */
+function probeProductBoxLine(product: string): string {
+  return `
+And PRODUCT_BOX: the box of the product "${productNameLine(product)}" in the picture, tight round that product alone
+(never the hand or person holding it, its shadow or what it stands on), in the same full-slide coordinates; null
+when it is not in the picture.`
+}
+
+/**
  * ENG-2233 (Andre, 22 Nov) — what a PHOTOGRAPHIC-register AI picture (no real photo behind the slide) may not
  * show: people, and invented writing (a sign, billboard, caption, label or screen with words). The story's own
  * named subject — a product, vehicle, building, place or interior, its own real logo or name included — is
@@ -257,8 +300,9 @@ const PROBE_MAX_TOKENS = 2048
 
 async function detectPrimaryMedia(
   source: Buffer,
-  options: { probe?: boolean; timeoutMs?: number; attribution?: CostAttribution },
+  options: { probe?: boolean; timeoutMs?: number; attribution?: CostAttribution; product?: string },
 ): Promise<PrimaryMediaDetection> {
+  const product = options.probe && options.product?.trim() ? options.product : undefined
   const image = await sharp(source)
     .resize({ width: 768, height: 960, fit: 'inside', withoutEnlargement: true })
     .jpeg({ quality: 84 })
@@ -268,10 +312,10 @@ async function detectPrimaryMedia(
 could be separated as a rectangular movable image layer: an editorial photo, generated illustration,
 chart, screenshot, or document. Ignore the full-slide background, texture, grid, logo, typography,
 dividers, badges, and tiny decorative marks. Return normalized full-slide coordinates. Do not select a
-region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? `${PROBE_FULL_BLEED_LINE}${PROBE_PHOTOREAL_LINE}${PROBE_SUBJECT_LINE}` : ''}`,
+region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? `${PROBE_FULL_BLEED_LINE}${PROBE_PHOTOREAL_LINE}${PROBE_SUBJECT_LINE}${product ? probeProductBoxLine(product) : ''}` : ''}`,
     [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
     `Return exactly:
-{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,"people":true|false,"signage":true|false,"buildings":true|false,"writing":true|false,"own_mark":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
+{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? `"photoreal":true|false,"people":true|false,"signage":true|false,"buildings":true|false,"writing":true|false,"own_mark":true|false,${product ? '"product_box":{"x":0,"y":0,"width":1,"height":1}|null,' : ''}` : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
 If there is no separable primary visual, return found=false with a valid zero-confidence placeholder box.`,
     {
       model: GEMINI_FLASH_LATEST_MODEL,
@@ -292,6 +336,7 @@ If there is no separable primary visual, return found=false with a valid zero-co
   const parsed = candidateSchema.safeParse(options.probe && reply && typeof reply === 'object' ? { ...reply, box: thousandthsBoxToUnit(reply.box) } : reply)
   if (!parsed.success) return { kind: 'unreadable' }
   if (!parsed.data.found) return { kind: 'none' }
+  const productBox = product ? productBoxOf(parsed.data.product_box) : undefined
   return {
     kind: 'found',
     candidate: {
@@ -307,6 +352,7 @@ If there is no separable primary visual, return found=false with a valid zero-co
       ...(typeof parsed.data.buildings === 'boolean' ? { buildings: parsed.data.buildings } : {}),
       ...(typeof parsed.data.writing === 'boolean' ? { writing: parsed.data.writing } : {}),
       ...(typeof parsed.data.own_mark === 'boolean' ? { ownMark: parsed.data.own_mark } : {}),
+      ...(productBox ? { productBox } : {}),
     },
   }
 }
@@ -329,6 +375,8 @@ export type CarouselSlideMediaProbe =
       writing?: boolean
       /** ENG-2233 — all its lettering is a thing's own real logo, badge or name. Absent when the detector did not say. */
       ownMark?: boolean
+      /** ENG-2440 — the box (of the slide) of the product it was asked about. Absent when not asked, or none was given. */
+      productBox?: CarouselCleanPlateBox
     }
   | { status: 'none' }
   | { status: 'unavailable'; reason: string }
@@ -340,11 +388,12 @@ export type CarouselSlideMediaProbe =
  */
 export async function probeCarouselSlideMedia(
   source: Buffer,
-  options: { timeoutMs?: number; attribution?: CostAttribution } = {},
+  /** ENG-2440 — `product`: the brand's product the slide was painted with; its box is read too. */
+  options: { timeoutMs?: number; attribution?: CostAttribution; product?: string } = {},
 ): Promise<CarouselSlideMediaProbe> {
   if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'unavailable', reason: 'media detector not configured' }
   try {
-    const detection = await detectPrimaryMedia(source, { probe: true, timeoutMs: options.timeoutMs, ...(options.attribution ? { attribution: options.attribution } : {}) })
+    const detection = await detectPrimaryMedia(source, { probe: true, timeoutMs: options.timeoutMs, ...(options.attribution ? { attribution: options.attribution } : {}), ...(options.product ? { product: options.product } : {}) })
     if (detection.kind === 'unreadable') return { status: 'unavailable', reason: 'media detector reply could not be read' }
     if (detection.kind === 'none') return { status: 'none' }
     const { candidate } = detection
@@ -359,6 +408,7 @@ export async function probeCarouselSlideMedia(
       ...(candidate.buildings !== undefined ? { buildings: candidate.buildings } : {}),
       ...(candidate.writing !== undefined ? { writing: candidate.writing } : {}),
       ...(candidate.ownMark !== undefined ? { ownMark: candidate.ownMark } : {}),
+      ...(candidate.productBox ? { productBox: candidate.productBox } : {}),
     }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
