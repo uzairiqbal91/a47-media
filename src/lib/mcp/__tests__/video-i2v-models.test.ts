@@ -137,6 +137,20 @@ describe('quote (ENG-2453)', () => {
     })
   })
 
+  it('ENG-2462: notes an ignored ratio without changing the price or the body', async () => {
+    for (const [model, label] of [['wan3.0-i2v', 'Wan 3.0 I2V'], ['happyhorse-1.1-i2v', 'HappyHorse 1.1 I2V']]) {
+      const references = refs([FIRST, 'first_frame'])
+      const options = await mapped(model, references)
+      const plain = prepareMcpVideoQuote({ prompt: 'p', model, references }, options)
+      const shaped = prepareMcpVideoQuote({ prompt: 'p', model, ratio: '9:16', references }, options)
+      if (!plain.ok || !shaped.ok) throw new Error('expected both quotes')
+      expect(plain.note).toBeUndefined()
+      expect(shaped.note).toBe(`${label} makes the video in your photo's shape, so the 9:16 you asked for is ignored.`)
+      expect(shaped.usageCents).toBe(plain.usageCents)
+      expect(shaped.body).toEqual(plain.body)
+    }
+  })
+
   it('quotes HappyHorse 1.1 I2V and refuses a last frame for it', async () => {
     const references = refs([FIRST, 'first_frame'])
     const quote = prepareMcpVideoQuote(

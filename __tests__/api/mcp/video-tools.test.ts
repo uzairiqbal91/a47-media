@@ -912,6 +912,86 @@ describe('chat photo on start_video', () => {
     expect(missing).toEqual({ text: PHOTO_WAITING, error: true })
     delete process.env.SUPABASE_SERVICE_ROLE_KEY
   })
+
+  // ENG-2462: Wan 3.0 I2V and HappyHorse 1.1 I2V have no shape choice, so an asked ratio is
+  // dropped. The quote and the start say so; the price and what is sent stay the same.
+  describe('a ratio on an image-to-video model (ENG-2462)', () => {
+    const ignored = (label: string, ratio: string) =>
+      `${label} makes the video in your photo's shape, so the ${ratio} you asked for is ignored.`
+
+    it('notes the ignored ratio in estimate_video_cost and the start_video quote, at the same price', async () => {
+      for (const [model, label] of [['wan3.0-i2v', 'Wan 3.0 I2V'], ['happyhorse-1.1-i2v', 'HappyHorse 1.1 I2V']]) {
+        const plain = await estimateVideoCost(PUBLISHER_ID, { prompt: 'animate this', model, photo: CHAT_PHOTO })
+        expect(plain.error).toBeUndefined()
+        expect(plain.text).toMatch(/^This would use .*confirmedUsageCents: \d+\.$/)
+        expect(plain.text).not.toContain('ignored')
+
+        const shaped = await estimateVideoCost(PUBLISHER_ID, { prompt: 'animate this', model, ratio: '9:16', photo: CHAT_PHOTO })
+        expect(shaped.error).toBeUndefined()
+        expect(shaped.text).toBe(`${plain.text}\n${ignored(label, '9:16')}`)
+
+        const quoted = await startVideo(PUBLISHER_ID, { prompt: 'animate this', model, ratio: '9:16', photo: CHAT_PHOTO })
+        expect(quoted.error).toBeUndefined()
+        expect(quoted.text).toMatch(/Say yes to start it\. confirmedUsageCents: \d+\.\n/)
+        expect(quoted.text.endsWith(ignored(label, '9:16'))).toBe(true)
+      }
+      expect(saveChatPhotoFromHost).not.toHaveBeenCalled()
+      expect(runPublisherVideoPost).not.toHaveBeenCalled()
+    })
+
+    it('says so when the video starts and sends the same body and retry key as with no ratio', async () => {
+      ownedFrame()
+      vi.mocked(saveChatPhotoFromHost).mockResolvedValue({ ok: true, id: IMAGE_ID })
+      // A response body reads once, so each start gets its own.
+      vi.mocked(runPublisherVideoPost).mockImplementation(async () => NextResponse.json(
+        { ids: [VIDEO_ID], status: 'pending' },
+        { status: 202 },
+      ))
+      const estimate = await estimateVideoCost(PUBLISHER_ID, { prompt: 'animate this', model: 'wan3.0-i2v', photo: CHAT_PHOTO })
+      const cents = Number(/confirmedUsageCents: (\d+)/.exec(estimate.text)?.[1])
+      expect(cents).toBeGreaterThan(0)
+
+      const shaped = await startVideo(PUBLISHER_ID, {
+        prompt: 'animate this',
+        model: 'wan3.0-i2v',
+        ratio: '9:16',
+        photo: CHAT_PHOTO,
+        confirmedUsageCents: cents,
+      })
+      expect(shaped.error).toBeUndefined()
+      expect(shaped.text).toContain(`The card shows it when it is ready.\n${ignored('Wan 3.0 I2V', '9:16')}\n`)
+      const plain = await startVideo(PUBLISHER_ID, {
+        prompt: 'animate this',
+        model: 'wan3.0-i2v',
+        photo: CHAT_PHOTO,
+        confirmedUsageCents: cents,
+      })
+      expect(plain.error).toBeUndefined()
+      expect(plain.text).not.toContain('ignored')
+
+      expect(runPublisherVideoPost).toHaveBeenCalledTimes(2)
+      const [shapedBody, plainBody] = await Promise.all(
+        vi.mocked(runPublisherVideoPost).mock.calls.map((call) => call[0].json()),
+      )
+      expect(shapedBody.options.ratio).toBeUndefined()
+      expect(shapedBody.options.imgUrl).toContain(`mcp-ref-${IMAGE_ID}.png`)
+      expect(shapedBody.idempotencyKey).toMatch(new RegExp(`^${IMAGE_ID}:[0-9a-f]{16}$`))
+      expect(shapedBody).toEqual(plainBody)
+    })
+
+    it('adds no note for a model with a shape choice', async () => {
+      const input: McpVideoStartInput = { prompt: 'a red paper boat', model: 'seedance-2-5', ratio: '9:16' }
+      const quote = prepareMcpVideoQuote(input, {})
+      expect(quote.ok).toBe(true)
+      if (!quote.ok) return
+      expect(quote.note).toBeUndefined()
+      expect(quote.body.options).toMatchObject({ ratio: '9:16' })
+      const estimate = await estimateVideoCost(PUBLISHER_ID, input)
+      expect(estimate.text).toBe(`This would use ${quote.usageDollars}. confirmedUsageCents: ${quote.usageCents}.`)
+      const started = await startVideo(PUBLISHER_ID, input)
+      expect(started.text).toBe(`This would use ${quote.usageDollars}. Say yes to start it. confirmedUsageCents: ${quote.usageCents}.`)
+    })
+  })
 })
 
 describe('referenceChoice', () => {
