@@ -32,6 +32,8 @@ export async function publishReadyPost(input: {
   workspaceId: string
   actorUserId: string
   accountId: string
+  /** ENG-2414 — an API key called post_it: no person is in front of the post. */
+  machineActor: boolean
 }): Promise<PostItSettle> {
   if (input.post.kind === 'ad_video') return publishAd(input)
   return publishOutput(input)
@@ -42,6 +44,7 @@ async function publishOutput(input: {
   post: ReadyPost
   workspaceId: string
   actorUserId: string
+  machineActor: boolean
 }): Promise<PostItSettle> {
   const pictures = await picturesWait(input.service, input.post.id)
   if (pictures) return settleVendorPost({ submitted: 'refused', refusal: pictures })
@@ -54,6 +57,8 @@ async function publishOutput(input: {
     publisherUserId: input.actorUserId,
     postNow: true,
     reason: { kind: 'operator' },
+    // ENG-2414 — the publisher's own refusal for a piece held for a person check, read from the stored slides.
+    ...(input.machineActor ? { machineActor: true } : {}),
     // ENG-2213 — a piece that mirrors an ad has no caption of its own: post the ad's, as previewed.
     // Every other piece posts the caption the preview read with the publisher's own reader.
     // ENG-2325 — refused when that is no longer the caption it would post.

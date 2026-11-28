@@ -44,6 +44,8 @@ import {
   type McpToolActor,
 } from '@/lib/mcp/tool-access'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { AI_PERSON_LIKENESS_CODE, PERSON_CHECK_SHOWS } from '@/lib/content/no-photo-picture-subject'
+import { NAMED_PERSON_PAGE_PORTRAIT, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
 import {
   captionArgument,
   captionPlaceholderRefusal,
@@ -86,6 +88,13 @@ export type ReadyPost = {
   personShortName?: true
   /** ENG-2444 — a slide's portrait was found by its page's caption, not confirmed from the photo (`named_person_page_portrait`). */
   personPagePortrait?: true
+  /** ENG-2466 — an ad video's stored check: which checks failed, or passed with a warning. */
+  aiCheckNote?: string
+}
+
+/** ENG-2466 — the warning under the AI score: an ad's own check line, else the low-score note. */
+export function postScoreNote(post: Pick<ReadyPost, 'aiScore' | 'aiCheckNote'>): string | null {
+  return post.aiCheckNote ?? postItScoreNote(post.aiScore)
 }
 
 /** ENG-2231 — said on the preview of a post whose slide shows an AI likeness of a real person. */
@@ -96,6 +105,19 @@ export const POST_IT_PERSON_PORTRAIT_LINE = 'The photo on one slide is a portrai
 export const POST_IT_PERSON_SHORT_NAME_LINE = 'The photo on one slide was found under a shorter form of the person\'s name. Check it really is them before you say yes.'
 /** ENG-2444 — said on the preview of a post whose slide shows a portrait only its own page names. */
 export const POST_IT_PERSON_PAGE_PORTRAIT_LINE = 'The photo on one slide is a portrait found by its page\'s caption, not confirmed from the photo itself. Check it really is them before you say yes.'
+
+/**
+ * ENG-2414 — an API key never posts a piece held for a person check (every `PERSON_CHECK_CODES` code), the
+ * same rule and words as publishContentOutputHeadless's `machineActor` refusal. Null when nothing is held.
+ */
+export function apiKeyPersonCheckRefusal(post: ReadyPost): string | null {
+  const code = post.personLikeness ? AI_PERSON_LIKENESS_CODE
+    : post.personPortrait ? NAMED_PERSON_PORTRAIT
+      : post.personShortName ? PERSON_NAMED_BY_SHORT_NAME
+        : post.personPagePortrait ? NAMED_PERSON_PAGE_PORTRAIT : null
+  if (!code) return null
+  return `This post shows ${PERSON_CHECK_SHOWS[code]}. A person must check it and post it from A47. Nothing was posted.`
+}
 
 export type ChannelAccount = {
   platform: string
@@ -220,6 +242,8 @@ export type PostItPublisher = {
     workspaceId: string
     actorUserId: string
     accountId: string
+    /** ENG-2414 — the call came with an API key: no person is in front of the post. */
+    machineActor: boolean
   }): Promise<PostItSettle>
 }
 
@@ -230,7 +254,11 @@ export type PostItToolResult = {
   _meta?: Record<string, unknown>
 }
 
-type Actor = { publisherId: string; canSpend: boolean }
+/**
+ * `viaApiKey` (ENG-2414): set from the server's own sign-in record, never from the request. Only a person
+ * signed in through OAuth (the A47 connector in Claude) is false; an API key, or anything unknown, is true.
+ */
+type Actor = { publisherId: string; canSpend: boolean; viaApiKey?: boolean }
 
 export type PostItDeps = {
   toolActor?: McpToolActor
@@ -393,12 +421,15 @@ async function listReady(
     const score = post.aiScore == null ? POST_IT_SCORE_UNCHECKED : `AI score: ${Math.round(post.aiScore)}`
     const slides = dedupeCarouselSlides(post.mediaUrls)
     const media = mediaPreviewLines(slides.urls, slides.notes, post.mediaKind).join('\n')
+    const held = actor.viaApiKey === true ? apiKeyPersonCheckRefusal(post) : null
     return [
       `${index + 1}. ${post.brandName}`,
       `post_id: ${post.id}`,
       post.caption.trim() || POST_IT_CAPTION_NEEDED,
       media,
       score,
+      ...(post.aiCheckNote ? [post.aiCheckNote] : []),
+      ...(held ? [held] : []),
       `Created: ${post.createdAt}`,
     ].join('\n')
   })
@@ -432,6 +463,9 @@ async function preview(
   const store = deps.store!
   const found = await store.loadPost(workspace.workspaceId, postId.data)
   if (!found) return noteResult(textResult('That post is not waiting.'), workspace.line)
+  // ENG-2414 — no preview, so no approval an API key could confirm.
+  const held = actor.viaApiKey === true ? apiKeyPersonCheckRefusal(found) : null
+  if (held) return noteResult(textResult(held), workspace.line)
   const instagram = await store.instagram(workspace.workspaceId)
   if (instagram === 'missing') {
     return noteResult(textResult('Connect Instagram on this brand first. Nothing was posted.'), workspace.line)
@@ -481,6 +515,7 @@ async function preview(
     mediaKind: post.mediaKind,
     picturesAlreadyFeedFrame: post.picturesAlreadyFeedFrame === true,
     aiScore: ready.aiScore,
+    scoreNote: postScoreNote(ready),
     postedToday: stats.count,
     dailyCap: cap,
   })
@@ -502,7 +537,7 @@ async function preview(
     mediaUrls: opened.displayUrls,
     mediaKind: post.mediaKind,
     aiScore: post.aiScore,
-    scoreNote: postItScoreNote(post.aiScore),
+    scoreNote: postScoreNote(post),
     postedToday: stats.count,
     dailyCap: cap,
     approvalId: approval.id,
@@ -583,6 +618,9 @@ async function confirmPost(
   }
   const post = await store.loadPost(workspace.workspaceId, existing.targetId)
   if (!post) return textResult(postItFailed('That post is not waiting.'))
+  // ENG-2414 — before the claim, so a refused key uses none of today's cap. The publisher refuses it too.
+  const held = actor.viaApiKey === true ? apiKeyPersonCheckRefusal(post) : null
+  if (held) return textResult(postItFailed(held))
   const instagram = await store.instagram(workspace.workspaceId)
   if (instagram === 'missing') return textResult(postItFailed('Instagram is not connected.'))
   if (instagram === 'many') return textResult(postItFailed('This brand has more than one Instagram account.'))
@@ -638,6 +676,7 @@ async function confirmPost(
       workspaceId: workspace.workspaceId,
       actorUserId: actor.publisherId,
       accountId: instagram.accountId,
+      machineActor: actor.viaApiKey === true,
     })
   } catch (error) {
     console.error('[api/mcp] post_it publish failed', error instanceof Error ? error.message : 'unknown')
@@ -674,7 +713,7 @@ function previewCard(
     mediaUrls: post.mediaUrls,
     mediaKind: post.mediaKind,
     aiScore: post.aiScore,
-    scoreNote: postItScoreNote(post.aiScore),
+    scoreNote: postScoreNote(post),
     postedToday,
     dailyCap,
     approvalId,
@@ -698,7 +737,7 @@ async function outcomeResult(record: ApprovalRecord, line: string | null, deps: 
     mediaUrls: post?.mediaUrls ?? [],
     mediaKind: post?.mediaKind ?? 'image',
     aiScore: post?.aiScore ?? null,
-    scoreNote: post ? postItScoreNote(post.aiScore) : null,
+    scoreNote: post ? postScoreNote(post) : null,
     postedToday: stats?.count ?? 0,
     dailyCap: stats ? deps.dailyCap ?? postItDailyCap() : 0,
     approvalId: record.id,

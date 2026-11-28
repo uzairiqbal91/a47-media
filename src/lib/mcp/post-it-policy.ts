@@ -94,6 +94,48 @@ export function postItScoreNote(score: number | null): string | null {
   return null
 }
 
+/** ENG-2466 — what post_it shows for an ad video's stored check: a pass is 100, a fail 0, as for any other piece. */
+export type AdCheckReading = { score: number; note: string | null; checkedAt: number }
+
+/**
+ * ENG-2466 — reads one stored ad check. Both places keep `{ text, data }`, with the check_ad result in `data`
+ * (`overall` pass or fail, each check pass, warn, fail or skipped): `ad_auto_checks.result` as JSON, and
+ * `check_ad_quotes.result_text` as a `{"v":1,...}` string. A few early rows of the latter hold `data` itself.
+ * Anything else (plain text, a check that could not run) is null: "not checked yet" rather than a guess.
+ */
+export function adCheckReading(stored: unknown, checkedAt: unknown): AdCheckReading | null {
+  let record = stored
+  if (typeof record === 'string') {
+    if (!record.startsWith('{')) return null
+    try { record = JSON.parse(record) } catch { return null }
+  }
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return null
+  const outer = record as { data?: unknown }
+  const data = (outer.data && typeof outer.data === 'object' ? outer.data : record) as { overall?: unknown; checks?: unknown }
+  if (data.overall !== 'pass' && data.overall !== 'fail') return null
+  const checks = Array.isArray(data.checks) ? data.checks as Array<{ check?: unknown; status?: unknown }> : []
+  const named = (status: string) => checks
+    .filter((check) => check?.status === status && typeof check.check === 'string' && check.check.trim())
+    .map((check) => String(check.check).trim())
+  const at = typeof checkedAt === 'string' ? Date.parse(checkedAt) : NaN
+  const when = Number.isFinite(at) ? at : 0
+  if (data.overall === 'fail') {
+    const failed = named('fail')
+    return { score: 0, note: `The ad check failed${failed.length > 0 ? `: ${failed.join(', ')}` : ''}. Worth a look before posting.`, checkedAt: when }
+  }
+  const warned = named('warn')
+  if (warned.length === 0) return { score: 100, note: null, checkedAt: when }
+  const count = warned.length === 1 ? 'a warning' : `${warned.length} warnings`
+  return { score: 100, note: `The ad check passed with ${count}: ${warned.join(', ')}.`, checkedAt: when }
+}
+
+/** ENG-2466 — the newer of two readings (a person's check_ad run, the automatic check). */
+export function newerAdCheck(a: AdCheckReading | null | undefined, b: AdCheckReading | null | undefined): AdCheckReading | null {
+  if (!a) return b ?? null
+  if (!b) return a
+  return b.checkedAt > a.checkedAt ? b : a
+}
+
 export function postItFailed(reason: string): string {
   const clean = reason.replace(/uploading/gi, 'waiting').replace(/\s+/g, ' ').trim()
   return `Failed: ${clean || 'The post did not go out.'}`
@@ -252,6 +294,8 @@ export type PostItPreviewCopy = {
   mediaNotes?: readonly string[]
   mediaKind: 'image' | 'video'
   aiScore: number | null
+  /** ENG-2466 — an ad video's own check line (which checks failed or warned). Else the low-score note. */
+  scoreNote?: string | null
   postedToday: number
   dailyCap: number
   /** True when the stored pictures are already 4:5, so posting does not crop them. */
@@ -264,7 +308,7 @@ export function postItPreviewText(copy: PostItPreviewCopy): string {
   const score = copy.aiScore == null
     ? POST_IT_SCORE_UNCHECKED
     : `AI score: ${Math.round(copy.aiScore)}`
-  const note = postItScoreNote(copy.aiScore)
+  const note = copy.scoreNote ?? postItScoreNote(copy.aiScore)
   return [
     `${copy.brandName} · ${handle}`,
     copy.caption.trim(),

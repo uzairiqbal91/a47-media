@@ -31,6 +31,9 @@ import {
   POST_IT_READY_SHOW,
   POST_IT_REPLACED,
   scoreFromCheckPayload,
+  adCheckReading,
+  newerAdCheck,
+  type AdCheckReading,
   settleVendorPost,
   zonedDayStartIso,
   type PostItKind,
@@ -135,6 +138,62 @@ export function postItPersonChecks(codes: readonly string[] | undefined): Pick<R
     ...(codes?.includes(PERSON_NAMED_BY_SHORT_NAME) ? { personShortName: true as const } : {}),
     ...(codes?.includes(NAMED_PERSON_PAGE_PORTRAIT) ? { personPagePortrait: true as const } : {}),
   }
+}
+
+/** ENG-2466 — the AI score and check line an ad video shows, from its newest stored check. */
+function adScore(reading: AdCheckReading | undefined): Pick<ReadyPost, 'aiScore' | 'aiCheckNote'> {
+  if (!reading) return { aiScore: null }
+  return { aiScore: reading.score, ...(reading.note ? { aiCheckNote: reading.note } : {}) }
+}
+
+/**
+ * ENG-2466 — each ad's newest check, and (ENG-2226) the ads held for claims that disagree.
+ * The result sits under `data` in both stores, so the old top-level read always found nothing:
+ * - `ad_auto_checks`: one row per ORIGINAL ad. Every run is kept in `results`, each naming the file it read
+ *   (`generationId`: the ad, or a remake on the row's `current_generation_id`), so each file gets its own.
+ * - `check_ad_quotes`: a person's check_ad run (`clip_id` is the ad's id; a `#reel` key is a Reel check, not this).
+ * A table that is not there yet, or a row nobody can read, is no check. The claims hold reads the row's latest
+ * result, as before.
+ */
+async function adChecks(service: SupabaseClient, ids: string[]): Promise<{ readings: Map<string, AdCheckReading>; blockedIds: Set<string> }> {
+  const readings = new Map<string, AdCheckReading>()
+  const blockedIds = new Set<string>()
+  const keep = (id: string, reading: AdCheckReading | null) => {
+    const newer = newerAdCheck(readings.get(id), reading)
+    if (newer) readings.set(id, newer)
+  }
+  const wanted = new Set(ids)
+  for (let index = 0; index < ids.length; index += ID_CHUNK) {
+    const chunk = ids.slice(index, index + ID_CHUNK)
+    const [originals, remade, manual] = await Promise.all([
+      service.from('ad_auto_checks').select('generation_id, current_generation_id, result, results').in('generation_id', chunk),
+      service.from('ad_auto_checks').select('generation_id, current_generation_id, result, results').in('current_generation_id', chunk),
+      service.from('check_ad_quotes').select('clip_id, clip_path, result_text, created_at')
+        .in('clip_id', chunk).eq('clip_kind', 'media').eq('state', 'done'),
+    ])
+    for (const read of [originals, remade, manual]) {
+      if (read.error && !missingTable(read.error)) throw new Error(read.error.message)
+    }
+    for (const row of [...(originals.data ?? []), ...(remade.data ?? [])]) {
+      const item = row as { generation_id?: string; result?: unknown; results?: unknown }
+      if (!item.generation_id) continue
+      if (wanted.has(item.generation_id) && claimsBlockedResult(item.result)) blockedIds.add(item.generation_id)
+      const runs = [...(Array.isArray(item.results) ? item.results : []), item.result]
+      for (const run of runs) {
+        const stored = run as { generationId?: unknown; checkedAt?: unknown } | null
+        if (!stored || typeof stored !== 'object') continue
+        const file = typeof stored.generationId === 'string' ? stored.generationId : item.generation_id
+        if (wanted.has(file)) keep(file, adCheckReading(stored, stored.checkedAt))
+      }
+    }
+    for (const row of manual.data ?? []) {
+      const item = row as { clip_id?: string; clip_path?: unknown; result_text?: unknown; created_at?: unknown }
+      if (!item.clip_id || !wanted.has(item.clip_id)) continue
+      if (typeof item.clip_path === 'string' && item.clip_path.endsWith('#reel')) continue
+      keep(item.clip_id, adCheckReading(item.result_text, item.created_at))
+    }
+  }
+  return { readings, blockedIds }
 }
 
 export function createPostItStore(service: SupabaseClient): PostItStore {
@@ -463,22 +522,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     }
     const ids = rows.map((row) => String(row.id))
     const busy = await instagramBusy(ids, 'creator_video_social_posts', 'generation_id')
-    const scores = new Map<string, number | null>()
-    const blockedIds = new Set<string>()
-    for (let index = 0; index < ids.length; index += ID_CHUNK) {
-      const chunk = ids.slice(index, index + ID_CHUNK)
-      const { data: checks, error: checkError } = await service
-        .from('ad_auto_checks')
-        .select('generation_id, result')
-        .in('generation_id', chunk)
-      if (checkError && !missingTable(checkError)) throw new Error(checkError.message)
-      for (const row of checks ?? []) {
-        const item = row as { generation_id?: string; result?: unknown }
-        if (!item.generation_id) continue
-        scores.set(item.generation_id, scoreFromCheckPayload(item.result))
-        if (claimsBlockedResult(item.result)) blockedIds.add(item.generation_id)
-      }
-    }
+    const { readings, blockedIds } = await adChecks(service, ids)
     const captions = await adPostCaptions(service, rows.map((row) => ({ id: String(row.id), options: row.options })))
     const posts: ReadyPost[] = []
     let skipped = 0
@@ -522,7 +566,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         caption,
         mediaUrls,
         mediaKind: 'video',
-        aiScore: scores.get(id) ?? null,
+        ...adScore(readings.get(id)),
         createdAt: typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString(),
         version: postItContentVersion({ kind: 'ad_video', id, caption, mediaUrls }),
       })
@@ -692,13 +736,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     const videoUrl = typeof row.video_url === 'string' ? row.video_url.trim() : ''
     const source = videoUrl || providerUrl
     const captions = await adPostCaptions(service, [{ id, options: row.options }])
-    const { data: check, error: checkError } = await service
-      .from('ad_auto_checks')
-      .select('result')
-      .eq('generation_id', id)
-      .limit(1)
-      .maybeSingle()
-    if (checkError && !missingTable(checkError)) throw new Error(checkError.message)
+    const { readings } = await adChecks(service, [id])
     const caption = captions.get(id) ?? ''
     const mediaUrls = source ? [source] : []
     return {
@@ -708,7 +746,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       caption,
       mediaUrls,
       mediaKind: 'video',
-      aiScore: checkError || !check ? null : scoreFromCheckPayload((check as { result?: unknown }).result),
+      ...adScore(readings.get(id)),
       createdAt: typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString(),
       version: postItContentVersion({ kind: 'ad_video', id, caption, mediaUrls }),
     }

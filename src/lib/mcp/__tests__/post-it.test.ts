@@ -102,8 +102,9 @@ function makePost(partial: Partial<ReadyPost> = {}): ReadyPost {
   return post
 }
 
-function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace?: PostItDeps['pickWorkspace']; serviceClient?: PostItDeps['serviceClient'] }) {
+function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace?: PostItDeps['pickWorkspace']; serviceClient?: PostItDeps['serviceClient']; viaApiKey?: boolean }) {
   let posts = [makePost()]
+  let viaApiKey = options?.viaApiKey
   const channels: ChannelAccount[] = [
     { platform: 'instagram', handle: 'northtea', connected: true, accountId: 'acct-1' },
   ]
@@ -308,8 +309,8 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
     },
   }
 
-  async function call(name: 'list_channels' | 'list_ready_posts' | 'post_it' | 'get_post_status' | 'skip_post', args: Record<string, unknown> = {}, actorId = PUBLISHER) {
-    return runPostItTool(name, { workspace_id: WORKSPACE, ...args }, { publisherId: actorId, canSpend: false }, {
+  function deps(): PostItDeps {
+    return {
       toolActor: { role: options?.role ?? 'staff' },
       store,
       publisher,
@@ -318,11 +319,18 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
       prepareMedia: async (post) => prepareImpl(post),
       pickWorkspace: options?.pickWorkspace,
       serviceClient: options?.serviceClient,
-    })
+    }
+  }
+
+  async function call(name: 'list_channels' | 'list_ready_posts' | 'post_it' | 'get_post_status' | 'skip_post', args: Record<string, unknown> = {}, actorId = PUBLISHER) {
+    const actor = { publisherId: actorId, canSpend: false, ...(viaApiKey === undefined ? {} : { viaApiKey }) }
+    return runPostItTool(name, { workspace_id: WORKSPACE, ...args }, actor, deps())
   }
 
   return {
     call,
+    deps,
+    setViaApiKey(next: boolean | undefined) { viaApiKey = next },
     channels,
     approvals,
     setPosts(next: ReadyPost[]) { posts = next },
@@ -502,6 +510,82 @@ describe('post_it rules', () => {
     box.setPosts([makePost({ personPortrait: true })])
     const preview = await box.call('post_it', { post_id: POST })
     expect(preview.content[0]?.text).toContain(POST_IT_PERSON_PORTRAIT_LINE)
+  })
+
+  describe('ENG-2414 — an API key never posts a piece held for a person check', () => {
+    const HELD: Array<[keyof ReadyPost, string]> = [
+      ['personLikeness', 'This post shows an AI-made image of a real person. A person must check it and post it from A47. Nothing was posted.'],
+      ['personPortrait', 'This post shows a portrait of a person, not a photo of the event. A person must check it and post it from A47. Nothing was posted.'],
+      ['personShortName', "This post shows a photo found under a shorter form of the person's name. A person must check it and post it from A47. Nothing was posted."],
+      ['personPagePortrait', "This post shows a portrait found by its page's caption, not confirmed from the photo itself. A person must check it and post it from A47. Nothing was posted."],
+    ]
+
+    it.each(HELD)('refuses the preview of a %s slide for an API key, with no approval to confirm', async (flag, words) => {
+      const box = harness({ viaApiKey: true })
+      box.setPublish(async () => ({ kind: 'live', url: 'https://www.instagram.com/p/no' }))
+      box.setPosts([makePost({ [flag]: true })])
+      const preview = await box.call('post_it', { post_id: POST })
+      expect(preview.content[0]?.text).toBe(words)
+      expect(preview.structuredContent).toBeUndefined()
+      expect(box.approvals.size).toBe(0)
+      const confirmed = await box.call('post_it', { post_id: POST, confirm: true })
+      expect(confirmed.content[0]?.text).toMatch(/^Failed: /)
+      expect(box.publishCalls()).toBe(0)
+      const list = await box.call('list_ready_posts')
+      expect(list.content[0]?.text).toContain(words)
+    })
+
+    it('refuses an API-key confirm of a preview a person opened, before the claim', async () => {
+      const box = harness()
+      box.setPublish(async () => ({ kind: 'live', url: 'https://www.instagram.com/p/no' }))
+      box.setPosts([makePost({ personShortName: true })])
+      const preview = await box.call('post_it', { post_id: POST })
+      expect(preview.content[0]?.text).toContain('Reply yes to post this')
+      box.setViaApiKey(true)
+      const confirmed = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalIdFrom(preview) })
+      expect(confirmed.content[0]?.text).toBe(`Failed: ${HELD[2]![1]}`)
+      expect(box.publishCalls()).toBe(0)
+      expect(box.approvals.get(approvalIdFrom(preview))?.consumedAt).toBeNull()
+    })
+
+    it('leaves a staff person signed in to the app unchanged, and tells the publisher who is posting', async () => {
+      const seen: boolean[] = []
+      const person = harness({ viaApiKey: false })
+      person.setPublish(async (input) => { seen.push(input.machineActor); return { kind: 'live', url: 'https://www.instagram.com/p/yes' } })
+      person.setPosts([makePost({ personLikeness: true })])
+      const preview = await person.call('post_it', { post_id: POST })
+      expect(preview.content[0]?.text).toContain(POST_IT_PERSON_LIKENESS_LINE)
+      const confirmed = await person.call('post_it', { post_id: POST, confirm: true, approval_id: approvalIdFrom(preview) })
+      expect(confirmed.content[0]?.text).toBe('https://www.instagram.com/p/yes')
+      expect((await person.call('list_ready_posts')).content[0]?.text).not.toContain('A person must check it')
+
+      const key = harness({ viaApiKey: true })
+      key.setPublish(async (input) => { seen.push(input.machineActor); return { kind: 'live', url: 'https://www.instagram.com/p/plain' } })
+      const plain = await key.call('post_it', { post_id: POST })
+      const sent = await key.call('post_it', { post_id: POST, confirm: true, approval_id: approvalIdFrom(plain) })
+      expect(sent.content[0]?.text).toBe('https://www.instagram.com/p/plain')
+      expect(seen).toEqual([false, true])
+    })
+
+    it('reads the API key from the server sign-in record: only OAuth is a person', async () => {
+      const handlers = new Map<string, (args: Record<string, unknown>, ctx: unknown) => Promise<PostItToolResult>>()
+      const server = {
+        registerTool(name: string, _config: unknown, handler: (args: Record<string, unknown>, ctx: unknown) => Promise<PostItToolResult>) {
+          handlers.set(name, handler)
+        },
+        registerResource: () => undefined,
+      } as unknown as PostItToolServer
+      const box = harness()
+      box.setPosts([makePost({ personPortrait: true })])
+      registerPostItTools(server, { actorFromAuth: () => ({ publisherId: PUBLISHER, canSpend: false }) }, box.deps())
+      const postIt = handlers.get('post_it')!
+      const asKey = await postIt({ workspace_id: WORKSPACE, post_id: POST }, { http: { authInfo: { token: 't', clientId: PUBLISHER, scopes: [], extra: { publisherId: PUBLISHER, authMethod: 'api_key' } } } })
+      expect(asKey.content[0]?.text).toBe(HELD[1]![1])
+      const unknown = await postIt({ workspace_id: WORKSPACE, post_id: POST }, { http: { authInfo: { token: 't', clientId: PUBLISHER, scopes: [], extra: { publisherId: PUBLISHER } } } })
+      expect(unknown.content[0]?.text).toBe(HELD[1]![1])
+      const asPerson = await postIt({ workspace_id: WORKSPACE, post_id: POST }, { http: { authInfo: { token: 't', clientId: PUBLISHER, scopes: [], extra: { publisherId: PUBLISHER, authMethod: 'oauth' } } } })
+      expect(asPerson.content[0]?.text).toContain(POST_IT_PERSON_PORTRAIT_LINE)
+    })
   })
 
   it('does not post without an approval id', async () => {
