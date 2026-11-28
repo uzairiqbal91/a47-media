@@ -35,7 +35,7 @@ import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
-  GEMINI_VIDEO_MODEL,
+  GEMINI_VIDEO_CUT_MODEL,
   OPENROUTER_PROVIDER_GOOGLE_VERTEX,
   callOpenRouterVideoDetailed,
   parseAIResponse,
@@ -631,7 +631,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
     let completion: OpenRouterCompletion
     try {
       completion = await call(system, { base64: video.toString('base64'), mimeType: 'video/mp4' }, correction ? `${userText}\n${correction}` : userText, {
-        model: GEMINI_VIDEO_MODEL,
+        model: GEMINI_VIDEO_CUT_MODEL,
         provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
         maxTokens: 6_000,
         reasoning: { effort: 'low' },

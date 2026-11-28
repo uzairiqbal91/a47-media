@@ -209,7 +209,8 @@ describe('watchReel — one call, charged to the client, retried once', () => {
     const call = vi.fn(async () => reply(WATCHED))
     const out = await watchReel(params(call))
     expect(call).toHaveBeenCalledTimes(1)
-    expect((call.mock.calls[0] as unknown[])[3]).toMatchObject({ workspaceId: 'ws-1', tag: 'reel.watch' })
+    // ENG-2464 — the reel window is a cut: Gemini Hydrogen, not the watching model.
+    expect((call.mock.calls[0] as unknown[])[3]).toMatchObject({ workspaceId: 'ws-1', tag: 'reel.watch', model: 'google/gemini-4-hydrogen' })
     expect(recordMock).toHaveBeenCalledWith({}, expect.objectContaining({ workspaceId: 'ws-1', operation: 'reel_watch' }))
     expect(out.costRefs).toEqual([{ provider: 'openrouter', externalId: 'gen-1', costUsd: 0.006, recorded: true }])
     expect(out.window.trimChecked).toBe(true)
