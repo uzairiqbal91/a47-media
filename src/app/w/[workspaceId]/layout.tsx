@@ -243,8 +243,9 @@ export default async function WorkspaceLayout({
                     with h-full and keep their own internal scroll, so they never double-scroll here.
                     ENG-507 — a plain box, not a `<main>`: the shell's own `<main>` already holds the tabs,
                     the chat and this column, and a second one inside it handed screen readers and text
-                    extraction the Feed as the page's main content instead of the conversation. */}
-                <div className="flex-1 min-h-0 overflow-y-auto mobile-nav-clearance empty:hidden">
+                    extraction the Feed as the page's main content instead of the conversation.
+                    `workspace-page-column` is what the Brand Book's print stylesheet releases. */}
+                <div className="workspace-page-column flex-1 min-h-0 overflow-y-auto mobile-nav-clearance empty:hidden">
                   {waitingForLive ? (
                     <div className="mx-auto max-w-lg space-y-3 p-8">
                       <h1 className="font-heading text-lg font-semibold text-foreground">

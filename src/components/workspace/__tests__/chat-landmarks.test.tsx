@@ -46,9 +46,13 @@ describe('one <main>, and it holds the chat', () => {
     const layout = source('src/app/w/[workspaceId]/layout.tsx')
     expect(layout).not.toMatch(/^\s*<main[\s>]/m)
     // The page column keeps its classes, so nothing moves.
-    expect(layout).toContain('<div className="flex-1 min-h-0 overflow-y-auto mobile-nav-clearance empty:hidden">')
+    expect(layout).toContain('<div className="workspace-page-column flex-1 min-h-0 overflow-y-auto mobile-nav-clearance empty:hidden">')
     expect(layout).toContain('<MissionControlFrame')
     expect(source('src/components/mission-control/MissionControlFrame.tsx')).toContain('<AppShell')
     expect(source('src/components/shell/app-shell.tsx')).toMatch(/<main\s+id="main-content"/)
+  })
+
+  it('the Brand Book still prints whole: its print stylesheet releases the page column (review)', () => {
+    expect(source('src/components/workspace/brand/print.css')).toContain('body.brand-book-print-mode .workspace-page-column {')
   })
 })

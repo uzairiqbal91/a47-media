@@ -24,7 +24,10 @@ export function plainReplyText(markdown: string): string {
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^\s{0,3}(?:#{1,6}|>+|[-*+])\s+/gm, '')
-    .replace(/\*\*|__|~~|`+|\*(?=\S)|(?<=\S)\*/g, '')
+    // Emphasis only where its marks pair round words: `__init__`, `2*3` and `my_brand_page` stay.
+    .replace(/(\*\*|~~)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+    .replace(/(?<![\p{L}\p{N}_*])([*_])(?=[^\s*_])(.+?)(?<=[^\s*_])\1(?![\p{L}\p{N}_*])/gu, '$2')
+    .replace(/`+/g, '')
     .replace(/\|/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -50,13 +53,13 @@ export function useAgentReplyAnnouncement(params: {
   resetKey: string
 }): string {
   const { messages, streaming, loading, resetKey } = params
-  const [announcement, setAnnouncement] = useState('')
+  const [announcement, setAnnouncement] = useState({ text: '', count: 0 })
   // Undefined: this chat's starting point is not taken yet (it is taken once its history has loaded).
   const lastRef = useRef<{ id: string; text: string } | null | undefined>(undefined)
 
   useEffect(() => {
     lastRef.current = undefined
-    setAnnouncement('')
+    setAnnouncement((current) => ({ text: '', count: current.count }))
   }, [resetKey])
 
   useEffect(() => {
@@ -75,8 +78,10 @@ export function useAgentReplyAnnouncement(params: {
       return
     }
     lastRef.current = latest
-    setAnnouncement(`Agent replied: ${latest.text}`)
+    // Review: the same words twice ("Done.") must still change the live region, or nothing is read the second time.
+    setAnnouncement((current) => ({ text: `Agent replied: ${latest.text}`, count: current.count + 1 }))
   }, [messages, streaming, loading, resetKey])
 
-  return announcement
+  // An unseen no-break space on every other reply: each one changes the region's text.
+  return announcement.text ? `${announcement.text}${announcement.count % 2 === 0 ? '\u00a0' : ''}` : ''
 }
