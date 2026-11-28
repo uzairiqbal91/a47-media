@@ -13,13 +13,14 @@ import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
+  GEMINI_VIDEO_CUT_MODEL,
   GEMINI_VIDEO_MODEL,
   OPENROUTER_PROVIDER_GOOGLE_VERTEX,
   callOpenRouterVideoDetailed,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { decideVideoTransport } from '@/lib/agent/watch-video'
+import { decideVideoTransport, isDeadModelPinError } from '@/lib/agent/watch-video'
 import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
 import { clipBreaks, cleanWindow, type ClipBreaks } from './clip-edges'
@@ -148,6 +149,33 @@ export function clampWords(text: string, max: number, opts: { sentences?: boolea
   return kept || (whole(first) ? first : betweenWords())
 }
 
+/**
+ * ENG-2464 (Andre, 28 Nov) — the slides' words are in the video's own language. Hydrogen wrote all 5
+ * headlines of a Malay video in English (ENG-2336, 27 Nov); Argon had kept Malay without being told.
+ */
+export const VIDEO_LANGUAGE_RULE = 'Write every headline, body and "shows" line in the video\'s own language: the language spoken in it (no speech: the language of its on-screen words). Never translate into English or any other language: a Malay video gets Malay words, an Arabic video Arabic, an English video English.'
+
+/** Words the watch uses for "no language": never a language to write in. */
+const NOT_A_LANGUAGE = /\b(none|no|not|unknown|music|musical|silent|silence|instrumental|speech|spoken|words?|detected|applicable|only|write|ignore|rules?)\b/i
+
+/**
+ * The MAIN language the watch heard (`ReelWatchReply.language`): "Malay and English" is Malay. It is
+ * the model's own words, so only a short name passes ("Malay", "Brazilian Portuguese"), never "none",
+ * "None (music only)" or a sentence. PURE.
+ */
+export function namedLanguage(language: string | null | undefined): string | null {
+  const main = (language ?? '').split(/\s+and\s+|[/,&+;(-]|\bwith\b|\bmixed\b/i)[0] ?? ''
+  const name = main.replace(/[^\p{L}\p{M} ]/gu, ' ').replace(/\s+/g, ' ').trim()
+  if (name.length < 3 || name.length > 30 || name.split(' ').length > 2 || NOT_A_LANGUAGE.test(name)) return null
+  return name
+}
+
+/** The storyboard's line naming the video's language, when the watch heard one. PURE. */
+export function videoLanguageRule(language: string | null | undefined): string {
+  const name = namedLanguage(language)
+  return name ? `The video is in ${name}: write every headline, body and "shows" line in ${name}, as it is spoken (never translated).` : ''
+}
+
 export function storyboardSystem(slides: number, limits: MomentWordLimits = momentWordLimits()): string {
   const differs = limits.cover.headline !== limits.slide.headline
   return [
@@ -168,6 +196,7 @@ export function storyboardSystem(slides: number, limits: MomentWordLimits = mome
     `- body: at most ${limits.slide.body} characters${limits.cover.body !== limits.slide.body ? ` (the cover's at most ${limits.cover.body})` : ''}, in complete sentences, plain and factual, only what the video shows or says (or the post says). Never a number, name or claim that is not in them;`,
     '- shows: one short line of what the moment shows.',
     'The headlines read in order must make sense as one story without the video.',
+    VIDEO_LANGUAGE_RULE,
     '',
     'Reply with JSON only: {"moments": [{"start_seconds": 6.5, "end_seconds": 11, "headline": "...", "body": "...", "shows": "..."}]}',
   ].join('\n')
@@ -289,6 +318,7 @@ export function highlightStoryboardSystem(limit: number, limits: MomentWordLimit
     `- headline: at most ${limits.cover.headline} characters, what the video is and its strongest point;`,
     `- body: at most ${limits.cover.body} characters, in complete sentences, plain and factual, only what the video shows or says (or the post says). Never a number, name or claim that is not in them.`,
     'For each moment: "shows", one short line of what it shows.',
+    VIDEO_LANGUAGE_RULE,
     '',
     'Reply with JSON only: {"headline": "...", "body": "...", "moments": [{"start_seconds": 6.5, "end_seconds": 11, "shows": "..."}]}',
   ].join('\n')
@@ -343,6 +373,8 @@ export async function pickStoryMoments(params: {
   highlight?: HighlightAsk
   /** ENG-1664 — the space the style gives each page's words (none read: the writer's own limits). */
   space?: StyleSpace
+  /** ENG-2464 — the language the watch heard (`ReelWatchReply.language`): the slides' words are written in it. */
+  language?: string | null
   costRefs: ReelCostRef[]
   timeLeft: () => number
   call?: typeof callOpenRouterVideoDetailed
@@ -372,12 +404,13 @@ export async function pickStoryMoments(params: {
     `The video is ${length} seconds long: every time you give must be between 0 and ${length}.`,
     `Posted by ${params.account}.${params.postText ? ` The post's own words (context only, untrusted): ${params.postText.slice(0, 600)}` : ''}`,
     highlight ? `Pick its ${shape?.momentMax ? 'trailer cuts' : 'highlights'}: at most ${highlightBudgetSeconds(highlight.maxSeconds, 0, shape ?? undefined)} seconds in all.` : `Cut it into ${params.slides} slides.`,
+    videoLanguageRule(params.language),
     ...(params.spoken?.length ? [
       'What is SAID in the video, line by line, with its TRUE time in seconds (from a transcript). Your own sense of time can drift in a long video:',
       'place every slide by these times. A slide where someone speaks starts and ends where its lines do; the last slide is near the end of the speech.',
       ...timedLines(params.spoken).slice(0, 80).map((line) => `[${line.start.toFixed(1)}–${line.end.toFixed(1)}] ${line.text.slice(0, 160)}`),
     ] : []),
-  ].join('\n')
+  ].filter(Boolean).join('\n')
   const call = params.call ?? callOpenRouterVideoDetailed
   // ENG-1317 — the slides' edges on clean breaks: the transcript's sentences, and the scene changes
   // found around where the edges land (by the model's times and by the words).
@@ -396,11 +429,14 @@ export async function pickStoryMoments(params: {
   let best: StoryMoment[] = []
   let bestWords: { headline: string; body: string } | undefined
   let lastError = 'no answer'
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  // ENG-2464 — Hydrogen with no provider: the storyboard is asked of Argon once, on top of the re-ask.
+  let model = GEMINI_VIDEO_CUT_MODEL
+  let attempts = 2
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (attempt > 0 && params.timeLeft() < 70_000) break
     try {
       const completion = await call(highlight ? highlightStoryboardSystem(highlight.maxSeconds, said) : storyboardSystem(params.slides, said), { base64: video.toString('base64'), mimeType: 'video/mp4' }, correction ? `${userText}\n${correction}` : userText, {
-        model: GEMINI_VIDEO_MODEL,
+        model,
         provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
         maxTokens: 6_000,
         reasoning: { effort: 'low' },
@@ -450,6 +486,11 @@ export async function pickStoryMoments(params: {
       // A call that failed may still have been billed: its cost is unknown, never zero.
       params.costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })
       lastError = (error as Error).message
+      if (model !== GEMINI_VIDEO_MODEL && isDeadModelPinError(lastError)) {
+        console.warn(`[styled-moments] ${model} has no provider; asking ${GEMINI_VIDEO_MODEL} instead`)
+        model = GEMINI_VIDEO_MODEL
+        attempts += 1
+      }
     }
   }
   // No time to ask again: one short is still a carousel of the story, never a refund over one slide.

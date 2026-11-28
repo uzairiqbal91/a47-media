@@ -49,7 +49,7 @@ import { REEL_MAX_SOURCE_SECONDS, burnedInWordRows, ownTextShowing, showsBurnedI
 import { ownTextBandShares } from './morning-kit'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
-import { clampWords, pickStoryMoments } from './styled-moments'
+import { clampWords, namedLanguage, pickStoryMoments } from './styled-moments'
 import { huntTalk } from './styled-talk-hunt'
 import { highlightReelPage, highlightShape } from './highlight-reel'
 import { sourceKindOf } from '@/lib/content/official-account'
@@ -1415,7 +1415,10 @@ async function huntMoments(p: {
       from_seconds: band.from_seconds ?? null, to_seconds: band.to_seconds ?? null,
       ...(typeof band.top === 'number' && typeof band.bottom === 'number' ? { top: band.top, bottom: band.bottom } : {}),
     }))
-    request = { ...request, moments: { ...m, base, subtitles, seconds } }
+    // ENG-2464 — the language the watch heard: the storyboard writes the slides' words in it.
+    const heardLanguage = (watched.analysis as { language?: unknown }).language
+    const language = namedLanguage(typeof heardLanguage === 'string' ? heardLanguage : null)
+    request = { ...request, moments: { ...m, base, subtitles, seconds, ...(language ? { language } : {}) } }
     local = { path: watched.local.path, bytes: (await stat(watched.local.path)).size }
     if (timeLeft() < STORYBOARD_NEEDS_MS) {
       // The storyboard gets a slot of its own: the kept video is on the row once this saves.
@@ -1457,6 +1460,7 @@ async function huntMoments(p: {
     ...(moments.highlight ? { highlight: { maxSeconds: moments.highlight.maxSeconds, ...(moments.highlight.trailer ? { trailer: true } : {}) } } : {}),
     // ENG-1664 — the slides' words written to the space this style gives them.
     space: await styleSpaceFor(service, row.client_workspace_id, request.format, request.styleRef),
+    ...(moments.language ? { language: moments.language } : {}),
   })
   if ('failed' in picked) return failStyled(service, row, `The video could not be cut into ${moments.highlight ? 'highlights' : 'slides'}: ${picked.failed}.`, costRefs, request)
   const { ownSubtitles: _whole, ownSubtitleRows: _wholeRows, ...clip } = base

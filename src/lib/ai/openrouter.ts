@@ -43,6 +43,15 @@ export const IMAGE_AUTO_ROUTER_MODEL = 'google/gemini-3.1-flash-lite'
 // from long-form video; ~3× the cost), the agent's watch_video tool and style learning (Andre, same
 // day). Re-measured on a long YouTube video before the switch (see the PR).
 export const GEMINI_VIDEO_MODEL = 'google/gemini-4-argon'
+// ENG-2464 (Andre, 28 Nov) — CUTTING a short video runs on Gemini 4 Hydrogen: the reel window
+// (`watchReel`) and the one-video carousel and highlight storyboard (`pickStoryMoments`). ENG-2336
+// (Ken, 27 Nov, 8 videos × those 3 jobs through the real code): no failures, as with Argon, tighter
+// edges, the same speed, ~45% cheaper once Argon's price doubles on 1 Dec. It wrote English headlines
+// on a Malay video, so the storyboard now names the video's language (`videoLanguageRule`).
+// Watching (`watch_video`), ad checks, style learning and long YouTube cuts stay on Argon above.
+// Gemini 4 Neon is banned on our OpenRouter organisation (403), so it is not an option. Should
+// Hydrogen lose its provider the same way, both cuts ask Argon instead (`isDeadModelPinError`).
+export const GEMINI_VIDEO_CUT_MODEL = 'google/gemini-4-hydrogen'
 // Used ONLY when OpenRouter reports the pinned model has no provider ("No allowed providers" /
 // "No endpoints found") — the dead-pin failure class that took `gemini-2.0-flash-001` down
 // silently. Never on a 404 that means the VIDEO is unavailable.
