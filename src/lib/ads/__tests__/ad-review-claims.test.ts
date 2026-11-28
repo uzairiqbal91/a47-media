@@ -129,7 +129,8 @@ describe('the question', () => {
 
   it('leaves the Reel question word for word', () => {
     expect(REEL_REVIEW_SYSTEM).not.toContain('"claims"')
-    expect(REEL_REVIEW_PROMPT_HASH).toBe('4aa1917a550c')
+    // `23b51f600c55` since the step-order line in the shared visual rule (ENG-2226 gap 1); claims never changes it.
+    expect(REEL_REVIEW_PROMPT_HASH).toBe('23b51f600c55')
   })
 })
 
