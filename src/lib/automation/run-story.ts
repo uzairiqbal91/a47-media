@@ -493,7 +493,8 @@ export async function executeStoryAutomation(
       generationId,
       workspaceId: input.workspaceId,
       title: episode.title,
-      ...(typeof input.fields.durationSec === 'number' ? { durationSec: input.fields.durationSec } : {}),
+      // The clip's real length (15 s when none is saved), so the card says "30-second video".
+      durationSec: videoOptions.duration,
     })
     brandSaved = true
   } catch (error) {

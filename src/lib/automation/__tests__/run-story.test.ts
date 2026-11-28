@@ -95,7 +95,8 @@ describe('executeStoryAutomation', () => {
       name: 'Tiny Crew',
       publisherId: PUBLISHER,
       claimedAt: CLAIMED,
-      fields: baseFields,
+      // No saved length (as on staging's Fern & Flint): the clip is 15 s and the card must say so.
+      fields: { ...baseFields, durationSec: null },
     }, {
       startVideo,
       chooseBrand: async () => ({ ok: true, workspaceId: WS, name: 'Wick & Key' }),
@@ -190,6 +191,7 @@ describe('executeStoryAutomation', () => {
     const startArg = (startVideo.mock.calls[0] as unknown as [string, Record<string, unknown>])[1]
     expect(startArg.model).toBe('seedance-2-5')
     expect(startArg.ratio).toBe('9:16')
+    expect(startArg.duration).toBe(15)
     expect(startArg.confirmedUsageCents).toBe(450)
     expect(String(startArg.prompt)).toContain('Episode title: The Missing Note')
     expect(String(startArg.prompt)).toContain('Reed opens a drawer')
