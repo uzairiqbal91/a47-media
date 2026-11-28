@@ -20,7 +20,7 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
   fetchUsableSourcePhoto: (...args: unknown[]) => photoMock(...args),
 }))
 
-import { assignCarouselImages, assignmentsShown, extendCarouselImageMatch, matchCarouselImages, provenanceForMatcher, readingsOf, settlePagePortraits } from './carousel-image-matcher'
+import { assignCarouselImages, assignmentsShown, extendCarouselImageMatch, matchCarouselImages, provenanceForMatcher, objectTextOf, settlePagePortraits } from './carousel-image-matcher'
 import { deriveCarouselSubjectRequirements } from './carousel-subject-requirement'
 
 beforeEach(() => {
@@ -154,10 +154,17 @@ describe('matchCarouselImages vision boundary', () => {
       visionMock.mockResolvedValue(reply({ entities: ['Rupa', 'Disco Jazz'], object_text: ['RUPA', 'DISCO JAZZ'] }))
       const result = await run()
       expect(rupaRequirement[0].kind).toBe('named_person')
-      expect(result.analyses[0]).toMatchObject({ entities: [], objectText: ['Rupa', 'Disco Jazz'] })
+      expect(result.analyses[0]).toMatchObject({ entities: ['Rupa', 'Disco Jazz'], objectText: ['Rupa', 'Disco Jazz'] })
       expect(result.gateResults[0].reasonCodes).not.toContain('depicts_different_person_than_named')
-      // Nothing read off the frame names her either: no confirmation from the album's lettering.
+      // Nothing read off the frame names her either: still no photo of her, as a frame with no name read off it.
       expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+    })
+
+    it('reads the cover lettering written as one string the same way', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Rupa', 'Disco Jazz'], object_text: ['RUPA — DISCO JAZZ'] }))
+      const result = await run()
+      expect(result.analyses[0].objectText).toEqual(['Rupa', 'Disco Jazz'])
+      expect(result.gateResults[0].reasonCodes).toEqual(['identity_evidence_unavailable'])
     })
 
     it('was refused as a different person before (the same reading with no object_text)', async () => {
@@ -173,11 +180,17 @@ describe('matchCarouselImages vision boundary', () => {
       expect(result.assignments).toHaveLength(1)
     })
 
-    it('still refuses a face it recognises as someone else, her name on a poster behind them notwithstanding', async () => {
-      visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle', 'Rupa Biswas Sen', 'Disco Jazz'], object_text: ['Rupa Biswas Sen', 'Disco Jazz'] }))
+    it('still refuses a face it recognises as someone else, holding a record', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle', 'Disco Jazz'], object_text: ['Disco Jazz'] }))
       const result = await run()
-      expect(result.analyses[0].entities).toEqual(['Asha Bhosle'])
       expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['depicts_different_person_than_named'] })
+      expect(result.assignments).toEqual([])
+    })
+
+    it('never places someone whose own name is on the record they hold (review: a face and a cover, one name)', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle'], object_text: ['ASHA BHOSLE'] }))
+      const result = await run()
+      expect(result.gateResults[0].passed).toBe(false)
       expect(result.assignments).toEqual([])
     })
 
@@ -186,18 +199,22 @@ describe('matchCarouselImages vision boundary', () => {
         visionMock.mockResolvedValue(reply({ entities: ['Asha Bhosle'], object_text: objectText }))
         const result = await run()
         expect(result.status).toBe('matched')
-        expect(result.analyses[0].entities).toEqual(['Asha Bhosle'])
         expect(result.analyses[0].objectText).toBeUndefined()
         expect(result.gateResults[0].reasonCodes).toEqual(['depicts_different_person_than_named'])
       }
     })
 
-    it('readingsOf compares names whatever their case, accents or punctuation', () => {
-      expect(readingsOf(['RUPA', 'Rupa Biswas Sen'], ['Rupa'])).toEqual({ entities: ['Rupa Biswas Sen'], objectText: ['RUPA'] })
-      expect(readingsOf(['Beyoncé'], ['BEYONCE'])).toEqual({ entities: [], objectText: ['Beyoncé'] })
-      expect(readingsOf(['Disco-Jazz'], ['Disco Jazz'])).toEqual({ entities: [], objectText: ['Disco-Jazz'] })
-      expect(readingsOf(['Rupa'], [])).toEqual({ entities: ['Rupa'] })
-      expect(readingsOf(['Rupa'], ['', '  '])).toEqual({ entities: ['Rupa'] })
+    it('objectTextOf matches whole words, whatever their case, Latin accents or punctuation', () => {
+      expect(objectTextOf(['RUPA', 'Rupa Biswas Sen'], ['Rupa'])).toEqual(['RUPA'])
+      expect(objectTextOf(['Beyoncé'], ['BEYONCE'])).toEqual(['Beyoncé'])
+      expect(objectTextOf(['Disco-Jazz', 'Rupa'], ['RUPA — DISCO JAZZ'])).toEqual(['Disco-Jazz', 'Rupa'])
+      // Whole words, in their order: "Rup" is not "Rupa", and "Jazz Disco" is not "DISCO JAZZ".
+      expect(objectTextOf(['Rup', 'Jazz Disco'], ['RUPA DISCO JAZZ'])).toEqual([])
+      expect(objectTextOf(['Rupa'], [])).toEqual([])
+      expect(objectTextOf(['Rupa'], ['', '  '])).toEqual([])
+      // Review: a Bengali or Devanagari vowel sign is part of the name, never stripped.
+      expect(objectTextOf(['रूपा'], ['रपा'])).toEqual([])
+      expect(objectTextOf(['রূপা'], ['রূপা'])).toEqual(['রূপা'])
     })
   })
 

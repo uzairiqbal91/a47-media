@@ -1880,6 +1880,8 @@ export function evaluateCarouselSubjectGate(input: {
   /** Undefined when the matcher produced no analysis for this candidate. */
   analysis?: {
     entities: string[]
+    /** ENG-2471 — of `entities`, the names read only off an object in the frame (an album cover, a poster, a sign, a shirt). */
+    objectText?: string[]
     subjects: string[]
     /** Reported by the vision matcher: does the frame show a recognizable individual at all? */
     depictsIdentifiablePeople: boolean
@@ -2058,6 +2060,10 @@ export function evaluateCarouselSubjectGate(input: {
               : settle(false, 'identity_evidence_unavailable')
     }
     if (protectedPeople.length > 0 && requirement.kind === 'named_person') {
+      // ENG-2471 — every name read off the frame is lettering on an object in it ("Disco Jazz" on the record Rupa Biswas
+      // Sen holds, staging 28 Nov): no one else is shown, but no name of the person either. Still refused, as unread.
+      const onObjects = new Set(input.analysis.objectText ?? [])
+      if (detectedPeople.every((name) => onObjects.has(name))) return settle(false, 'identity_evidence_unavailable')
       // The copy names a person and the frame shows a name that is not theirs. The substitution
       // this gate exists to stop, and worth its own code — it is not merely "unrelated".
       return settle(false, 'depicts_different_person_than_named')

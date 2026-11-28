@@ -110,12 +110,11 @@ export interface CarouselImageAnalysis {
   candidateId: string
   visualSummary: string
   subjects: string[]
-  /** Names read or recognised in the frame, less those read only off an object in it ({@link objectText}). */
   entities: string[]
   /**
-   * ENG-2471 — names the matcher read only as words printed on an object in the scene (an album cover, a poster, a sign, a
-   * shirt), left out of `entities`: they say nothing of who is in the frame. Staging, 28 Nov: "RUPA" on the record Rupa
-   * Biswas Sen holds was read as another person's name. Absent when none.
+   * ENG-2471 — of `entities`, the names the matcher read only as words printed on an object in the scene (an album cover,
+   * a poster, a sign, a shirt), which alone never make the frame "a different person" (the subject gate). Staging, 28 Nov:
+   * the title "Disco Jazz" on the record Rupa Biswas Sen holds. Absent when none.
    */
   objectText?: string[]
   /** Whether the frame shows a recognizable individual at all — the subject gate's first question. */
@@ -531,21 +530,22 @@ function portraitSourceOf(candidate: CarouselImageCandidate, slideText: string, 
   return { text, anotherOccasion: !candidate.id.startsWith(VERIFIED_SOURCE_IMAGE_ID_PREFIX) && sourceIsAnotherOccasion(text, slideText, new Date().getUTCFullYear(), anyTime) }
 }
 
-/** A name as compared with another reading: case, accents, spaces and punctuation aside. */
-const nameKey = (name: string) => name.normalize('NFKD').toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+/** A name's words as compared with another reading: case, punctuation and Latin accents aside (an Indic vowel sign stays). */
+const nameWords = (name: string) => name.normalize('NFKD').replace(/(\p{Script=Latin})\p{Mn}+/gu, '$1').normalize('NFC')
+  .toLocaleLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean)
 
 /**
- * ENG-2471 — a frame's readings for the identity checks: the names read off it, less those the matcher read only as words on
- * an object in it (`object_text`: an album cover, a poster, a sign, a shirt), kept apart. A name on an object is no evidence
- * of who is shown, either way: never another person (staging, 28 Nov: "RUPA" on the record Rupa Biswas Sen holds), nor
- * the slide's. A face the matcher recognises stays in `entities`, so a photo of someone else is still refused. PURE.
+ * ENG-2471 — the names read off a frame that the matcher says it read only as words printed on an object in it
+ * (`object_text`: an album cover, a poster, a sign, a shirt): each a name of `entities` whose words stand together in one
+ * `object_text` entry ("Disco Jazz" in "RUPA — DISCO JAZZ"). An `object_text` name it did not list among its readings is
+ * nothing. PURE.
  */
-export function readingsOf(entities: string[], objectText: string[] = []): { entities: string[]; objectText?: string[] } {
-  const onObjects = new Set(objectText.map(nameKey).filter(Boolean))
-  if (onObjects.size === 0) return { entities }
-  const kept = entities.filter((name) => !onObjects.has(nameKey(name)))
-  const dropped = entities.filter((name) => onObjects.has(nameKey(name)))
-  return { entities: kept, ...(dropped.length > 0 ? { objectText: dropped } : {}) }
+export function objectTextOf(entities: string[], objectText: string[] = []): string[] {
+  const printed = objectText.map((text) => ` ${nameWords(text).join(' ')} `).filter((text) => text.trim())
+  return entities.filter((name) => {
+    const words = nameWords(name)
+    return words.length > 0 && printed.some((text) => text.includes(` ${words.join(' ')} `))
+  })
 }
 
 /** A candidate's own words: its page's, its name, its file and page addresses. */
@@ -959,7 +959,8 @@ Return:
         candidateId: candidate.id,
         visualSummary: row.visual_summary,
         subjects: row.subjects,
-        ...readingsOf(row.entities, row.object_text),
+        entities: row.entities,
+        ...(objectTextOf(row.entities, row.object_text).length > 0 ? { objectText: objectTextOf(row.entities, row.object_text) } : {}),
         depictsIdentifiablePeople: row.depicts_identifiable_people,
         ...(typeof row.prominent_people === 'number' && row.prominent_people >= 0 ? { prominentPeople: Math.round(row.prominent_people) } : {}),
         textDensity: row.text_density,
@@ -1108,6 +1109,7 @@ function gateAndAssign(
         analysis: analysis
           ? {
               entities: analysis.entities,
+              ...(analysis.objectText ? { objectText: analysis.objectText } : {}),
               subjects: analysis.subjects,
               depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
               prominentPeople: analysis.prominentPeople,

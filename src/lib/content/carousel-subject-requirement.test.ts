@@ -1713,6 +1713,20 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
       expect(page('Rupa Biswas Sen, singer', both).reasonCodes).toEqual([NAMED_PERSON_PAGE_PORTRAIT])
     })
 
+    it('ENG-2471: lettering on an object is not someone else, and opens no pass either', () => {
+      // The Week's photo (staging, 28 Nov): Rupa Biswas Sen holding her record "RUPA — Disco Jazz", the title read as a name.
+      const cover = { ...headshot, entities: ['Disco Jazz'], objectText: ['Disco Jazz'] }
+      const herPage = { text: 'Rupa Biswas Sen, singer, at home in Kolkata', anotherOccasion: false }
+      expect(gate({ requirement: rupa, analysis: { ...headshot, entities: ['Disco Jazz'] }, portraitSource: herPage }).reasonCodes).toEqual(['depicts_different_person_than_named'])
+      expect(gate({ requirement: rupa, analysis: cover, portraitSource: herPage })).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+      // Not the page portrait, nor the own-video still, a frame with no name read off it would get.
+      expect(gate({ requirement: rupa, analysis: cover, sourceVideoStill: { pageText: 'Rupa Biswas Sen on Aaj Shanibar' } }).passed).toBe(false)
+      // A face it names as someone else is still that.
+      expect(gate({ requirement: rupa, analysis: { ...cover, entities: ['Asha Bhosle', 'Disco Jazz'] }, portraitSource: herPage }).reasonCodes).toEqual(['depicts_different_person_than_named'])
+      // A face it names as her is her, as before.
+      expect(gate({ requirement: rupa, analysis: { ...cover, entities: ['Rupa Biswas Sen', 'Disco Jazz'] }, score: { entityMatch: 0.9, sameEvent: false } }).reasonCodes).toEqual(['named_entity_confirmed'])
+    })
+
     it('a whole name running on into another name is someone else\'s (review)', () => {
       const adams = { ...rupa, personEntities: ['John Adams'], identityEntities: ['John Adams'], protectedEntities: ['John Adams'], storyEntities: ['John Adams'] }
       expect(page('John Adams Smith, musician', adams).passed).toBe(false)
