@@ -2031,6 +2031,16 @@ export function evaluateCarouselSubjectGate(input: {
 
   const storyPeople = identityNames(requirement.storyEntities, requirement.entityKinds)
   const frameShowsPeople = input.analysis.depictsIdentifiablePeople || detectedPeople.length > 0
+  // ENG-2478 (Andre, 30 Nov; production reel 4b2dd356) — the story's own article photo, of one person, whose page names one
+  // of the slide's people in full: the page's name wins over the matcher's face guess (`guesses`, lettering on objects
+  // left out), or its reading of no one. A guess of another of the story's people, or a second person, is no such photo.
+  const analysis = input.analysis
+  const articlePageWins = (guesses: string[]) => requirement.kind === 'named_person'
+    && protectedPeople.length > 0
+    && input.articlePage !== undefined
+    && analysis.prominentPeople === 1
+    && !guesses.some((name) => [...protectedPeople, ...storyPeople].some((person) => entityNamesAlign(person, [name])))
+    && articlePageNamesInFull(input.articlePage.words, input.articlePage.addresses, protectedPeople, storyPeople, slideWordsOf(requirement), storyThingNames(requirement)) !== undefined
   // ENG-1893 — the deck's own video names this slide's person: an unconfirmed face is let through, held.
   const ownVideoNamesPerson = requirement.kind === 'named_person'
     && input.sourceVideoStill !== undefined
@@ -2079,6 +2089,8 @@ export function evaluateCarouselSubjectGate(input: {
     // an unreadable face is missing evidence, not a proven substitution, and reporting it as the
     // latter would put a claim in the audit record that nothing established.
     if (detectedPeople.length === 0) {
+      // ENG-2478 — the story's own article photo its page names in full: nothing read off the frame says otherwise. Not held.
+      if (articlePageWins([])) return settle(true, ARTICLE_PAGE_NAMES_PERSON)
       // ENG-2444 — on a slide naming a person and no event: a plain portrait of one person, nothing read off it that could
       // be a name, the matcher sure it is a plain portrait, and its own source naming exactly one of the story's people,
       // one the slide names, never of another occasion. Placed last and held for a person's check.
@@ -2107,16 +2119,8 @@ export function evaluateCarouselSubjectGate(input: {
       // the person either. Still refused, under its own code.
       const onObjects = new Set(input.analysis.objectText ?? [])
       if (detectedPeople.every((name) => onObjects.has(name))) return settle(false, NAME_ONLY_ON_OBJECT_IN_FRAME)
-      // ENG-2478 (Andre, 30 Nov) — the story's own article photo, of one person, whose page names one of the slide's people
-      // in full: the page's name wins over a face guess of someone the story does not name. A guess of another of the
-      // story's people, a second person in the frame, or lettering alone (above) is refused as before.
-      const guesses = detectedPeople.filter((name) => !onObjects.has(name))
-      if (input.articlePage
-        && input.analysis.prominentPeople === 1
-        && !guesses.some((name) => [...protectedPeople, ...storyPeople].some((person) => entityNamesAlign(person, [name])))
-        && articlePageNamesInFull(input.articlePage.words, input.articlePage.addresses, protectedPeople, storyPeople, slideWordsOf(requirement), storyThingNames(requirement)) !== undefined) {
-        return settle(true, ARTICLE_PAGE_NAMES_PERSON)
-      }
+      // ENG-2478 — the page's name wins over a face guess of someone the story does not name ({@link articlePageWins}).
+      if (articlePageWins(detectedPeople.filter((name) => !onObjects.has(name)))) return settle(true, ARTICLE_PAGE_NAMES_PERSON)
       // The copy names a person and the frame shows a name that is not theirs. The substitution
       // this gate exists to stop, and worth its own code — it is not merely "unrelated".
       return settle(false, 'depicts_different_person_than_named')

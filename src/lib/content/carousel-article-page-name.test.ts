@@ -87,6 +87,20 @@ describe('ENG-2478 — the story\'s own article page names the person in full: t
     expect(PERSON_CHECK_CODES).not.toContain(ARTICLE_PAGE_NAMES_PERSON)
   })
 
+  it('passes it too when the matcher reads no name off the face (the 30 Nov re-run), unheld', async () => {
+    visionMock.mockResolvedValue(reply({ entities: ['Hard Rock Stadium'], slide_scores: [{ slide_position: 1, semantic_relevance: 0.9, entity_match: 0.8, same_event: false, rationale: 'A portrait.' }] }))
+    const result = await run(storyPhoto())
+    expect(result.gateResults[0]).toMatchObject({ passed: true, reasonCodes: [ARTICLE_PAGE_NAMES_PERSON] })
+    expect(result.scores[0].articlePageLift).toBeUndefined()
+    expect(result.assignments).toHaveLength(1)
+  })
+
+  it('a found photo read as no one is still refused (ENG-2444 page portraits keep their own rules)', async () => {
+    visionMock.mockResolvedValue(reply({ entities: [] }))
+    const result = await run({ ...storyPhoto(), id: 'web-1' })
+    expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+  })
+
   it('a carousel\'s own article photo (verified-source-image-1) gets the same rule', async () => {
     visionMock.mockResolvedValue(reply())
     const result = await run(storyPhoto(undefined, 'verified-source-image-1'))
@@ -145,10 +159,11 @@ describe('ENG-2478 — the story\'s own article page names the person in full: t
       expect(result.gateResults[0].reasonCodes).not.toContain(ARTICLE_PAGE_NAMES_PERSON)
     })
 
-    it('a frame of two people is refused', async () => {
+    it('a frame of two people is refused, with a face guess or none', async () => {
       visionMock.mockResolvedValue(reply({ prominent_people: 2 }))
-      const result = await run(storyPhoto())
-      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['depicts_different_person_than_named'] })
+      expect((await run(storyPhoto())).gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['depicts_different_person_than_named'] })
+      visionMock.mockResolvedValue(reply({ prominent_people: 2, entities: [] }))
+      expect((await run(storyPhoto())).gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
     })
 
     it('lettering on an object alone never counts (ENG-2471)', async () => {
