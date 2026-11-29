@@ -64,7 +64,7 @@ export async function executeMakeReel(
   const askingRoundup = Array.isArray(args.stories) && args.stories.length >= 2
   // A roundup searches each story itself: no link of this message is pressed on it (review of #1592).
   const turnLinks = turn && !askingRoundup ? pastedVideoLinks(turn.message) : []
-  const choice = await chooseTurnLink(service, { offeredUrl, turn, turnLinks, conversationId, taskId })
+  const choice = await chooseTurnLink(service, { offeredUrl, turn, turnLinks, conversationId, taskId, workspaceId: scope.workspaceId })
   if ('refusal' in choice) return choice.refusal
   const postUrl = choice.postUrl
   const style = typeof args.style === 'string' && args.style.trim() ? args.style.trim() : null
@@ -257,7 +257,7 @@ export async function earlierLinkSettled(service: SupabaseClient, input: { conve
   if (!needle) return true
   const [reels, said, tasks] = await Promise.all([
     service.from('editorial_reels').select('chat_request, styled').eq('conversation_id', input.conversationId),
-    service.from('agent_messages').select('content').eq('conversation_id', input.conversationId).eq('role', 'agent').gte('created_at', input.since).limit(50),
+    service.from('agent_messages').select('content, created_at, message_type').eq('conversation_id', input.conversationId).eq('role', 'agent').gte('created_at', input.since).limit(50),
     service.from('agent_tasks').select('id').eq('conversation_id', input.conversationId).gte('created_at', input.since).limit(50),
   ])
   if (reels.error || said.error || tasks.error) return true
@@ -271,9 +271,16 @@ export async function earlierLinkSettled(service: SupabaseClient, input: { conve
   if (askedInWords) return true
   const taskIds = (tasks.data as Array<{ id: string }> ?? []).map((t) => t.id)
   if (!taskIds.length) return false
-  const { data: questions, error } = await service.from('agent_task_questions').select('questions').in('task_id', taskIds).limit(20)
+  // ENG-2473 — make_reel's own note that it refused and asked about this link. The note alone is not
+  // the question (it is written before the agent asks anyone): the agent's words or an ask_operator
+  // question AFTER it are, in whatever language.
+  const askedAt = await earlierLinkAskedAt(service, taskIds, input.url)
+  const after = (at: unknown) => askedAt !== null && typeof at === 'string' && Date.parse(at) >= Date.parse(askedAt)
+  if ((said.data as Array<{ created_at?: unknown; message_type?: unknown }> ?? []).some((row) => row.message_type === 'text' && after(row.created_at))) return true
+  const { data: questions, error } = await service.from('agent_task_questions').select('questions, requested_at').in('task_id', taskIds).limit(20)
   if (error) return true
-  return Array.isArray(questions) && questions.some((row) => asksAboutEarlierVideo((row as { questions?: unknown }).questions, needle))
+  return Array.isArray(questions) && (questions as Array<{ questions?: unknown; requested_at?: unknown }>)
+    .some((row) => asksAboutEarlierVideo(row.questions, needle) || after(row.requested_at))
 }
 
 /** This turn's message (the operator's words for it) and when it was sent. `readFailed` is never read as "no link". */
@@ -296,7 +303,7 @@ export async function readTurnMessage(service: SupabaseClient, taskId: string, w
  * and resumes the same task; its question and answer are one transcript row, review of #1592), or the
  * agent's last words before this turn (asked in plain text, answered in a new message).
  */
-export async function askedAboutLink(service: SupabaseClient, input: { conversationId: string | null; taskId: string; before: string | null; url: string }): Promise<boolean> {
+export async function askedAboutLink(service: SupabaseClient, input: { conversationId: string | null; taskId: string; before: string | null; url: string; turnMessage?: string }): Promise<boolean> {
   const path = linkNeedle(input.url)
   if (!path) return false
   const names = (rows: unknown) => Array.isArray(rows) && (rows as Array<{ content?: unknown }>).some((row) => typeof row.content === 'string' && row.content.toLowerCase().includes(path))
@@ -313,21 +320,33 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
   // link, the transcript row lands after the next call, and a tool row's outcome is filled in late
   // (all three seen in runtime logs). The question's own row is marked answered the moment the operator
   // answers: a question of THIS turn about an earlier/pasted video, answered, is the answer we asked for.
+  // ENG-2473 (production, 29 Nov) — asked in Malay ("Gunakan video YouTube yang anda pautkan tadi…?"),
+  // the English words never matched, "Ya" was read as no answer and make_reel refused again. A question
+  // asked in this turn AFTER make_reel refused and asked about this very link (its own record, written
+  // before the refusal was returned) is that question, in any language.
+  const askedAt = await earlierLinkAskedAt(service, [input.taskId], input.url)
   const { data: questions, error: questionsError } = await service
     .from('agent_task_questions')
-    .select('questions')
+    .select('questions, requested_at, wait_sequence')
     .eq('task_id', input.taskId)
     .eq('status', 'answered')
     .limit(5)
-  if (!questionsError && Array.isArray(questions) && questions.some((row) => asksAboutEarlierVideo((row as { questions?: unknown }).questions, path))) {
-    // …and the operator chose the earlier video, not a search (their answer, stored the moment they gave it).
+  const askedAfterRefusal = (row: { requested_at?: unknown }) => askedAt !== null && typeof row.requested_at === 'string' && Date.parse(row.requested_at) >= Date.parse(askedAt)
+  const sets = !questionsError && Array.isArray(questions)
+    ? (questions as Array<{ questions?: unknown; requested_at?: unknown; wait_sequence?: unknown }>).filter((row) => asksAboutEarlierVideo(row.questions, path) || askedAfterRefusal(row))
+    : []
+  if (sets.length) {
+    // …and the operator chose the earlier video, not a search: the answers to THAT question set
+    // (review of PR 2928: an unrelated answer of the task is not a yes), stored the moment they gave them.
+    const waits = new Set(sets.map((row) => row.wait_sequence).filter((w): w is number => typeof w === 'number'))
     const { data: inputs, error: inputsError } = await service
       .from('agent_task_inputs')
-      .select('content')
+      .select('content, wait_sequence')
       .eq('task_id', input.taskId)
       .order('created_at', { ascending: false })
       .limit(3)
-    if (!inputsError && Array.isArray(inputs) && inputs.some((row) => choseEarlierVideo((row as { content?: unknown }).content))) return true
+    if (!inputsError && Array.isArray(inputs) && (inputs as Array<{ content?: unknown; wait_sequence?: unknown }>)
+      .some((row) => (waits.size === 0 || waits.has(row.wait_sequence as number)) && choseEarlierVideo(row.content))) return true
   }
   if (!input.conversationId || !input.before) return false
   const { data: earlier, error: earlierError } = await service
@@ -338,7 +357,73 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
     .lt('created_at', input.before)
     .order('created_at', { ascending: false })
     .limit(3)
-  return !earlierError && names(earlier)
+  if (!earlierError && names(earlier)) return true
+  // ENG-2473 — asked in plain words at the end of the LAST turn (make_reel refused there and asked
+  // about this link), answered in this new message: only a plain yes ("ya", "yes, use it"), never a
+  // new request that merely does not say no (review of PR 2928).
+  if (input.turnMessage === undefined || !affirmsEarlierVideo(input.turnMessage)) return false
+  const { data: previous, error: previousError } = await service
+    .from('agent_tasks')
+    .select('id')
+    .eq('conversation_id', input.conversationId)
+    .lt('created_at', input.before)
+    .order('created_at', { ascending: false })
+    .limit(1)
+  const previousId = !previousError && Array.isArray(previous) ? (previous[0] as { id?: unknown } | undefined)?.id : null
+  return typeof previousId === 'string' && previousId !== input.taskId && (await earlierLinkAskedAt(service, [previousId], input.url)) !== null
+}
+
+/** ENG-2473 — the event make_reel writes on a task when it refuses and asks about an earlier link. */
+const EARLIER_LINK_ASKED_EVENT = 'make_reel_earlier_link_asked'
+
+/** ENG-2473 — the event key for asking about this link (one per link per task), or null. PURE. */
+export function earlierLinkEventKey(url: string): string | null {
+  const key = postKey(url)
+  return key ? `make_reel_earlier_link:${key}` : null
+}
+
+/**
+ * ENG-2473 — notes on this task, on the server, that make_reel refused and asked about this earlier
+ * link. A later question of the task, in whatever language the agent asked it, is then known to be
+ * that question. Written before the refusal is returned (so before the agent can ask). Fail-soft: a
+ * lost note only means the question must name the link or use the English words, as before.
+ */
+export async function recordEarlierLinkAsked(service: SupabaseClient, input: { taskId?: string | null; workspaceId?: string | null; url: string }): Promise<void> {
+  const eventKey = earlierLinkEventKey(input.url)
+  if (!input.taskId || !input.workspaceId || !eventKey) return
+  try {
+    const { error } = await service.from('agent_task_events').insert({
+      task_id: input.taskId,
+      workspace_id: input.workspaceId,
+      event_key: eventKey,
+      event_type: EARLIER_LINK_ASKED_EVENT,
+      metadata: { toolName: 'make_reel', linkKey: postKey(input.url) },
+    })
+    // 23505: already noted for this link in this task (the first note's time stands).
+    if (error && error.code !== '23505') console.warn('[make_reel] earlier-link question not noted', { taskId: input.taskId, error: error.message })
+  } catch (error) {
+    console.warn('[make_reel] earlier-link question not noted', { taskId: input.taskId, error: error instanceof Error ? error.message : String(error) })
+  }
+}
+
+/** ENG-2473 — when make_reel first asked about this link in one of these tasks, or null (also when unreadable). */
+export async function earlierLinkAskedAt(service: SupabaseClient, taskIds: readonly string[], url: string): Promise<string | null> {
+  const eventKey = earlierLinkEventKey(url)
+  if (!eventKey || taskIds.length === 0) return null
+  try {
+    const { data, error } = await service
+      .from('agent_task_events')
+      .select('event_key, created_at')
+      .in('task_id', [...taskIds])
+      .eq('event_key', eventKey)
+      .order('created_at', { ascending: true })
+      .limit(1)
+    if (error || !Array.isArray(data)) return null
+    const row = (data as Array<{ event_key?: unknown; created_at?: unknown }>).find((r) => r.event_key === eventKey && typeof r.created_at === 'string')
+    return row ? (row.created_at as string) : null
+  } catch {
+    return null
+  }
 }
 
 /** ENG-1236 — whether an ask_operator question set asks about an earlier/pasted video (or names its link). PURE. */
@@ -347,13 +432,40 @@ export function asksAboutEarlierVideo(questions: unknown, linkPath: string): boo
   return texts.some((text) => text.includes(linkPath) || /\b(earlier|pasted|previous|before|same)\b/.test(text))
 }
 
-/** ENG-1236 — whether the operator's answers chose the earlier video (an answer that is not a search). PURE. */
+/**
+ * ENG-1236 — whether an answer turns the earlier video down: a search, another clip, or a plain "no".
+ * ENG-2473 — in Malay too ("Tidak, cari klip lain"), the language the 29 Nov question was asked in.
+ * "Tak apa" / "no problem" (fine) and "jangan cari" / "don't search" (use it) are not a no. PURE.
+ */
+export function declinesEarlierVideo(answer: string): boolean {
+  const text = answer.toLowerCase().replace(/[’']/g, "'").replace(/\b(tak apa|takpe|tak pe|tidak apa|no problem|no worries)\b/g, ' ').trim()
+  if (/\b(don't|do not|dont|no need to|jangan|tak perlu|tidak perlu|tak payah|tidak payah)\s+(search|find|look|cari|mencari)\b/.test(text)) return false
+  return /\bsearch|find (another|a different|a new)|different clip|another clip/.test(text)
+    || /^(no|nope|not that|tidak|tak|bukan|jangan)\b/.test(text)
+    || /\b(cari|carian|mencari)\b|\b(klip|video) (lain|baharu|baru)\b|\byang lain\b/.test(text)
+}
+
+/**
+ * ENG-2473 — whether a NEW message is a plain yes to "use the video you pasted earlier?": it starts
+ * with a yes, or says to use it, and does not turn it down. A new request is not a yes. PURE.
+ */
+export function affirmsEarlierVideo(message: string): boolean {
+  const text = message.toLowerCase().trim()
+  if (!text || declinesEarlierVideo(text)) return false
+  return /^(ya|yes|yep|yeah|yup|ok|okay|sure|boleh|betul|setuju|baik)\b/.test(text)
+    || /\b(use|guna|gunakan|pakai)\b/.test(text)
+}
+
+/**
+ * ENG-1236 — whether the operator's answers chose the earlier video: at least one answer, and none of
+ * them turns it down (review of PR 2928: "Tidak, cari klip lain" beside "6 slides" is a no). PURE.
+ */
 export function choseEarlierVideo(content: unknown): boolean {
-  const answers = (content as { answers?: unknown } | null)?.answers
-  return Array.isArray(answers) && answers.some((entry) => {
-    const answer = typeof (entry as { answer?: unknown })?.answer === 'string' ? (entry as { answer: string }).answer.toLowerCase() : ''
-    return answer !== '' && !/\bsearch|find (another|a different|a new)|different clip|another clip/.test(answer)
-  })
+  const raw = (content as { answers?: unknown } | null)?.answers
+  const answers = (Array.isArray(raw) ? raw : [])
+    .map((entry) => (typeof (entry as { answer?: unknown })?.answer === 'string' ? (entry as { answer: string }).answer : ''))
+    .filter((answer) => answer.trim() !== '')
+  return answers.length > 0 && !answers.some(declinesEarlierVideo)
 }
 
 /**
@@ -363,9 +475,9 @@ export function choseEarlierVideo(content: unknown): boolean {
  */
 export async function chooseTurnLink(
   service: SupabaseClient,
-  input: { offeredUrl: string | null; turn: { createdAt: string | null } | null; turnLinks: readonly string[]; conversationId: string | null; taskId?: string | null; made?: 'reel' | 'video carousel' },
+  input: { offeredUrl: string | null; turn: { createdAt: string | null; message?: string } | null; turnLinks: readonly string[]; conversationId: string | null; taskId?: string | null; workspaceId?: string | null; made?: 'reel' | 'video carousel' },
 ): Promise<{ postUrl: string | null } | { refusal: ToolResult }> {
-  const { offeredUrl, turn, turnLinks, conversationId, taskId, made } = input
+  const { offeredUrl, turn, turnLinks, conversationId, taskId, workspaceId, made } = input
   const offeredKey = offeredUrl ? postKey(offeredUrl) : null
   const named = turnLinks.find((link) => offeredKey !== null && postKey(link) === offeredKey) ?? null
   // Each link of this message makes one reel: a second call in the same turn ("a reel from this link,
@@ -384,8 +496,11 @@ export async function chooseTurnLink(
     // A link the operator pasted EARLIER, and none in this message: used only once they answered our
     // question about that very link (Andre, 11 Oct: ask which video). Nothing is made or charged before.
     // An unreadable turn (no task row) asks too: never fails open.
-    const answered = !taskId || (turn !== null && await askedAboutLink(service, { conversationId, taskId, before: turn.createdAt, url: offeredUrl }))
-    if (!answered) return { refusal: { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl, made) } }
+    const answered = !taskId || (turn !== null && await askedAboutLink(service, { conversationId, taskId, before: turn.createdAt, url: offeredUrl, turnMessage: turn.message }))
+    if (!answered) {
+      await recordEarlierLinkAsked(service, { taskId, workspaceId, url: offeredUrl })
+      return { refusal: { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl, made) } }
+    }
     postUrl = offeredUrl
   } else {
     // A link nobody pasted (staging, 9 Oct: an Instagram link nobody gave) is ignored: the story is searched.
