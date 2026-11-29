@@ -12,6 +12,14 @@ import type { Automation } from '@/types/database'
  */
 export const SCHEDULED_SLOT_WINDOW_MS = 60 * 60 * 1000
 
+/**
+ * ENG-2475: a run up to this long before a daily or weekly slot counts as that slot. Only Run now can
+ * land there (the cron claims at or after a slot, and the previous slot is a day or more earlier), so
+ * Run now at 06:00 for a 06:15 slot makes one video, not two. A run earlier than this is an extra run
+ * and the slot still happens (ENG-2438).
+ */
+export const RUN_BEFORE_SLOT_COUNTS_MS = 60 * 60 * 1000
+
 type ScheduleFields = {
   schedule_type: Automation['schedule_type'] | string
   schedule_time?: string | null
@@ -129,15 +137,27 @@ type SlotState = ScheduleFields & {
 }
 
 /**
- * A slot counts only if the row was already set up when it came round, and nothing has run since.
- * A row created, edited, paused or resumed after the slot waits for the next one, so resuming at
- * 07:05 does not start the 06:15 run (an ad or story would charge for it).
+ * A slot counts only if the row was already set up when it came round, and nothing has run since it
+ * began or in the hour before it (ENG-2475). A row created, edited, paused or resumed after the slot
+ * waits for the next one, so resuming at 07:05 does not start the 06:15 run (an ad or story would
+ * charge for it).
+ *
+ * A run in the hour before counts only if it came after the row's last change: an hourly run at 05:30
+ * before a switch to daily 06:15, or today's 06:15 run before the time was moved to 07:00, belongs to
+ * the old schedule and must not silently take the new slot. A claim counts even if its run then fails,
+ * as the cron's own claim does: a run that may have started something is never followed by a second
+ * paid run on its own (the failure says why on the card).
  */
 function slotStillOpen(automation: SlotState, slot: Date): boolean {
+  const slotAt = slot.getTime()
   const lastRun = automation.last_run_at ? Date.parse(automation.last_run_at) : NaN
-  if (Number.isFinite(lastRun) && lastRun >= slot.getTime()) return false
   const changedAt = Date.parse(automation.updated_at || automation.created_at || '')
-  if (Number.isFinite(changedAt) && changedAt >= slot.getTime()) return false
+  if (Number.isFinite(lastRun)) {
+    if (lastRun >= slotAt) return false
+    const ranForThisSchedule = !Number.isFinite(changedAt) || lastRun >= changedAt
+    if (lastRun >= slotAt - RUN_BEFORE_SLOT_COUNTS_MS && ranForThisSchedule) return false
+  }
+  if (Number.isFinite(changedAt) && changedAt >= slotAt) return false
   return true
 }
 
@@ -146,8 +166,9 @@ function slotStillOpen(automation: SlotState, slot: Date): boolean {
  *
  * Due while the slot's window is open and nothing has run since the slot began. Before ENG-2438 a
  * row was skipped if it had run in the last 23 hours, so a Run now at 09:00 UTC silently cancelled
- * that evening's 22:15 UTC slot (Proof & Crumb, Lick & Purr, Hush Patch on 27 Nov). A run before the
- * slot no longer counts: Run now is an extra run. A run after it began (the cron's claim, or Run now) does.
+ * that evening's 22:15 UTC slot (Proof & Crumb, Lick & Purr, Hush Patch on 27 Nov). A run more than
+ * an hour before the slot does not count: that Run now is an extra run. A run in the hour before it
+ * (ENG-2475) or after it began (the cron's claim, or Run now) does.
  */
 export function dueScheduledSlot(automation: SlotState, now: Date): Date | null {
   const slot = latestScheduledSlot(automation, now)
@@ -182,7 +203,8 @@ export function describeSlot(instant: Date, timezone: string | null | undefined)
  *
  * For hourly: run if last_run_at is NULL or > 1 hour ago
  * For daily/weekly: run within SCHEDULED_SLOT_WINDOW_MS of the slot (the schedule's local time, on an
- *                   allowed weekday for weekly) if nothing has run since the slot began.
+ *                   allowed weekday for weekly) if nothing has run since RUN_BEFORE_SLOT_COUNTS_MS
+ *                   before the slot.
  */
 export async function getDueAutomations(
   client: SupabaseClient,
