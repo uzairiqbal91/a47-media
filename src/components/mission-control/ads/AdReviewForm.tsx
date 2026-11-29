@@ -66,6 +66,15 @@ export function AdReviewForm({
           placeholder="What works, what to change. Add a time like 0:04 if it helps."
         />
       </label>
+      <label className="flex items-start gap-2 text-sm text-foreground">
+        <input type="checkbox" name="universal" value="yes" className="mt-1 h-4 w-4" />
+        <span>
+          This applies to every brand
+          <span className="block text-xs text-muted-foreground">
+            Fix or Drop with a comment only. It is rewritten without brand or product names and waits on Ad review → Universal lessons until Andre approves it.
+          </span>
+        </span>
+      </label>
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={pending}>
           {pending ? 'Saving…' : 'Save review'}

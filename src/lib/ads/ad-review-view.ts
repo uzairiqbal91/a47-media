@@ -199,7 +199,7 @@ const reviewFormSchema = z.object({
 })
 
 export type ReviewFormResult =
-  | { ok: true; value: { videoId: string; verdict: AdVerdict; stopScrolling: boolean; comment: string } }
+  | { ok: true; value: { videoId: string; verdict: AdVerdict; stopScrolling: boolean; comment: string; universal: boolean } }
   | { ok: false; error: string }
 
 /** Only the choices the form offers. Who reviews, and for which brand, never comes from the form. */
@@ -218,5 +218,7 @@ export function parseReviewForm(form: FormData): ReviewFormResult {
     return { ok: false, error: 'This video could not be found.' }
   }
   const { videoId, verdict, stopScrolling, comment } = parsed.data
-  return { ok: true, value: { videoId, verdict, stopScrolling: stopScrolling === 'yes', comment } }
+  // ENG-2100 — "This applies to every brand": a Fix or Drop with a comment only.
+  const universal = form.get('universal') === 'yes' && verdict !== 'keep' && comment.length > 0
+  return { ok: true, value: { videoId, verdict, stopScrolling: stopScrolling === 'yes', comment, universal } }
 }

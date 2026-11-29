@@ -21,7 +21,9 @@ vi.mock('@/lib/supabase/server', () => {
   return {
     createClient,
     getRequestUser: vi.fn(async () => (await createClient()).auth.getUser()),
-    createServiceClient: vi.fn(),
+    // ENG-1316: the layout starts the capability lookup with `createServiceClient().then(...)`, so the
+    // stand-in must resolve. Its is_staff RPC agrees with the staff publisher row above.
+    createServiceClient: vi.fn(async () => ({ rpc: vi.fn(async () => ({ data: true, error: null })) })),
   }
 })
 

@@ -10,14 +10,16 @@ import { loadAdLibrary, loadBreakdownIds, signAdFiles } from '@/lib/ads/ad-libra
 import { loadRecipeReviews } from '@/lib/ads/ad-library-recipe-data'
 import { approvalOf, latestRecipeReviewByAd, type RecipeApproval, type RecipeReview } from '@/lib/ads/ad-library-recipe-review'
 import { AD_TYPES, scoreAdLibrary, type AdScore } from '@/lib/ads/ad-library-score'
+import { AD_ANGLES, AD_ANGLE_LABELS, AD_TONES, AD_TONE_LABELS, adAngleToneOf } from '@/lib/ads/ad-angle-tone'
 import {
   AD_MEDIA_LABELS,
+  AD_PAID_METRICS_NOTE,
   AD_SORTS,
   AD_SORT_LABELS,
   AD_SOURCE_LABELS,
   AD_TYPE_LABELS,
-  DEFAULT_AD_SORT,
   adLibraryHref,
+  autoAdSort,
   distinctValues,
   parseAdLibraryParams,
   viewAdLibrary,
@@ -30,6 +32,8 @@ import { requireStaff } from './require-staff'
  * with the worth-copying score, and whether a recipe (ENG-1881) exists.
  * ENG-1892: each row is tagged paid ad, brand post or trend post (plus "Not an ad" and "Famous /
  * character"), with a Type filter and paid ads first by default.
+ * ENG-2008: each row shows its angle and tone, with filters for both and for a minimum engagement
+ * rate or days running. Paid ads say which numbers aren't public instead of showing dashes.
  * Staff-gated like `/mission-control/costs`: the `is_staff` RPC, failing closed to `/dashboard`.
  * These are other brands' ads: nothing here is written to any brand's Knowledge or own copy.
  */
@@ -64,10 +68,44 @@ function FilterSelect({
   )
 }
 
+function MinInput({ name, label, value, hint }: { name: string; label: string; value: number | null; hint: string }) {
+  return (
+    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+      {label}
+      <Input name={name} type="number" inputMode="decimal" min={0} step="any" defaultValue={value ?? ''} placeholder="Any" />
+      <span>{hint}</span>
+    </label>
+  )
+}
+
+/** ENG-2008: the numbers a row has. Paid ads name what isn't public instead of a row of dashes. */
+function AdMetrics({ row }: { row: AdLibraryRow }) {
+  if (row.source === 'meta_ad_library') {
+    return (
+      <p className="text-xs text-muted-foreground tabular-nums">
+        Days running {row.daysRunning ?? '–'} · Versions {row.versions ?? '–'} · {AD_PAID_METRICS_NOTE.meta_ad_library}
+      </p>
+    )
+  }
+  if (row.source === 'tiktok_creative_center') {
+    return (
+      <p className="text-xs text-muted-foreground tabular-nums">
+        Likes {fmtCount(row.likes)} · CTR {fmtRate(row.ctr ?? null)} · {AD_PAID_METRICS_NOTE.tiktok_creative_center}
+      </p>
+    )
+  }
+  return (
+    <p className="text-xs text-muted-foreground tabular-nums">
+      Plays {fmtCount(row.plays)} · Likes {fmtCount(row.likes)} · Eng. {fmtRate(row.engagementRate)} · Days {row.daysRunning ?? '–'}
+    </p>
+  )
+}
+
 /** `recipe`: the recipe's approval (ENG-1942), or null when the ad has no recipe. */
 function AdRowItem({ row, score, thumb, recipe }: { row: AdLibraryRow; score: AdScore; thumb: string | null; recipe: RecipeApproval | null }) {
   const hook = (row.labels?.hook as { description?: string } | undefined)?.description
   const format = typeof row.labels?.format === 'string' ? row.labels.format : null
+  const { angle, tone } = adAngleToneOf(row.labels)
   return (
     <li className="border-b last:border-0">
       <Link
@@ -92,11 +130,13 @@ function AdRowItem({ row, score, thumb, recipe }: { row: AdLibraryRow; score: Ad
             {row.category} · {AD_SOURCE_LABELS[row.source] ?? row.source} · {AD_MEDIA_LABELS[row.mediaType ?? ''] ?? 'Unknown'}
             {format ? ` · ${format}` : ''}
           </p>
+          {(angle || tone) && (
+            <p className="text-xs text-foreground" data-testid={`ad-angle-tone-${row.id}`}>
+              {angle ? AD_ANGLE_LABELS[angle.value] : 'No angle yet'} · {tone ? AD_TONE_LABELS[tone.value] : 'No tone yet'}
+            </p>
+          )}
           {hook && <p className="text-sm text-foreground line-clamp-2">{hook}</p>}
-          <p className="text-xs text-muted-foreground tabular-nums">
-            Plays {fmtCount(row.plays)} · Eng. {fmtRate(row.engagementRate)} · Days {row.daysRunning ?? '–'} · Versions{' '}
-            {row.versions ?? '–'}
-          </p>
+          <AdMetrics row={row} />
         </div>
         <div className="shrink-0">
           <ScoreBadge score={score.score} />
@@ -144,8 +184,11 @@ export default async function MissionControlAdsPage({
   const media = distinctValues(rows, (r) => r.mediaType).map((v) => [v, AD_MEDIA_LABELS[v] ?? v] as [string, string])
   const advertisers = distinctValues(rows, (r) => r.advertiser).map((v) => [v, v] as [string, string])
   const activeFilters =
-    [params.type, params.category, params.source, params.media, params.advertiser, params.q].filter(Boolean)
-      .length + (params.sort !== DEFAULT_AD_SORT ? 1 : 0)
+    [params.type, params.category, params.source, params.media, params.advertiser, params.angle, params.tone, params.q].filter(Boolean)
+      .length +
+    (params.minEngagement != null ? 1 : 0) +
+    (params.minDays != null ? 1 : 0) +
+    (params.sort !== autoAdSort(params) ? 1 : 0)
 
   return (
     <div className="p-4 sm:p-6 lg:p-8">
@@ -162,7 +205,8 @@ export default async function MissionControlAdsPage({
             <h1 className="type-heading-sm lg:type-heading-md text-foreground">Ad library</h1>
             <p className="text-sm text-muted-foreground mt-1">
               Competitor ads and posts kept for research. Staff only. Paid ads come first, then brand posts, then trend posts,
-              each sorted by how worth copying they look.
+              each sorted by how worth copying they look. With a minimum engagement or days running set, the best by that
+              number come first.
             </p>
           </div>
         </div>
@@ -185,9 +229,29 @@ export default async function MissionControlAdsPage({
               <FilterSelect name="source" label="Source" value={params.source} options={sources} />
               <FilterSelect name="media" label="Media" value={params.media} options={media} />
               <FilterSelect name="advertiser" label="Advertiser" value={params.advertiser} options={advertisers} />
+              <FilterSelect
+                name="angle"
+                label="Angle"
+                value={params.angle}
+                options={AD_ANGLES.map((a) => [a, AD_ANGLE_LABELS[a]] as [string, string])}
+              />
+              <FilterSelect
+                name="tone"
+                label="Tone"
+                value={params.tone}
+                options={AD_TONES.map((t) => [t, AD_TONE_LABELS[t]] as [string, string])}
+              />
+              <MinInput
+                name="minEng"
+                label="Min. engagement %"
+                value={params.minEngagement}
+                hint="TikTok posts only. Paid ads have none."
+              />
+              <MinInput name="minDays" label="Min. days running" value={params.minDays} hint="Meta ads, and TikTok posts (days since posted)." />
               <label className="col-span-2 flex flex-col gap-1 text-xs text-muted-foreground">
                 Sort by
-                <select name="sort" defaultValue={params.sort} className={selectClass}>
+                <select name="sort" defaultValue={params.sort === autoAdSort(params) ? '' : params.sort} className={selectClass}>
+                  <option value="">Best first (paid ads first, or by the minimum you set)</option>
                   {AD_SORTS.map((s) => (
                     <option key={s} value={s}>
                       {AD_SORT_LABELS[s]}

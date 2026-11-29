@@ -27,7 +27,7 @@ import { measureAiCost } from '@/lib/usage/cost-scope'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
 import { refundVideoEnhanceCredit } from '@/lib/usage/video-enhance-charge'
-import { loadWorkspaceLessons, visualLessonsFor } from '@/lib/learning/lessons'
+import { adVisualLessonsFor, loadAdLessons } from '@/lib/learning/lessons'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
@@ -77,21 +77,24 @@ type QuoteRow = {
 
 export const PLAN_AD_WORKSPACE_REFUSAL = 'That workspaceId is not a brand workspace you can use. Nothing was enhanced or charged. Leave workspaceId out to be asked which brand.'
 
+const NO_LESSONS = { universal: { texts: [], ids: [] }, brand: { texts: [], ids: [] } }
+
 /**
- * The brand's AD lessons only (ENG-2006): never a carousel or caption lesson. A failed or thrown
- * lesson read enhances without lessons. It never blocks and it never refunds a hold by itself.
+ * The video-ad lessons only (ENG-2006, ENG-2100): the approved universal ad lessons and the brand's
+ * AD lessons, never a carousel or caption lesson. A failed or thrown lesson read enhances without
+ * lessons. It never blocks and it never refunds a hold by itself.
  */
 async function workspaceVideoLessons(service: SupabaseClient, workspaceId: string) {
   try {
-    const load = await loadWorkspaceLessons(service, workspaceId, { scope: 'ads' })
+    const load = await loadAdLessons(service, workspaceId)
     if (!load.ok) {
       console.error('[plan_ad enhance] lessons read failed:', { workspaceId, error: load.error })
-      return { texts: [], ids: [] }
+      return NO_LESSONS
     }
-    return visualLessonsFor(load.lessons)
+    return adVisualLessonsFor(load.lessons)
   } catch (error) {
     console.error('[plan_ad enhance] lessons read threw:', error instanceof Error ? error.message : 'unknown')
-    return { texts: [], ids: [] }
+    return NO_LESSONS
   }
 }
 
@@ -173,6 +176,7 @@ export async function enhancePlanForPublisher(
       lost,
       brandLook: null,
       lessonIds: [],
+      universalLessonIds: [],
       exampleIds: [],
       usage: { quotedCents: PLAN_AD_ENHANCE_QUOTE_CENTS, chargedCents, note },
     },
@@ -267,10 +271,10 @@ export async function enhancePlanForPublisher(
     measured = await measureAiCost(async () => {
       const brandWorkspaceId = requestedWorkspaceId ?? (await findPersonalWorkspaceId(service, publisherId).catch(() => null))
       const brand = brandWorkspaceId ? await loadAdReviewBrand(service, brandWorkspaceId).catch(() => null) : null
-      const lessons = requestedWorkspaceId ? await workspaceVideoLessons(service, requestedWorkspaceId) : undefined
+      const visual = requestedWorkspaceId ? await workspaceVideoLessons(service, requestedWorkspaceId) : undefined
       const examples = requestedWorkspaceId && staffCaller ? await workspaceGoodExamples(service, requestedWorkspaceId) : undefined
       return enhanceAdPrompt(
-        { prompt: plan.prompt, durationSec: plan.durationSec, generateAudio: plan.startVideo.generateAudio, product: product.trim(), brand, lessons, examples },
+        { prompt: plan.prompt, durationSec: plan.durationSec, generateAudio: plan.startVideo.generateAudio, product: product.trim(), brand, universal: visual?.universal, lessons: visual?.brand, examples },
         call,
       )
     })

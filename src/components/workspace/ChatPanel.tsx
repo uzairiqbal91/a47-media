@@ -2717,6 +2717,7 @@ export function ChatPanel() {
         ref={messagesContainerRef}
         onScroll={handleMessagesScroll}
         className="flex-1 min-h-0 overflow-y-auto px-5 py-4 bg-background"
+        data-testid="chat-transcript"
       >
         {/* The scroller is fixed-height, so only this inner box reports the growth worth following.
             `space-y-3` moves here with the children it spaces; the padding stays on the scroller. */}

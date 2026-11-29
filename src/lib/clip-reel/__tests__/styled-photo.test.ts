@@ -236,3 +236,38 @@ describe('ENG-2437 review — a story photo with no cited source gets no name', 
     expect(story.pageText).toBeUndefined()
   })
 })
+
+describe('ENG-2478 — the story\'s names classified, as a carousel\'s are', () => {
+  it('hands the classifier\'s kinds to the photo checks (a team\'s name is no person\'s)', async () => {
+    const classify = vi.fn(async () => ({ status: 'classified' as const, kinds: { 'tua tagovailoa': 'person' as const, falcons: 'organization' as const } }))
+    const desk = vi.fn(async () => null)
+    await pickStoryPhoto({ service: service(null), headline: 'Falcons Release Tua Tagovailoa', body: 'Atlanta released Tua Tagovailoa.', sources, deps: { desk: desk as never, resolveSources, classify } })
+    expect(classify).toHaveBeenCalledWith(expect.objectContaining({ articleTitle: 'Falcons Release Tua Tagovailoa', phrases: expect.arrayContaining(['Tua Tagovailoa']) }))
+    expect((desk.mock.calls[0] as unknown as [{ requirements: Array<{ entityKinds?: unknown }> }])[0].requirements[0].entityKinds).toEqual({ 'tua tagovailoa': 'person', falcons: 'organization' })
+  })
+
+  it('goes on with the word lists when the classifier is unavailable', async () => {
+    const classify = vi.fn(async () => ({ status: 'unavailable' as const, reason: 'no key' }))
+    const desk = vi.fn(async () => null)
+    const picked = await pickStoryPhoto({ service: service(null), headline: 'Falcons Release Tua Tagovailoa', body: 'Atlanta released Tua Tagovailoa.', sources, deps: { desk: desk as never, resolveSources, classify } })
+    expect((desk.mock.calls[0] as unknown as [{ requirements: Array<{ entityKinds?: unknown }> }])[0].requirements[0].entityKinds).toBeUndefined()
+    expect(picked.photo).toBeNull()
+  })
+})
+
+describe('ENG-2478 — a photo placed by its article page\'s name', () => {
+  it('says it shows the page\'s person, never the matcher\'s guess', async () => {
+    const own = 'https://images.example/tua.jpg'
+    const tuaSources = [{ url: 'https://nflspinzone.com/tua', source_name: 'nflspinzone.com', title: 'Landing spots for Tua Tagovailoa' }]
+    const resolve = vi.fn(async () => [{ imageUrl: own, sourceUrl: 'https://nflspinzone.com/tua', sourceName: 'nflspinzone.com', pageText: 'Where might Tua Tagovailoa land after his release?' }])
+    const match = vi.fn(async () => ({
+      model: 'm', status: 'matched' as const,
+      analyses: [analysis(STORY_PHOTO_ID, { visualSummary: 'Marcus Mariota smiling on the field.', entities: ['Marcus Mariota'], depictsIdentifiablePeople: true, prominentPeople: 1, editorialPhoto: true })],
+      scores: [{ ...score(STORY_PHOTO_ID, 0.58), sameEvent: false, entityMatch: 0, reasonCodes: ['article_page_names_person'] }],
+      gateResults: [], assignments: [],
+    }))
+    const classify = vi.fn(async () => ({ status: 'unavailable' as const, reason: 'test' }))
+    const picked = await pickStoryPhoto({ service: service(own), newsId: 'n1', headline: 'Falcons Release Tua Tagovailoa', body: 'Atlanta released Tua Tagovailoa.', sources: tuaSources, deps: { desk: deskOf(match) as never, resolveSources: resolve, classify } })
+    expect(picked.photo).toMatchObject({ url: own, shows: 'The article\'s own photo of Tua Tagovailoa.' })
+  })
+})

@@ -92,7 +92,7 @@ describe('ENG-2072 fix 3: list_ad_templates filters by cast', () => {
 
   it('returns only the templates with that cast', () => {
     expect(ids('none')).toEqual(['motion', 'reveal', 'slideshow', 'image'])
-    expect(ids('hands only')).toEqual(['unboxing', 'texture', 'routine'])
+    expect(ids('hands only')).toEqual(['unboxing', 'texture', 'routine', 'tutorial'])
     expect(ids('one person')).toEqual(['talking-head', 'reaction', 'before-and-after', 'presenter', 'versus', 'problem', 'pov', 'storytime'])
     for (const cast of ['none', 'hands only', 'one person'] as const) {
       expect(listAdLibrary({ cast }).templates.every((template) => template.cast === cast)).toBe(true)
@@ -101,8 +101,8 @@ describe('ENG-2072 fix 3: list_ad_templates filters by cast', () => {
 
   it('echoes the filter, combines with the others, and changes nothing when unset', () => {
     expect(listAdLibrary({ cast: 'none' }).filter).toEqual({ cast: 'none' })
-    expect(listAdLibrary({ cast: 'hands only', category: 'food-drink' }).templates.map((template) => template.id)).toEqual(['texture', 'routine'])
-    expect(listAdLibrary().templates).toHaveLength(15)
+    expect(listAdLibrary({ cast: 'hands only', category: 'food-drink' }).templates.map((template) => template.id)).toEqual(['texture', 'routine', 'tutorial'])
+    expect(listAdLibrary().templates).toHaveLength(16)
     expect(listAdLibrary().filter).toBeUndefined()
   })
 })

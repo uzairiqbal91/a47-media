@@ -4,6 +4,7 @@
 // "our version" brief that keeps the structure only. No I/O here, so it is unit tested without
 // a model, Supabase or ffmpeg.
 
+import { angleTemplateOf } from "./angle-tone-labels.mjs";
 import { extractJson } from "./detect-labels.mjs";
 
 // Fish's ENG-1842 templates (src/lib/ads/ad-templates.ts on fish/eng-1842-ad-template-style-library),
@@ -21,6 +22,8 @@ export const TEMPLATES = [
   { id: "reveal", name: "Reveal", cast: "none", basedOn: "product_hero", jobs: ["hook", "demo", "proof", "offer", "cta"], bestFor: "Builds up to the product reveal." },
   { id: "pov", name: "POV", cast: "one person", basedOn: "ugc_ad", jobs: ["hook", "demo", "proof", "offer", "cta"], bestFor: "First-person 'POV:' moment the viewer steps into." },
   { id: "texture", name: "Texture", cast: "hands only", basedOn: "product_hero", jobs: ["hook", "demo", "proof", "offer", "cta"], bestFor: "Macro texture and sensory close-ups of the product." },
+  // ENG-2008: step-by-step how-tos had no template, so recipes forced them into before-and-after.
+  { id: "tutorial", name: "Tutorial", cast: "hands only", basedOn: null, jobs: ["hook", "demo", "demo", "proof", "cta"], bestFor: "Teaches one thing step by step: the finished result first, then each step shown and captioned so the viewer can copy it." },
 ];
 export const TEMPLATE_IDS = TEMPLATES.map((t) => t.id);
 
@@ -39,6 +42,7 @@ export const TEMPLATE_STYLES = {
   reveal: ["bold-motion", "clean-studio"],
   pov: ["phone-ugc", "lo-fi-meme"],
   texture: ["clean-studio", "desk-flatlay"],
+  tutorial: ["desk-flatlay", "phone-ugc", "clean-studio"],
 };
 export const STYLES = [
   { id: "phone-ugc", bestFor: "Looks like a real customer filmed it on their phone." },
@@ -370,7 +374,7 @@ export function recipeUserPrompt(row, { shots = [], lengthSeconds = null, frameC
     lengthSeconds,
     daysRunning: row.days_running ?? null,
     plays: row.plays ?? null,
-    detectorLabels: labels ? { hook: labels.hook, format: labels.format, pace: labels.pace, offer: labels.offer, trend: labels.trend } : null,
+    detectorLabels: labels ? { hook: labels.hook, format: labels.format, pace: labels.pace, offer: labels.offer, trend: labels.trend, angle: labels.angle?.value } : null,
   };
   const ours = TEST_PRODUCTS[row.category] ?? "our test brand's product";
   const body = shots.length
@@ -538,18 +542,20 @@ function lcs(a, b) {
 }
 
 /**
- * The closest ENG-1842 template. Combines the model's pick (55%), the ENG-1829 detector's template
- * id (20%), who is on screen (15%) and the order of beats (10%). Stills score at 70%: every template
- * is a video. Below 0.25 nothing is close enough and `id` is null.
+ * The closest ENG-1842 template. Combines the model's pick (55%), the labels' template (20%: the
+ * ENG-1829 detector's template id, or the ENG-2008 angle's template when the angle is at least 0.6
+ * sure, see angle-tone-labels.mjs ANGLE_TEMPLATE), who is on screen (15%) and the order of beats
+ * (10%). Stills score at 70%: every template is a video. Below 0.25 nothing is close enough and `id` is null.
  * @param {NormalRecipe} recipe
  * @param {string | null} [detectorTemplateId]
+ * @param {string | null} [angleTemplateId]
  * @returns {{ id: string | null, name: string | null, confidence: number, why: string | null, runnerUp: { id: string | null } | null }}
  */
-export function matchTemplate(recipe, detectorTemplateId = null) {
+export function matchTemplate(recipe, detectorTemplateId = null, angleTemplateId = null) {
   const jobs = [...new Set(recipe.structure?.beats?.map((b) => b.job) ?? [])];
   const scored = TEMPLATES.map((t) => {
     const model = recipe.modelTemplate?.id === t.id ? recipe.modelTemplate.confidence : 0;
-    const detector = detectorTemplateId === t.id ? 1 : 0;
+    const detector = detectorTemplateId === t.id || angleTemplateId === t.id ? 1 : 0;
     const cast = recipe.cast && recipe.cast === t.cast ? 1 : 0;
     const order = jobs.length ? lcs(jobs, [...new Set(t.jobs)]) / Math.max(jobs.length, new Set(t.jobs).size) : 0;
     let score = 0.55 * model + 0.2 * detector + 0.15 * cast + 0.1 * order;
@@ -792,7 +798,7 @@ export function planAdBrief(recipe) {
  */
 export function buildRecipe(raw, row, measured) {
   const recipe = normaliseRecipe(raw, measured);
-  const template = matchTemplate(recipe, row.labels?.templateId ?? null);
+  const template = matchTemplate(recipe, row.labels?.templateId ?? null, angleTemplateOf(row.labels));
   // Test brands have no brief, so every claim and offer becomes a slot to fill from one.
   const claims = claimCheck(recipe.ourVersion, { brief: row.brief ?? "" });
   const { modelTemplate, ...rest } = recipe;

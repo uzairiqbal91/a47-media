@@ -104,3 +104,61 @@ describe('types and "Not an ad" (ENG-1892)', () => {
     expect(ids({ type: 'brand_post' })).toEqual(['brand', 'brand-meme'])
   })
 })
+
+describe('ENG-2008: angle, tone and performance filters', () => {
+  const labelled = (angle: string, tone: string) => ({
+    angle: { value: angle, confidence: 0.9, why: 'x' },
+    tone: { value: tone, confidence: 0.8, why: 'y' },
+  })
+  const lib: AdLibraryRow[] = [
+    { ...base, id: 'howto-hi', labels: labelled('how-to', 'informative'), engagementRate: 0.08, daysRunning: 12 },
+    { ...base, id: 'howto-lo', labels: labelled('how-to', 'calm'), engagementRate: 0.03, daysRunning: 40 },
+    { ...base, id: 'skit', labels: labelled('funny', 'funny'), engagementRate: 0.12, daysRunning: 3 },
+    { ...base, id: 'meta', source: 'meta_ad_library', labels: labelled('promo', 'hype'), engagementRate: null, daysRunning: 60, versions: 4 },
+    { ...base, id: 'unlabelled', labels: null, engagementRate: 0.2, daysRunning: 90 },
+  ]
+  const s = scoreAdLibrary(lib)
+  const ids = (raw: Record<string, string>) => viewAdLibrary(lib, s, parseAdLibraryParams(raw)).rows.map((r) => r.id)
+
+  it('reads angle, tone and the minimums, dropping unknown values', () => {
+    expect(parseAdLibraryParams({ angle: 'how-to', tone: 'calm', minEng: '5%', minDays: '30' })).toMatchObject({
+      angle: 'how-to',
+      tone: 'calm',
+      minEngagement: 5,
+      minDays: 30,
+    })
+    expect(parseAdLibraryParams({ angle: 'haul', tone: 'edgy', minEng: 'abc', minDays: '0' })).toMatchObject({
+      angle: null,
+      tone: null,
+      minEngagement: null,
+      minDays: null,
+    })
+  })
+
+  it('filters by angle and tone; rows with no labels yet never match', () => {
+    expect(ids({ angle: 'how-to' }).sort()).toEqual(['howto-hi', 'howto-lo'])
+    expect(ids({ angle: 'how-to', tone: 'calm' })).toEqual(['howto-lo'])
+    expect(ids({ tone: 'hype' })).toEqual(['meta'])
+  })
+
+  it('"how-to ads above 5% engagement", best engagement first', () => {
+    expect(ids({ angle: 'how-to', minEng: '5' })).toEqual(['howto-hi'])
+    expect(ids({ minEng: '5' })).toEqual(['unlabelled', 'skit', 'howto-hi'])
+    // Paid ads have no engagement rate, so a minimum leaves them out.
+    expect(ids({ minEng: '1' })).not.toContain('meta')
+  })
+
+  it('"running 30+ days", longest first, unless a sort is chosen', () => {
+    expect(ids({ minDays: '30' })).toEqual(['unlabelled', 'meta', 'howto-lo'])
+    expect(parseAdLibraryParams({ minDays: '30' }).sort).toBe('days')
+    expect(parseAdLibraryParams({ minEng: '5', minDays: '30' }).sort).toBe('engagement')
+    expect(parseAdLibraryParams({ minDays: '30', sort: 'plays' }).sort).toBe('plays')
+    expect(parseAdLibraryParams({}).sort).toBe('type')
+  })
+
+  it('keeps the new filters in links, and leaves out a sort the minimum already implies', () => {
+    const params = parseAdLibraryParams({ angle: 'how-to', tone: 'calm', minEng: '5', category: 'coffee' })
+    expect(adLibraryHref(params, { page: 2 })).toBe('/mission-control/ads?category=coffee&angle=how-to&tone=calm&minEng=5&page=2')
+    expect(adLibraryHref(parseAdLibraryParams({ minDays: '30', sort: 'plays' }))).toBe('/mission-control/ads?minDays=30&sort=plays')
+  })
+})

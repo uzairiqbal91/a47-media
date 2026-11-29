@@ -21,6 +21,7 @@ export const AD_FORMAT_IDS = [
   'texture',
   'storytime',
   'routine',
+  'tutorial',
   'slideshow',
   'image',
 ] as const
@@ -591,6 +592,33 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
       { startSec: 18, endSec: 22, job: 'demo', camera: 'The same top-down framing.', action: 'Step four: the last thing hands do before it is done.', onScreen: 'Step four' },
       { startSec: 22, endSec: 26, job: 'proof', camera: 'The same framing, a slow push-in.', action: 'The finished result sits beside {product}. Hands leave the frame.' },
       { startSec: 26, endSec: 30, job: 'cta', camera: 'Hold on the finished result.', action: 'The finished result and {product} hold still, centred.', onScreen: '{offer}. {cta}', cutdown: true },
+    ],
+  },
+  {
+    // ENG-2008: step-by-step how-to ads had no template, so recipes forced them into Before and after.
+    id: 'tutorial',
+    reelLines: { promise: 'Save this one for later.', rehook: 'Don’t skip this step.', send: 'Send this to someone who still does it the old way.' },
+    reelMiddle: [
+      { camera: 'Top-down, pulled back.', action: 'Everything the how-to needs is laid out in order, {product} first in line.' },
+      { camera: 'Top-down, close.', action: 'Step one: hands use {product}, slow enough to copy.' },
+      { camera: 'A tight insert on the hands.', action: 'The step people get wrong, shown slowly and up close.' },
+      { camera: 'Top-down, close.', action: 'The next step: hands work at an even pace until it is done.' },
+      { camera: 'Eye level, a slow push-in.', action: 'The finished result, the same one the opening showed, beside {product}.' },
+      { camera: 'Eye level, held still.', action: 'A hand lifts the finished result toward the camera, {product} beside it.' },
+    ],
+    name: 'Tutorial',
+    bestFor: 'Teaches one thing, step by step: the finished result first, then each step shown and captioned so the viewer can copy it. Hands only.',
+    cast: 'hands only',
+    basedOn: null,
+    styles: ['desk-flatlay', 'phone-ugc', 'clean-studio'],
+    evidence: 'The @mo.farns instant-coffee how-to (ENG-2008; trend post, 404k plays, 4 Nov 2026 pull): the finished mug first under "The ONLY way You should make instant Coffee", then captioned steps, one flagged "(Very important)", hands only, ending on "Enjoy!". Its trend label was "coffee hack tutorial"; with no tutorial template its recipe matched Before and after at 0.5.',
+    tags: { category: ['any'], audience: ['cold'], needs: ['explain-it', 'show-result'] },
+    beats: [
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Eye level, close.', action: 'The finished result first, held up to the camera, {product} in frame beside it.', onScreen: '{hook}', cutdown: true },
+      { startSec: 3, endSec: 6, job: 'demo', camera: 'Top-down, close.', action: 'Step one: hands use {product}, start to finish, slow enough to copy.', onScreen: 'Step one', cutdown: true },
+      { startSec: 6, endSec: 9, job: 'demo', camera: 'Top-down, then a tight insert.', action: 'Step two: hands do the next thing, and the insert shows the detail that matters.', onScreen: 'Step two' },
+      { startSec: 9, endSec: 12, job: 'proof', camera: 'Top-down, close.', action: 'The last step: hands finish it, and the result from the opening is made again.', onScreen: 'Step three' },
+      { startSec: 12, endSec: 15, job: 'cta', camera: 'Eye level, a slow push-in.', action: 'The finished result beside {product}, held still.', onScreen: '{offer}. {cta}', cutdown: true },
     ],
   },
   {

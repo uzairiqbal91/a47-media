@@ -927,33 +927,160 @@ export function readRunLessonRefs(metadata: unknown): { refs: RunLessonRef[]; un
   return { refs, unavailable }
 }
 
+// ─── Video-ad lessons: universal (ENG-2100), then the brand's own (ENG-2006) ─────────────────────
+
+/** ENG-2100 — the approved universal ad lessons, for every brand's video ads. */
+export const UNIVERSAL_AD_LESSONS_TABLE = 'ad_universal_lessons'
+/** At most this many universal lessons reach one ad, so they never crowd out the brand's own. */
+export const UNIVERSAL_AD_LESSON_CAP = 4
+const UNIVERSAL_READ_LIMIT = 50
+
+/**
+ * ENG-2100 — the APPROVED universal ad lessons, newest approval first. `bansOnly` keeps only those
+ * with a mechanical ban: a customer's own video ad (no brand workspace) gets the bans, never the style
+ * text (Ken, 10 Nov). Never throws; a missing table (production before its migration) or a failed
+ * read gives none, logged.
+ */
+export async function loadUniversalAdLessons(
+  client: SupabaseClient,
+  options: { bansOnly: boolean },
+): Promise<WorkspaceLesson[]> {
+  try {
+    const { data, error } = await client
+      .from(UNIVERSAL_AD_LESSONS_TABLE)
+      .select('id, rule_text, targets, check_spec, approved_at')
+      .eq('status', 'approved')
+      .order('approved_at', { ascending: false })
+      .order('id', { ascending: true })
+      .limit(UNIVERSAL_READ_LIMIT)
+    if (error) {
+      // PGRST205: PostgREST's "no such table" (production before the migration). Not an error.
+      if (!isMissingTableError(error) && error.code !== 'PGRST205') console.error('[learning/lessons] universal ad lessons read failed:', error.message)
+      return []
+    }
+    const lessons = ((data ?? []) as Array<Record<string, unknown>>)
+      .map((row) => toWorkspaceLesson({ ...row, failure_signature: 'universal_ad_lesson', hit_count: 1 }))
+      .filter((lesson): lesson is WorkspaceLesson => lesson !== null)
+      .map((lesson): WorkspaceLesson => ({ ...lesson, universal: true }))
+    return options.bansOnly ? lessons.filter((lesson) => lesson.bans.length > 0) : lessons
+  } catch (err) {
+    console.error('[learning/lessons] universal ad lessons read threw:', err instanceof Error ? err.message : err)
+    return []
+  }
+}
+
+const sameLessonKey = (text: string) => text.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
+
+/** The brand lesson speaks about this banned thing without banning it ("one emoji in the hook"). */
+function brandAllows(brand: readonly WorkspaceLesson[], pattern: LessonBanPattern): boolean {
+  const cue = new RegExp(`\\b(?:${CUES[pattern]})\\b`, 'iu')
+  return brand.some((lesson) => cue.test(unwrapVerbatimLesson(lesson.text)) && !lesson.bans.some((ban) => ban.pattern === pattern))
+}
+
+/**
+ * ENG-2100 — the ONE precedence rule for every video-ad reader: universal lessons first, then the
+ * brand's own ad lessons (the reader adds the brand's good examples after both). The brand's lesson
+ * wins a clash:
+ *   - a universal ban the brand's lessons speak against (a brand lesson mentions the thing and does
+ *     not ban it: "Use one emoji in the hook caption") is dropped, and a universal lesson that was
+ *     only that ban is dropped whole;
+ *   - a universal lesson that says the same as a brand lesson is left out (the brand's copy is kept).
+ * Every approved universal lesson is kept here; each reader caps its own pick (copy, caption and
+ * format for the plan, visual for Enhance) at {@link UNIVERSAL_AD_LESSON_CAP}, and every ban counts. Pure.
+ */
+export function mergeAdLessons(universal: readonly WorkspaceLesson[], brand: readonly WorkspaceLesson[]): WorkspaceLesson[] {
+  const brandKeys = new Set(brand.map((lesson) => sameLessonKey(lesson.text)))
+  const kept: WorkspaceLesson[] = []
+  for (const lesson of universal) {
+    if (brandKeys.has(sameLessonKey(lesson.text))) continue
+    const bans = lesson.bans.filter((ban) => !brandAllows(brand, ban.pattern))
+    // Only a lesson whose every ban the brand overrides, and that says nothing else, is dropped whole.
+    if (lesson.bans.length > 0 && bans.length === 0 && !lessonRemainder(lesson.text, lesson.bans)) continue
+    kept.push({ ...lesson, bans, universal: true })
+  }
+  return [...kept, ...brand]
+}
+
+/**
+ * ENG-2100 — the lessons every video-ad reader uses (`plan_ad`'s notes and caption bans, Enhance, the
+ * ad check): the approved universal lessons and the brand's own ad lessons, in the order and with the
+ * precedence of {@link mergeAdLessons}. With no brand workspace (a customer's own ad) only the universal
+ * BANS apply, never universal style text. A failed brand read is `ok: false`, as `loadWorkspaceLessons`.
+ */
+export async function loadAdLessons(client: SupabaseClient, workspaceId: string | null): Promise<LessonsLoad> {
+  const [universal, brand] = await Promise.all([
+    loadUniversalAdLessons(client, { bansOnly: !workspaceId }),
+    workspaceId ? loadWorkspaceLessons(client, workspaceId, { scope: 'ads' }) : Promise.resolve<LessonsLoad>({ ok: true, lessons: [] }),
+  ])
+  if (!brand.ok) return brand
+  return { ok: true, lessons: mergeAdLessons(universal, brand.lessons) }
+}
+
 /** ENG-2006 — what a video ad plan takes from the brand's ad lessons: copy, caption and format. */
 export const AD_PLAN_LESSON_TARGETS: readonly LessonTarget[] = ['copy', 'caption', 'format']
 export const AD_PLAN_LESSON_CAP = 8
 export const AD_PLAN_LESSONS_BUDGET_CHARS = 1200
+/** ENG-2100 — the universal lessons' own share, so they never take the brand's room. */
+export const AD_PLAN_UNIVERSAL_BUDGET_CHARS = 600
 
-/**
- * ENG-2006 — the brand's ad lessons for a `plan_ad` video plan: those about the hook, captions, copy
- * or format (most repeated first, at most {@link AD_PLAN_LESSON_CAP} within the budget), the ids used,
- * and the mechanical bans of every ad lesson (a ban applies to the captions whatever its target).
- * Plain text, never quoted: these become plan notes the calling assistant reads.
- */
-export function adPlanLessonsFor(lessons: readonly WorkspaceLesson[]): { texts: string[]; ids: string[]; bans: LessonBan[] } {
-  const picked = lessons
-    .filter((lesson) => lesson.targets.some((target) => AD_PLAN_LESSON_TARGETS.includes(target)))
-    .slice(0, AD_PLAN_LESSON_CAP)
+function pickWithin(lessons: readonly WorkspaceLesson[], cap: number, budget: number): { texts: string[]; ids: string[] } {
   const texts: string[] = []
   const ids: string[] = []
   let used = 0
-  for (const lesson of picked) {
-    if (used + lesson.text.length + 3 > AD_PLAN_LESSONS_BUDGET_CHARS) break
+  for (const lesson of lessons.filter((l) => l.targets.some((target) => AD_PLAN_LESSON_TARGETS.includes(target))).slice(0, cap)) {
+    if (used + lesson.text.length + 3 > budget) break
     texts.push(lesson.text)
     ids.push(lesson.id)
     used += lesson.text.length + 3
   }
   const banning = lessons.filter((lesson) => lesson.bans.length > 0)
   for (const lesson of banning) if (!ids.includes(lesson.id)) ids.push(lesson.id)
-  return { texts, ids, bans: mergeBans(banning.flatMap((lesson) => lesson.bans)) }
+  return { texts, ids }
+}
+
+export type AdPlanLessons = {
+  /** The brand's own lessons for the notes, and their ids (with every banning brand lesson). */
+  texts: string[]
+  ids: string[]
+  /** ENG-2100 — the universal lessons for the notes (listed first), and their ids. */
+  universalTexts: string[]
+  universalIds: string[]
+  /** Every mechanical ban in force, universal and brand. A ban applies to the captions whatever its target. */
+  bans: LessonBan[]
+  /** The bans the brand's own lessons carry (the rest come from universal lessons). */
+  brandBans: LessonBan[]
+}
+
+/**
+ * ENG-2006 / ENG-2100 — the ad lessons for a `plan_ad` video plan: those about the hook, captions,
+ * copy or format, universal and the brand's own each within their own cap and budget (most repeated
+ * first), the ids used, and the mechanical bans of every lesson. Plain text, never quoted: these become
+ * plan notes the calling assistant reads.
+ */
+export function adPlanLessonsFor(lessons: readonly WorkspaceLesson[]): AdPlanLessons {
+  const universal = lessons.filter((lesson) => lesson.universal)
+  const brand = lessons.filter((lesson) => !lesson.universal)
+  const own = pickWithin(brand, AD_PLAN_LESSON_CAP, AD_PLAN_LESSONS_BUDGET_CHARS)
+  const shared = pickWithin(universal, UNIVERSAL_AD_LESSON_CAP, AD_PLAN_UNIVERSAL_BUDGET_CHARS)
+  return {
+    texts: own.texts,
+    ids: own.ids,
+    universalTexts: shared.texts,
+    universalIds: shared.ids,
+    bans: mergeBans(lessons.flatMap((lesson) => lesson.bans)),
+    brandBans: mergeBans(brand.flatMap((lesson) => lesson.bans)),
+  }
+}
+
+/** ENG-2100 — Enhance's visual lessons: the universal ones and the brand's own, each in its own budget. */
+export function adVisualLessonsFor(lessons: readonly WorkspaceLesson[]): {
+  universal: { texts: string[]; ids: string[] }
+  brand: { texts: string[]; ids: string[] }
+} {
+  return {
+    universal: visualLessonsFor(lessons.filter((lesson) => lesson.universal && lesson.targets.includes('visual')).slice(0, UNIVERSAL_AD_LESSON_CAP)),
+    brand: visualLessonsFor(lessons.filter((lesson) => !lesson.universal)),
+  }
 }
 
 /**

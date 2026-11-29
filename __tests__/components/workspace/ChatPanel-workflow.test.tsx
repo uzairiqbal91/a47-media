@@ -40,6 +40,7 @@ vi.mock('next/navigation', () => ({
 import {
   ChatPanel,
   ACTIVE_TASK_POLL_MS,
+  ACTIVE_TASK_FAST_POLL_MS,
   ACTIVE_TASK_GONE_POLLS,
   PARK_RECHECK_DELAYS,
   shouldAdoptPolledTaskAfterStop,
@@ -77,6 +78,19 @@ function jsonResponse(body: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(body), {
     headers: { 'Content-Type': 'application/json' },
     ...init,
+  })
+}
+
+/**
+ * ENG-2474 — the active-task poll runs one read at a time and measures its cadence on the clock, so
+ * a test fakes `setInterval` and `Date` and moves them one tick at a time, letting each poll's read
+ * settle before the next tick (a single big jump fires every tick while the first read is in flight).
+ */
+async function advancePollTicks(ms: number) {
+  await act(async () => {
+    for (let elapsed = 0; elapsed < ms; elapsed += ACTIVE_TASK_FAST_POLL_MS) {
+      await vi.advanceTimersByTimeAsync(ACTIVE_TASK_FAST_POLL_MS)
+    }
   })
 }
 
@@ -187,7 +201,8 @@ describe('ChatPanel durable workflow integration', () => {
     expect(options.taskId?.()).toBe('task-1')
     expect(options.conversationId?.()).toBe('conversation-1')
     expect(options.initialStartIndex).toBe(-50)
-    expect(await screen.findByText(/Resumed text/)).toBeInTheDocument()
+    // ENG-507 — the hidden live region repeats the reply for screen readers; read the visible transcript.
+    expect(await within(screen.getByTestId('chat-transcript')).findByText(/Resumed text/)).toBeInTheDocument()
   })
 
   it('sends new turns through WorkflowChatTransport instead of posting custom SSE by hand', async () => {
@@ -201,7 +216,13 @@ describe('ChatPanel durable workflow integration', () => {
       chatId: expect.stringMatching(/^new-/),
       trigger: 'submit-message',
     })))
-    expect(await screen.findByText(/Durable hello/)).toBeInTheDocument()
+    // ENG-507 — the hidden live region repeats the reply for screen readers; read the visible transcript.
+    expect(await within(screen.getByTestId('chat-transcript')).findByText(/Durable hello/)).toBeInTheDocument()
+    // … and the one live region reads the finished reply out once (a repeat would add the no-break space).
+    const announcements = await screen.findAllByText(/^Agent replied:/)
+    expect(announcements).toHaveLength(1)
+    expect(announcements[0]).toHaveAttribute('aria-live', 'polite')
+    expect(announcements[0].textContent).toBe('Agent replied: Durable hello')
     expect(vi.mocked(fetch)).not.toHaveBeenCalledWith(
       '/api/agent/workspace-1/chat',
       expect.anything(),
@@ -1227,8 +1248,8 @@ describe('ChatPanel durable workflow integration', () => {
   })
 
   it('stops Thinking when the durable task dies under a hung stream', async () => {
-    // Only fake setInterval — faking Date/Promise timers hangs the chat SDK.
-    vi.useFakeTimers({ toFake: ['setInterval'] })
+    // Only fake setInterval and Date (the poll's clock, ENG-2474) — faking setTimeout/Promise timers hangs the chat SDK.
+    vi.useFakeTimers({ toFake: ['setInterval', 'Date'] })
     try {
       mocks.sendMessages.mockImplementation(async () => {
         transportOptions().onConversationId?.('conversation-1')
@@ -1269,14 +1290,7 @@ describe('ChatPanel durable workflow integration', () => {
 
       expect(await screen.findByText('Creating the content')).toBeInTheDocument()
 
-      await act(async () => {
-        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
-        await Promise.resolve()
-        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
-        await Promise.resolve()
-        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS * ACTIVE_TASK_GONE_POLLS)
-        await Promise.resolve()
-      })
+      await advancePollTicks(ACTIVE_TASK_POLL_MS * (2 + ACTIVE_TASK_GONE_POLLS))
 
       await waitFor(() => {
         expect(screen.getAllByText(/This turn stopped before it finished/).length).toBeGreaterThan(0)
@@ -1308,7 +1322,7 @@ describe('ChatPanel durable workflow integration', () => {
   }
 
   it('a task the poll lost sight of but the server says is PARKED on a question gets its card back, not a dead-turn stamp (ENG-780)', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval'] })
+    vi.useFakeTimers({ toFake: ['setInterval', 'Date'] })
     try {
       mocks.sendMessages.mockImplementation(async () => {
         transportOptions().onConversationId?.('conversation-1')
@@ -1346,14 +1360,7 @@ describe('ChatPanel durable workflow integration', () => {
       fireEvent.click(screen.getByTitle('Send'))
       expect(await screen.findByText('Creating the content')).toBeInTheDocument()
 
-      await act(async () => {
-        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
-        await Promise.resolve()
-        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
-        await Promise.resolve()
-        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS * ACTIVE_TASK_GONE_POLLS)
-        await Promise.resolve()
-      })
+      await advancePollTicks(ACTIVE_TASK_POLL_MS * (2 + ACTIVE_TASK_GONE_POLLS))
 
       expect(await screen.findByText('How many slides would you like?')).toBeInTheDocument()
       expect(screen.queryByText(/This turn stopped before it finished/)).toBeNull()
@@ -1364,7 +1371,7 @@ describe('ChatPanel durable workflow integration', () => {
   })
 
   it('a question card on screen keeps the composer open while the stream is still running, and a typed reply answers it (ENG-780)', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval'] })
+    vi.useFakeTimers({ toFake: ['setInterval', 'Date'] })
     try {
       mocks.sendMessages.mockImplementation(async () => {
         transportOptions().onConversationId?.('conversation-1')
