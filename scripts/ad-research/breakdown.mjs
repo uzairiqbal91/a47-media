@@ -25,7 +25,8 @@
 // store.mjs does, and the recipe is upserted into `ad_breakdowns` with its cost.
 //
 // Needs OPENROUTER_API_KEY and a staging service key (SUPABASE_STAGING_SERVICE_ROLE_KEY, or
-// SUPABASE_SERVICE_ROLE_KEY when NEXT_PUBLIC_SUPABASE_URL is the staging project).
+// SUPABASE_SERVICE_ROLE_KEY when NEXT_PUBLIC_SUPABASE_URL is the staging project). Production only
+// with --production AND SUPABASE_PRODUCTION_SERVICE_ROLE_KEY (target.mjs).
 
 import { mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -37,10 +38,10 @@ import { createClient } from "@supabase/supabase-js";
 import { applyHandChecks, aspectOf, buildRecipe, findCuts, fixSavedRecipe, FRAME_WIDTH, framePath, frameTimeSec, planAdBrief, recipeUserPrompt, RECIPE_SYSTEM_PROMPT, shotsFromCuts, summariseRecipe, withBeatContext } from "./breakdown-recipe.mjs";
 import { callModel, cutFrame, frameMeasures, MODEL_ID, prepare, probeSeconds, probeSize, sceneTimes, spentSoFar } from "./detect.mjs";
 import { extractJson } from "./detect-labels.mjs";
+import { resolveTarget, targetLine } from "./target.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
-const STAGING_REF = "tizwxetsanhgrwuzldim";
 const BUCKET = "ad-library";
 // Whole ad up to this; longer posts (trend vlogs) are cut here and the recipe says so.
 const MAX_SECONDS = 120;
@@ -72,14 +73,10 @@ const framesOnly = args.includes("--frames");
 const beatsOnly = args.includes("--beats");
 const maxUsd = Number(opt("max-usd") ?? 5);
 
-function stagingClient() {
-  const envUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
-  const key =
-    process.env.SUPABASE_STAGING_SERVICE_ROLE_KEY ||
-    (envUrl.includes(`${STAGING_REF}.supabase.co`) ? process.env.SUPABASE_SERVICE_ROLE_KEY : null);
-  if (!key) throw new Error("Set SUPABASE_STAGING_SERVICE_ROLE_KEY (or a staging NEXT_PUBLIC_SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY).");
-  // Pinned to staging's address: no environment variable can point this at production.
-  return createClient(`https://${STAGING_REF}.supabase.co`, key, { auth: { persistSession: false } });
+function targetClient() {
+  const target = resolveTarget(args, process.env);
+  console.log(targetLine(target));
+  return createClient(target.url, target.key, { auth: { persistSession: false } });
 }
 
 async function ledger(db, externalId, costUsd, units) {
@@ -105,6 +102,9 @@ async function rowsToRun(db) {
     if (error) throw new Error(`read ad_library_items: ${error.message}`);
     return data ?? [];
   }
+  if (args.includes("--picks") && args.includes("--production")) {
+    throw new Error("--picks holds staging ids; on production pass --ids instead.");
+  }
   if (args.includes("--picks") || opt("ids")) {
     const ids = opt("ids") ? opt("ids").split(",") : PICKS.map((p) => p.id);
     const { data, error } = await db.from("ad_library_items").select(cols).in("id", ids);
@@ -114,7 +114,8 @@ async function rowsToRun(db) {
   const top = Number(opt("top") ?? 0);
   if (!top) throw new Error("Pass --picks, --ids or --top N");
   const out = [];
-  for (const category of ["coffee", "sneakers", "skincare"]) {
+  const { brands } = JSON.parse(await readFile(path.join(HERE, "brands.json"), "utf8"));
+  for (const category of [...new Set(brands.map((b) => b.category))]) {
     const { data, error } = await db.from("ad_library_items").select(cols).eq("category", category).eq("media_type", "VIDEO").is("unreadable_reason", null).not("labels", "is", null);
     if (error) throw new Error(`read ad_library_items: ${error.message}`);
     // Engagement for posts (plays), days running for Meta ads (no plays): rank each on its own scale.
@@ -241,7 +242,7 @@ async function breakdownOne(db, row, dir) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const db = stagingClient();
+  const db = targetClient();
   const rows = await rowsToRun(db);
   if (framesOnly || beatsOnly) {
     // ENG-2019 backfill. Free: ffmpeg + storage, no model call. Only `shots[].frame` /
@@ -385,5 +386,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
   }
   await writeFile(path.join(outDir, `run-${Date.now()}.json`), JSON.stringify({ spentUsd: spentSoFar(), results }, null, 2));
-  console.log(`\nSpent $${spentSoFar().toFixed(4)} on ${MODEL_ID} for ${results.filter((r) => !r.error).length} recipes. Saved in ad_breakdowns (staging) and ${path.relative(ROOT, outDir)}.`);
+  console.log(`\nSpent $${spentSoFar().toFixed(4)} on ${MODEL_ID} for ${results.filter((r) => !r.error).length} recipes. Saved in ad_breakdowns (${args.includes("--production") ? "PRODUCTION" : "staging"}) and ${path.relative(ROOT, outDir)}.`);
 }

@@ -161,6 +161,20 @@ describe('Run Now counts the run', () => {
       expect.objectContaining({ workspaceId: WORKSPACE, ownerUserId: OWNER }),
     )
   })
+
+  it('ENG-2451: keeps the run as Run now by the person who pressed it, not the owner', async () => {
+    const { client } = stubService({ last_run_at: STALE_LAST_RUN, run_count: 4 })
+    vi.mocked(authorizeAutomationById).mockResolvedValue({
+      ok: true, client, ownerUserId: OWNER, workspaceId: WORKSPACE,
+    } as never)
+
+    await POST(req(), { params })
+    await Promise.all(afterCallbacks.map((cb) => cb()))
+
+    expect(runWorkspaceAgentTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerUserId: OWNER, startedBy: { via: 'run_now', userId: USER } }),
+    )
+  })
 })
 
 describe('the increment is CAS-guarded, like the cron claim', () => {

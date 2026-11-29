@@ -11,6 +11,8 @@ const m = vi.hoisted(() => ({
   refund: vi.fn(async (..._a: unknown[]) => true),
   existing: null as Record<string, unknown> | null,
   inserted: [] as Array<Record<string, unknown>>,
+  /** ENG-2473 — make_reel's notes that it asked about an earlier link (`agent_task_events`). */
+  events: [] as Array<Record<string, unknown>>,
 }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 vi.mock('@/lib/usage/workspace-billing', () => ({ chargeAgentTool: m.charge, refundWorkspaceCharge: m.refund }))
@@ -45,6 +47,7 @@ beforeEach(() => {
   process.env.STYLED_VIDEO_ENABLED = 'true'
   m.existing = null
   m.inserted = []
+  m.events = []
   m.charge.mockImplementation(async (_s: unknown, input: { cents: number }) => ({ ok: true, charge: charge(input.cents) }))
 })
 afterEach(() => { delete process.env.CHAT_REELS_ENABLED; delete process.env.STYLED_VIDEO_ENABLED })
@@ -665,6 +668,7 @@ describe('ENG-1348 — "make a video carousel about that": the link was pasted i
         chain.eq = (column: string, value: unknown) => { filters[column] = value; return chain }
         chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-10-20T05:00:00Z' } : null, error: null })
         chain.insert = (row: Record<string, unknown>) => {
+          if (table === 'agent_task_events') { m.events.push(row); return Promise.resolve({ error: null }) }
           m.inserted.push(row)
           return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
         }
@@ -687,6 +691,8 @@ describe('ENG-1348 — "make a video carousel about that": the link was pasted i
     expect(out).toMatchObject({ success: false, data: { needsOperatorChoice: true }, error: expect.stringContaining('make the video carousel from the video you pasted earlier') })
     expect(m.charge).not.toHaveBeenCalled()
     expect(m.inserted).toHaveLength(0)
+  // ENG-2473 — the question is noted on this task, so a "yes" in any language is known to answer it.
+    expect(m.events).toEqual([expect.objectContaining({ task_id: 'task-1', workspace_id: 'ws-1', event_type: 'make_reel_earlier_link_asked', event_key: 'make_reel_earlier_link:x.com/videoclaw/status/2100262282878202360' })])
   })
 
   it('answered: the earlier post is the story (never a style, never a search for the paraphrase)', async () => {
@@ -774,7 +780,7 @@ describe('ENG-1348 — slides cut from a post pasted in an EARLIER message (stag
 
 describe('ENG-1834 — a podcast pasted earlier is never dropped into news research; a named window is the cut', () => {
   const YT = 'https://www.youtube.com/watch?v=EqhHiUJE8d0'
-  function convo(message: string, opts: { userEarlier?: string[]; agentEarlier?: string[]; reels?: Array<Record<string, unknown>>; questions?: unknown[] } = {}) {
+  function convo(message: string, opts: { userEarlier?: string[]; agentEarlier?: string[]; reels?: Array<Record<string, unknown>>; questions?: unknown[]; questionsAt?: string; agentWordsAt?: string; events?: Array<Record<string, unknown>> } = {}) {
     return {
       from: (table: string) => {
         const filters: Record<string, unknown> = {}
@@ -784,15 +790,17 @@ describe('ENG-1834 — a podcast pasted earlier is never dropped into news resea
         chain.eq = (col: string, val: unknown) => { filters[col] = val; return chain }
         chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-11-02T12:23:38Z' } : null, error: null })
         chain.insert = (row: Record<string, unknown>) => {
+          if (table === 'agent_task_events') { m.events.push(row); return Promise.resolve({ error: null }) }
           m.inserted.push(row)
           return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
         }
         chain.then = (resolve: (v: unknown) => unknown) => {
           if (table === 'agent_messages' && filters.role === 'user') return resolve({ data: (opts.userEarlier ?? []).map((content) => ({ content, created_at: '2026-11-02T12:17:55Z' })), error: null })
-          if (table === 'agent_messages' && filters.role === 'agent') return resolve({ data: (opts.agentEarlier ?? []).map((content) => ({ content })), error: null })
+          if (table === 'agent_messages' && filters.role === 'agent') return resolve({ data: (opts.agentEarlier ?? []).map((content) => ({ content, message_type: 'text', created_at: opts.agentWordsAt ?? '2026-11-02T12:18:00Z' })), error: null })
+          if (table === 'agent_task_events') return resolve({ data: opts.events ?? [], error: null })
           if (table === 'editorial_reels') return resolve({ data: opts.reels ?? [], error: null })
           if (table === 'agent_tasks') return resolve({ data: [{ id: 'task-0' }], error: null })
-          if (table === 'agent_task_questions') return resolve({ data: (opts.questions ?? []).map((questions) => ({ questions })), error: null })
+          if (table === 'agent_task_questions') return resolve({ data: (opts.questions ?? []).map((questions) => ({ questions, requested_at: opts.questionsAt ?? '2026-11-02T12:18:00Z' })), error: null })
           return resolve({ data: [], error: null })
         }
         return chain
@@ -814,6 +822,16 @@ describe('ENG-1834 — a podcast pasted earlier is never dropped into news resea
     const named = await executeMakeStyledVideo({ story: 'Bursa IPO pipeline grows' }, SCOPE, convo('search for a clip instead', { userEarlier: [`${YT} watch this`], agentEarlier: [`Should I make the reel from the video you pasted earlier (${YT}), or search?`] }), 'key-1834-b', 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(named).toMatchObject({ success: true })
     const asked = await executeMakeStyledVideo({ story: 'Bursa IPO pipeline grows' }, SCOPE, convo('search', { userEarlier: [`${YT} watch this`], questions: [[{ question: 'Use the podcast you pasted earlier, or search for a clip?' }]] }), 'key-1834-b2', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(asked).toMatchObject({ success: true })
+  }))
+
+  it('ENG-2473: make_reel\'s own note is not the question; a question after it, in any language, is', () => withLong(async () => {
+    const note = { event_key: `make_reel_earlier_link:youtube.com/video/eqhhiuje8d0`, created_at: '2026-11-02T12:20:00Z' }
+    // Refused and noted, but the agent called again without asking anyone: asked again, never a silent search.
+    const unasked = await executeMakeStyledVideo({ story: 'Bursa IPO pipeline grows' }, SCOPE, convo('go with the cut you propose', { userEarlier: [`${YT} watch this`], events: [note] }), 'key-2473-a', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(unasked).toMatchObject({ success: false, data: { needsOperatorChoice: true } })
+    // A Malay question asked after the note settles it: no link now is their choice of a search.
+    const asked = await executeMakeStyledVideo({ story: 'Bursa IPO pipeline grows' }, SCOPE, convo('cari klip lain', { userEarlier: [`${YT} watch this`], events: [note], questions: [[{ question: 'Gunakan podcast yang anda pautkan tadi?' }]], questionsAt: '2026-11-02T12:20:05Z' }), 'key-2473-b', 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(asked).toMatchObject({ success: true })
   }))
 

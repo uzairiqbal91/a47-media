@@ -29,6 +29,11 @@ export type SlotRow = {
 const PREFIX = 'Scheduled run for '
 const WAITING = ' is waiting: '
 const RETRY = '. It tries again every minute until '
+/**
+ * The cron's claim this soon after the window closes still reads as the slot starting late: it picked
+ * the row while the window was open, and a busy minute can finish after it. A Run now gets no grace.
+ */
+export const CRON_CLAIM_GRACE_MS = 5 * 60 * 1000
 
 /** Why a due row was not started this minute, in plain words. */
 export const SLOT_WAIT_REASONS = {
@@ -92,18 +97,23 @@ export async function noteSlotWaiting(
  * The note to keep once a row is claimed: "started late" if this slot was waiting, nothing if the old
  * note was about another slot. `undefined` means the note is not a slot note: leave it.
  */
-export function slotNoteAfterClaim(row: SlotRow, claimedAt: Date): string | null | undefined {
+export function slotNoteAfterClaim(row: SlotRow, claimedAt: Date, graceMs = 0): string | null | undefined {
   if (!isSlotNote(row.last_run_note)) return undefined
   const waiting = parseWaiting(row.last_run_note)
-  // No window cut-off here: a claim that lands just after the hour still explains itself.
   const slot = latestScheduledSlot(row, claimedAt)
-  if (!waiting || !slot || waiting.slot !== describeSlot(slot, row.timezone)) return null
+  // A claim after the window (a Run now later that morning, or the next morning before that day's
+  // slot) is not that slot starting late: the old note is cleared. The cron gets `graceMs`.
+  const tooLate = slot ? claimedAt.getTime() - slot.getTime() >= SCHEDULED_SLOT_WINDOW_MS + graceMs : true
+  if (!waiting || !slot || tooLate || waiting.slot !== describeSlot(slot, row.timezone)) return null
   return `${PREFIX}${waiting.slot} started late, at ${clockTime(claimedAt, row.timezone)}: ${waiting.reason}.`
 }
 
-/** Best effort, after a successful claim (the cron's or Run now's). `row` is as read before the claim. */
-export async function settleSlotNoteOnClaim(client: SupabaseClient, row: SlotRow, claimedAt: Date): Promise<void> {
-  const next = slotNoteAfterClaim(row, claimedAt)
+/**
+ * Best effort, after a successful claim (the cron's or Run now's). `row` is as read before the claim.
+ * The cron passes {@link CRON_CLAIM_GRACE_MS}.
+ */
+export async function settleSlotNoteOnClaim(client: SupabaseClient, row: SlotRow, claimedAt: Date, graceMs = 0): Promise<void> {
+  const next = slotNoteAfterClaim(row, claimedAt, graceMs)
   if (next === undefined) return
   try {
     const { error } = await client

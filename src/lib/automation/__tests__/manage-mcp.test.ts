@@ -296,13 +296,24 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
   })
 
   /** A finished post run with no draft: its task row, and the bell it left. */
-  function finishedRunClient(output: Record<string, unknown> | null, bell: string, automation: Record<string, unknown> = {}) {
+  function finishedRunClient(
+    output: Record<string, unknown> | null,
+    bell: string,
+    automation: Record<string, unknown> = {},
+    task: Record<string, unknown> = {},
+  ) {
     const rows: Record<string, unknown> = {
       automations: { id: AUTO, name: 'X', status: 'active', publisher_id: USER, client_workspace_id: WS, output_type: 'post', ...automation },
-      agent_tasks: { id: 'task-1', status: 'completed', last_error_code: null, created_at: '2026-11-23T12:36:00Z', output },
+      agent_tasks: { id: 'task-1', status: 'completed', last_error_code: null, created_at: '2026-11-23T12:36:00Z', output, ...task },
       notifications: { message: bell },
+      publishers: { display_name: 'Andre Teow' },
     }
     return {
+      auth: {
+        admin: {
+          getUserById: async (id: string) => ({ data: { user: { id, email: 'andre@example.com' } }, error: null }),
+        },
+      },
       from(table: string) {
         let columns = ''
         const read = async () => {
@@ -310,7 +321,13 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
           // Like PostgREST, a row carries only the columns asked for.
           const data = !row || columns.includes('*')
             ? row ?? null
-            : Object.fromEntries(columns.split(',').map((name) => name.trim()).map((name) => [name, row[name]]))
+            : Object.fromEntries(columns.split(',').map((name) => name.trim()).map((name) => {
+              // An aliased JSON path ("started_by:input->startedBy") comes back under its alias.
+              const [alias, path] = name.includes(':') ? name.split(':') : [name, name]
+              const [column, key] = path.split('->')
+              const value = row[column]
+              return [alias, key ? (value as Record<string, unknown> | undefined)?.[key] ?? null : value]
+            }))
           return { data, error: null }
         }
         const query: Record<string, unknown> = {
@@ -330,6 +347,43 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
     const response = await readAutomationResult({ userId: USER, automationId: AUTO, workspaceId: WS })
     return (await response.json()).result as { note?: string; task: { status: string; error_code: string | null } }
   }
+
+  it('ENG-2451: says how the last post run was started, and by whom', async () => {
+    const cases: Array<[unknown, string | undefined]> = [
+      [{ via: 'schedule' }, 'Scheduled'],
+      [{ via: 'run_now', userId: USER }, 'Run now by Andre Teow (andre@example.com)'],
+      [{ via: 'mcp', userId: USER }, 'MCP run_automation by Andre Teow (andre@example.com)'],
+      // A run from before ENG-2451, or a bad value: nothing is made up.
+      [undefined, undefined],
+      [{ via: 'run_now' }, undefined],
+    ]
+    for (const [startedBy, label] of cases) {
+      authAs(finishedRunClient({}, '', {}, { status: 'running', input: startedBy === undefined ? {} : { startedBy } }))
+      const response = await readAutomationResult({ userId: USER, automationId: AUTO, workspaceId: WS })
+      const { result } = await response.json() as { result: { task: { started_by?: string } } }
+      expect(result.task.started_by).toBe(label)
+    }
+  })
+
+  it('ENG-2451: leaves started_by out when the newest task is not the run last_run_at reports', async () => {
+    const run_now = { startedBy: { via: 'run_now', userId: USER } }
+    for (const automation of [
+      // A later claim (here an hour after the task) whose turn never started.
+      { last_run_at: '2026-11-23T13:36:00Z' },
+      // An ad run makes no agent task, so the newest task is an older post run.
+      { output_type: 'ad', ad_product_url: 'https://shop.example/bottle' },
+    ]) {
+      authAs(finishedRunClient({}, '', automation, { status: 'completed', input: run_now }))
+      const response = await readAutomationResult({ userId: USER, automationId: AUTO, workspaceId: WS })
+      const { result } = await response.json() as { result: { task: { started_by?: string } } }
+      expect(result.task.started_by).toBeUndefined()
+    }
+    // The task the claim started (created after last_run_at) keeps it.
+    authAs(finishedRunClient({}, '', { last_run_at: '2026-11-23T12:35:58Z' }, { status: 'completed', input: run_now }))
+    const response = await readAutomationResult({ userId: USER, automationId: AUTO, workspaceId: WS })
+    const { result } = await response.json() as { result: { task: { started_by?: string } } }
+    expect(result.task.started_by).toBe('Run now by Andre Teow (andre@example.com)')
+  })
 
   it('ENG-2438: a scheduled slot that never started is named, with the reason the cron left', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-27T00:02:00Z') })

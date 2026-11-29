@@ -51,8 +51,10 @@ export const GEMINI_VIDEO_MODEL = 'google/gemini-4-argon'
 // ENG-2467 (Andre, 28 Nov) — a carousel, highlight reel or trailer cut from a LONG YouTube video's
 // transcript (`pickTalkMoments`) runs on Hydrogen too; its words follow the operator's own words, or
 // the video's language when they gave none (`talkLanguageRule`).
-// Watching (`watch_video`), ad checks, style learning, reel template reading, the one-moment YouTube
-// pick and the YouTube quote bank stay on Argon above.
+// ENG-2476 (Andre, 29 Nov) — the one-moment pick from a transcript (`pickMoment`: a reel from a story
+// on a YouTube or X video, and the chat stills' topic) and the YouTube quote bank run on Hydrogen too.
+// Both copy the transcript's own words, so their language does not change.
+// Watching (`watch_video`), ad checks, style learning and reel template reading stay on Argon above.
 // Gemini 4 Neon is banned on our OpenRouter organisation (403), so it is not an option. Should
 // Hydrogen lose its provider the same way, every cut asks Argon instead (`isDeadModelPinError`).
 export const GEMINI_VIDEO_CUT_MODEL = 'google/gemini-4-hydrogen'

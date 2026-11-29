@@ -22,7 +22,7 @@ import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 import { longVideosEnabled } from '@/lib/ingest/youtube-clips'
 
-import { askWhichVideo, chooseTurnLink, earlierLinkSettled, ignoredLinksSentence, latestEarlierVideoLink, madeUpLinks, pastedState, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
+import { askWhichVideo, chooseTurnLink, earlierLinkSettled, ignoredLinksSentence, latestEarlierVideoLink, madeUpLinks, pastedState, pastedVideoLinks, postKey, readTurnMessage, recordEarlierLinkAsked, unusedTurnLinks, type ToolResult } from './make-reel-tool'
 import { cutMarker, cutWindowIn, explicitWindow } from '@/lib/ingest/youtube-moment'
 
 export const STYLED_PLANNING_NOTE = 'The video is being planned: researching each story with dated sources, writing every page and finding a clip for each, '
@@ -297,7 +297,7 @@ export async function executeMakeStyledVideo(
   let pastedUrls: string[]
   let fromEarlierMessage = false
   if (format === 'reel') {
-    const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId })
+    const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId, workspaceId: scope.workspaceId })
     if ('refusal' in choice) return choice.refusal
     pastedUrls = choice.postUrl ? [choice.postUrl] : []
   } else if (turnLinks.length || !offeredClip || askedSlides) {
@@ -306,7 +306,7 @@ export async function executeMakeStyledVideo(
     // ENG-1348 — "make a video carousel about that": no link in this message, the one the operator
     // pasted EARLIER. The reel's rule (ENG-1236): used once they answered our question about that very
     // link, nothing started or charged before; a link nobody pasted is ignored.
-    const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId, made: 'video carousel' })
+    const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId, workspaceId: scope.workspaceId, made: 'video carousel' })
     if ('refusal' in choice) return choice.refusal
     pastedUrls = choice.postUrl ? [choice.postUrl] : []
     fromEarlierMessage = pastedUrls.length > 0
@@ -329,7 +329,7 @@ export async function executeMakeStyledVideo(
     // operator pasted a message before, and refused) — a link they pasted EARLIER, no video made from it
     // yet: the reel's rule (ENG-1236), used once they answered our question about it, nothing before.
     if (!url && offeredClip && !turnLinks.length) {
-      const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId, made: 'video carousel' })
+      const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId, workspaceId: scope.workspaceId, made: 'video carousel' })
       if ('refusal' in choice) return choice.refusal
       url = choice.postUrl
     }
@@ -429,6 +429,7 @@ export async function executeMakeStyledVideo(
   if (format === 'reel' && !pastedUrls.length && !findVideo && slides === null && turn) {
     const earlier = await latestEarlierVideoLink(service, { conversationId, before: turn.createdAt, youtubeVideos: longVideosEnabled() })
     if (earlier && !(await earlierLinkSettled(service, { conversationId, url: earlier.url, since: earlier.pastedAt }))) {
+      await recordEarlierLinkAsked(service, { taskId, workspaceId: scope.workspaceId, url: earlier.url })
       return { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(earlier.url) }
     }
   }

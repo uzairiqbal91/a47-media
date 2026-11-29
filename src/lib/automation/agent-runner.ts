@@ -18,6 +18,7 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 import { withEvergreenBeatNote } from '@/lib/automation/evergreen-beat'
 import { loadRecentRunConcepts, withVarietyNote } from '@/lib/automation/variety'
+import type { AutomationStartedBy } from '@/lib/automation/started-by'
 
 export { HEADLESS_FORBIDDEN_TOOLS }
 
@@ -82,6 +83,8 @@ export interface RunWorkspaceAgentTurnParams {
   variety?: boolean
   /** Stored on the task at the start of the run so the finish bell and the result tool can find it. */
   automationId?: string
+  /** ENG-2451: the schedule, Run now or MCP, and who. Stored on the task with `automationId`. */
+  startedBy?: AutomationStartedBy
 }
 
 /**
@@ -144,6 +147,7 @@ async function stampAutomationId(
   client: SupabaseClient,
   taskId: string,
   automationId: string,
+  startedBy?: AutomationStartedBy,
 ): Promise<void> {
   try {
     const { data: task, error: readError } = await client
@@ -155,17 +159,18 @@ async function stampAutomationId(
     const raw = task.input
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
     const input = raw as Record<string, unknown>
-    if (input.automationId === automationId) return
+    if (input.automationId === automationId && (!startedBy || input.startedBy)) return
     const { error } = await client
       .from('agent_tasks')
-      .update({ input: { ...input, automationId } })
+      .update({ input: { ...input, automationId, ...(startedBy ? { startedBy } : {}) } })
       .eq('id', taskId)
     if (error) {
-      console.warn('[automation] automation id not stamped on the task', { taskId, error: error.message })
+      console.warn('[automation] automation id not stamped on the task', { taskId, startedBy, error: error.message })
     }
   } catch (error) {
     console.warn('[automation] automation id not stamped on the task', {
       taskId,
+      startedBy,
       error: error instanceof Error ? error.message : 'unknown_error',
     })
   }
@@ -279,7 +284,7 @@ export async function runWorkspaceAgentTurn(
     })
     createdTaskId = task.id
     await persistClientVisibleUserMessage(serviceClient, task.messageId, fullInstruction, params.automationId)
-    if (params.automationId) await stampAutomationId(serviceClient, task.id, params.automationId)
+    if (params.automationId) await stampAutomationId(serviceClient, task.id, params.automationId, params.startedBy)
     if (params.runOnA47ConfirmedBy) {
       await recordStaffConfirmedTurn(serviceClient, {
         workspaceId: params.workspaceId,

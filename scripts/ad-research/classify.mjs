@@ -14,7 +14,8 @@
 // written to `workspace_cost_ledger` (operation `ad_library_classify`), and the cap counts what
 // earlier runs already spent there. Rows that already have these labels are skipped.
 //
-// Needs OPENROUTER_API_KEY and SUPABASE_STAGING_SERVICE_ROLE_KEY. Always writes to staging.
+// Needs OPENROUTER_API_KEY and SUPABASE_STAGING_SERVICE_ROLE_KEY. Writes to staging; production only
+// with --production AND SUPABASE_PRODUCTION_SERVICE_ROLE_KEY (target.mjs).
 
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -32,8 +33,8 @@ import {
   mergeClassification,
   normaliseClassification,
 } from "./classify-labels.mjs";
+import { resolveTarget, targetLine } from "./target.mjs";
 
-const STAGING_REF = "tizwxetsanhgrwuzldim";
 const BUCKET = "ad-library";
 const OPERATION = "ad_library_classify";
 const MAX_IMAGES = 3;
@@ -50,10 +51,9 @@ const maxSeconds = Number(opt("max-seconds") ?? 60);
 const limit = opt("limit") ? Number(opt("limit")) : Infinity;
 const ids = opt("ids")?.split(",").map((s) => s.trim()).filter(Boolean) ?? null;
 
-const serviceKey = process.env.SUPABASE_STAGING_SERVICE_ROLE_KEY;
-if (!serviceKey) throw new Error("Set SUPABASE_STAGING_SERVICE_ROLE_KEY (the staging project's service key).");
-// Pinned to staging's API address: no environment variable can point this at production.
-const db = createClient(`https://${STAGING_REF}.supabase.co`, serviceKey, { auth: { persistSession: false } });
+const target = resolveTarget(args, process.env);
+console.log(targetLine(target));
+const db = createClient(target.url, target.key, { auth: { persistSession: false } });
 
 const { data: all, error: readErr } = await db
   .from("ad_library_items")
