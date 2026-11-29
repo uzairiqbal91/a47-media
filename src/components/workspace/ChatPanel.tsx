@@ -1713,7 +1713,7 @@ export function ChatPanel() {
     let cancelled = false
     let misses = 0
     let seenTaskId: string | null = null
-    // ENG-2474 (review of #2928) — one read at a time: a poll on the tab's return must not race the
+    // ENG-2474 (review of PR 2928) — one read at a time: a poll on the tab's return must not race the
     // tick's, or one moment's "no task" would count as both of the two misses.
     let inFlight = false
     const poll = async () => {

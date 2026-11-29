@@ -337,7 +337,7 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
     : []
   if (sets.length) {
     // …and the operator chose the earlier video, not a search: the answers to THAT question set
-    // (review of #2928: an unrelated answer of the task is not a yes), stored the moment they gave them.
+    // (review of PR 2928: an unrelated answer of the task is not a yes), stored the moment they gave them.
     const waits = new Set(sets.map((row) => row.wait_sequence).filter((w): w is number => typeof w === 'number'))
     const { data: inputs, error: inputsError } = await service
       .from('agent_task_inputs')
@@ -360,7 +360,7 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
   if (!earlierError && names(earlier)) return true
   // ENG-2473 — asked in plain words at the end of the LAST turn (make_reel refused there and asked
   // about this link), answered in this new message: only a plain yes ("ya", "yes, use it"), never a
-  // new request that merely does not say no (review of #2928).
+  // new request that merely does not say no (review of PR 2928).
   if (input.turnMessage === undefined || !affirmsEarlierVideo(input.turnMessage)) return false
   const { data: previous, error: previousError } = await service
     .from('agent_tasks')
@@ -458,7 +458,7 @@ export function affirmsEarlierVideo(message: string): boolean {
 
 /**
  * ENG-1236 — whether the operator's answers chose the earlier video: at least one answer, and none of
- * them turns it down (review of #2928: "Tidak, cari klip lain" beside "6 slides" is a no). PURE.
+ * them turns it down (review of PR 2928: "Tidak, cari klip lain" beside "6 slides" is a no). PURE.
  */
 export function choseEarlierVideo(content: unknown): boolean {
   const raw = (content as { answers?: unknown } | null)?.answers

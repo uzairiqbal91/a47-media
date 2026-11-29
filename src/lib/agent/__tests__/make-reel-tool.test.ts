@@ -378,7 +378,7 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
     expect(m.charge).not.toHaveBeenCalled()
   })
 
-  it('ENG-2473 (review of #2928): a no to the video beside an answer to another question is still a no', async () => {
+  it('ENG-2473 (review of PR 2928): a no to the video beside an answer to another question is still a no', async () => {
     turn.message = 'Buat karusel video tentang video itu.'
     userMessages.push(`Make a reel from this video: ${IG}`)
     await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
@@ -412,7 +412,7 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
     expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
   })
 
-  it('ENG-2473 (review of #2928): asked at the end of the last turn, a NEW request is not a yes', async () => {
+  it('ENG-2473 (review of PR 2928): asked at the end of the last turn, a NEW request is not a yes', async () => {
     userMessages.push(`Make a reel from this video: ${IG}`)
     turn.message = 'Make a reel of that.'
     await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-0', { dispatch: dispatch() })
