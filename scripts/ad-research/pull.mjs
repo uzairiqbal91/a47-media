@@ -2,7 +2,7 @@
 // ENG-1828: pull the ad library for the week-45 test brands through Apify.
 //
 //   node scripts/ad-research/pull.mjs --dry-run              # plan and cost, no calls
-//   node scripts/ad-research/pull.mjs [--only coffee]        # needs APIFY_TOKEN or APIFY_API_KEY
+//   node scripts/ad-research/pull.mjs [--only coffee,bakery] # needs APIFY_TOKEN or APIFY_API_KEY
 //
 // Per brand, from brands.json:
 //   - Meta Ad Library: active ads from each competitor's (and own) Facebook page.
@@ -32,7 +32,10 @@ const TIKTOK_ADS_RUN_OVERHEAD = 0.05;
 
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
-const only = args.includes("--only") ? args[args.indexOf("--only") + 1] : null;
+// --only takes one slug or a comma list (coffee,bakery).
+const only = args.includes("--only")
+  ? args[args.indexOf("--only") + 1].split(",")
+  : null;
 // --sources profiles,trends reruns only those sources and keeps the other rows from
 // today's saved file for the brand. Names: meta, tiktokAds, profiles, trends.
 const SOURCE_ROWS = {
@@ -57,8 +60,9 @@ const day = pulledAt.slice(0, 10);
 const config = JSON.parse(
   await readFile(path.join(HERE, "brands.json"), "utf8"),
 );
-const brands = config.brands.filter((b) => !only || b.slug === only);
-if (brands.length === 0) throw new Error(`No brand with slug "${only}"`);
+const brands = config.brands.filter((b) => !only || only.includes(b.slug));
+const unknown = (only ?? []).filter((s) => !config.brands.some((b) => b.slug === s));
+if (unknown.length) throw new Error(`No brand with slug "${unknown.join(", ")}"`);
 const limit = config.perSourceLimit;
 
 const pagesFor = (brand) => [...brand.ownAccounts, ...brand.competitors];

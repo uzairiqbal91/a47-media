@@ -4,7 +4,7 @@
 //   node scripts/ad-research/store.mjs --pull                 # pull.mjs first, then store + analyse
 //   node scripts/ad-research/store.mjs --date 2026-11-04      # use that day's pulled files
 //   node scripts/ad-research/store.mjs --dry-run              # counts and plan, no calls
-//   options: --only coffee  --max-usd 10  --since <ISO time>  --skip-analysis
+//   options: --only coffee (or coffee,bakery)  --max-usd 10  --since <ISO time>  --skip-analysis
 //
 // Per ad: one `ad_library_items` row (upserted on source + source_ad_id, so a rerun never
 // duplicates), its file(s) in the private `ad-library` bucket, and the ENG-1829 detector's labels
@@ -15,7 +15,8 @@
 // its row (`unreadable_reason`), never guessed around.
 //
 // Needs APIFY_API_KEY (or APIFY_TOKEN), OPENROUTER_API_KEY and SUPABASE_STAGING_SERVICE_ROLE_KEY.
-// Always writes to the staging project; its address is fixed below.
+// Writes to staging. Production only with --production AND SUPABASE_PRODUCTION_SERVICE_ROLE_KEY
+// (target.mjs); both addresses are fixed there.
 
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -27,6 +28,7 @@ import { promisify } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 
 import { detectOne, MODEL_ID, spentSoFar } from "./detect.mjs";
+import { resolveTarget, targetLine } from "./target.mjs";
 import {
   dedupe,
   labelsForRow,
@@ -39,7 +41,6 @@ import {
 const run = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
-const STAGING_REF = "tizwxetsanhgrwuzldim";
 const BUCKET = "ad-library";
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 // Watch the whole video. A safety stop only: ads and trend posts here run well under this.
@@ -77,7 +78,7 @@ const outDir = path.join(ROOT, "scripts/test-output/ad-research", day);
 const filesDir = path.join(outDir, "files");
 const { brands } = JSON.parse(await readFile(path.join(HERE, "brands.json"), "utf8"));
 const pulled = [];
-for (const b of brands.filter((x) => !only || x.slug === only)) {
+for (const b of brands.filter((x) => !only || only.split(",").includes(x.slug))) {
   const f = path.join(outDir, `${b.slug}.json`);
   if (existsSync(f)) pulled.push(...JSON.parse(await readFile(f, "utf8")));
 }
@@ -93,12 +94,10 @@ if (dryRun) {
   process.exit(0);
 }
 
-// Pinned to staging's API address: no environment variable can point this at production.
-const supabaseUrl = `https://${STAGING_REF}.supabase.co`;
-const serviceKey = process.env.SUPABASE_STAGING_SERVICE_ROLE_KEY;
-if (!serviceKey) throw new Error("Set SUPABASE_STAGING_SERVICE_ROLE_KEY (the staging project's service key).");
+const target = resolveTarget(args, process.env);
 if (!apifyToken) throw new Error("Set APIFY_API_KEY or APIFY_TOKEN");
-const db = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
+console.log(targetLine(target));
+const db = createClient(target.url, target.key, { auth: { persistSession: false } });
 
 /* ── spending ── */
 

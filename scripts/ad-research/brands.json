@@ -114,6 +114,81 @@
         "sole"
       ],
       "tiktokProfiles": ["nike", "weareallbirds", "on"]
+    },
+    {
+      "slug": "cold-brew",
+      "name": "Category: cold brew (ENG-2139)",
+      "category": "cold-brew",
+      "tiktokIndustry": null,
+      "trendHashtags": ["coldbrew", "coldbrewcoffee"],
+      "ownAccounts": [],
+      "competitors": [
+        { "name": "Chameleon Cold-Brew", "facebookPage": "https://www.facebook.com/chameleoncoldbrew" },
+        { "name": "Stok Cold Brew", "facebookPage": "https://www.facebook.com/stokcoldbrew" },
+        { "name": "La Colombe", "facebookPage": "https://www.facebook.com/lacolombecoffee" }
+      ],
+      "adKeywords": ["cold brew", "coldbrew", "iced coffee", "concentrate"],
+      "tiktokProfiles": ["chameleoncoldbrew", "stokcoldbrew", "lacolombecoffee"]
+    },
+    {
+      "slug": "bakery",
+      "name": "Category: bakery (ENG-2139)",
+      "category": "bakery",
+      "tiktokIndustry": null,
+      "trendHashtags": ["bakery", "bakingtiktok"],
+      "ownAccounts": [],
+      "competitors": [
+        { "name": "Crumbl", "facebookPage": "https://www.facebook.com/crumblcookies" },
+        { "name": "Insomnia Cookies", "facebookPage": "https://www.facebook.com/insomniacookies" },
+        { "name": "Magnolia Bakery", "facebookPage": "https://www.facebook.com/magnoliabakery" }
+      ],
+      "adKeywords": ["cookie", "bake", "bakery", "pastry", "bread", "cake", "croissant"],
+      "tiktokProfiles": ["crumbl", "insomniacookies", "magnoliabakery"]
+    },
+    {
+      "slug": "drinkware",
+      "name": "Category: drinkware (ENG-2139)",
+      "category": "drinkware",
+      "tiktokIndustry": null,
+      "trendHashtags": ["owala", "stanleycup"],
+      "ownAccounts": [],
+      "competitors": [
+        { "name": "Stanley", "facebookPage": "https://www.facebook.com/stanley1913" },
+        { "name": "Owala", "facebookPage": "https://www.facebook.com/owalalife" },
+        { "name": "Hydro Flask", "facebookPage": "https://www.facebook.com/hydroflask" }
+      ],
+      "adKeywords": ["bottle", "tumbler", "cup", "flask", "mug", "drinkware"],
+      "tiktokProfiles": ["stanley1913", "owalalife", "hydroflask"]
+    },
+    {
+      "slug": "pimple-patches",
+      "name": "Category: pimple patches (ENG-2139)",
+      "category": "pimple-patches",
+      "tiktokIndustry": null,
+      "trendHashtags": ["pimplepatch", "pimplepatches"],
+      "ownAccounts": [],
+      "competitors": [
+        { "name": "Hero Cosmetics (Mighty Patch)", "facebookPage": "https://www.facebook.com/herocosmetics" },
+        { "name": "Starface", "facebookPage": "https://www.facebook.com/starface" },
+        { "name": "Peace Out Skincare", "facebookPage": "https://www.facebook.com/peaceoutskincare" }
+      ],
+      "adKeywords": ["patch", "pimple", "acne", "blemish", "zit"],
+      "tiktokProfiles": ["herocosmetics", "starface", "peaceoutskincare"]
+    },
+    {
+      "slug": "cat-treats",
+      "name": "Category: cat treats (ENG-2139)",
+      "category": "cat-treats",
+      "tiktokIndustry": null,
+      "trendHashtags": ["cattreats", "churu"],
+      "ownAccounts": [],
+      "competitors": [
+        { "name": "Temptations", "facebookPage": "https://www.facebook.com/temptations" },
+        { "name": "INABA Churu", "facebookPage": "https://www.facebook.com/inabafoodsusa" },
+        { "name": "Delectables (Hartz)", "facebookPage": "https://www.facebook.com/hartz" }
+      ],
+      "adKeywords": ["cat", "treat", "churu", "kitty", "feline"],
+      "tiktokProfiles": ["temptationstreats", "inabachuru_us"]
     }
   ],
   "tiktokAdPool": 50
