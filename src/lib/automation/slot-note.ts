@@ -29,6 +29,8 @@ export type SlotRow = {
 const PREFIX = 'Scheduled run for '
 const WAITING = ' is waiting: '
 const RETRY = '. It tries again every minute until '
+/** A claim this soon after the window closes still reads as the slot starting late. */
+const CLAIM_GRACE_MS = 5 * 60 * 1000
 
 /** Why a due row was not started this minute, in plain words. */
 export const SLOT_WAIT_REASONS = {
@@ -95,9 +97,11 @@ export async function noteSlotWaiting(
 export function slotNoteAfterClaim(row: SlotRow, claimedAt: Date): string | null | undefined {
   if (!isSlotNote(row.last_run_note)) return undefined
   const waiting = parseWaiting(row.last_run_note)
-  // No window cut-off here: a claim that lands just after the hour still explains itself.
   const slot = latestScheduledSlot(row, claimedAt)
-  if (!waiting || !slot || waiting.slot !== describeSlot(slot, row.timezone)) return null
+  // A claim that lands just after the hour still explains itself. One much later (a Run now the next
+  // morning, before that day's slot) is not that slot starting late: the old note is cleared.
+  const tooLate = slot ? claimedAt.getTime() - slot.getTime() >= SCHEDULED_SLOT_WINDOW_MS + CLAIM_GRACE_MS : true
+  if (!waiting || !slot || tooLate || waiting.slot !== describeSlot(slot, row.timezone)) return null
   return `${PREFIX}${waiting.slot} started late, at ${clockTime(claimedAt, row.timezone)}: ${waiting.reason}.`
 }
 

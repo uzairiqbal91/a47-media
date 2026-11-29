@@ -101,6 +101,92 @@ describe('dueScheduledSlot (ENG-2438)', () => {
   })
 })
 
+describe('Run now near the slot (ENG-2475)', () => {
+  // Proof & Crumb's 06:15 Kuala Lumpur slot on 27 Nov is 22:15 UTC on 26 Nov. Yesterday's cron run is 22:15:50 on 25 Nov.
+  const slotNow = at('2026-11-26T22:15:30Z')
+
+  it('Run now 30 minutes before the slot takes that slot: no scheduled run', () => {
+    const row = daily('06:15:00', '2026-11-26T21:45:00Z')
+    expect(dueScheduledSlot(row, slotNow)).toBeNull()
+    expect(dueScheduledSlot(row, at('2026-11-26T22:45:00Z'))).toBeNull()
+  })
+
+  it('Run now exactly 1 hour before still takes the slot; 1 hour and 1 second before does not', () => {
+    expect(dueScheduledSlot(daily('06:15:00', '2026-11-26T21:15:00.000Z'), slotNow)).toBeNull()
+    expect(dueScheduledSlot(daily('06:15:00', '2026-11-26T21:14:59.000Z'), slotNow)?.toISOString())
+      .toBe('2026-11-26T22:15:00.000Z')
+  })
+
+  it('Run now 2 hours before is an extra run: the scheduled run still happens', () => {
+    expect(dueScheduledSlot(daily('06:15:00', '2026-11-26T20:15:00Z'), slotNow)?.toISOString())
+      .toBe('2026-11-26T22:15:00.000Z')
+  })
+
+  it('Run now after the slot began takes the slot', () => {
+    expect(dueScheduledSlot(daily('06:15:00', '2026-11-26T22:16:10Z'), at('2026-11-26T22:17:00Z'))).toBeNull()
+  })
+
+  it("leaves the next day's slot alone after a Run now that took today's", () => {
+    const row = daily('06:15:00', '2026-11-26T21:45:00Z')
+    expect(dueScheduledSlot(row, at('2026-11-27T22:15:30Z'))?.toISOString()).toBe('2026-11-27T22:15:00.000Z')
+  })
+
+  it("yesterday's scheduled run never counts for today's slot", () => {
+    expect(dueScheduledSlot(daily('06:15:00', '2026-11-25T22:15:50Z'), slotNow)).not.toBeNull()
+    // Even one that started late, at the end of yesterday's window.
+    expect(dueScheduledSlot(daily('06:15:00', '2026-11-25T23:14:59Z'), slotNow)).not.toBeNull()
+  })
+
+  it('works across a daylight saving change (New York, 8 Mar 2026)', () => {
+    // 09:00 EDT is 13:00Z. A Run now at 12:30Z (08:30 EDT) takes it; one at 10:30Z (06:30 EDT) does not.
+    const ny = (lastRunAt: string) => daily('09:00:00', lastRunAt, 'America/New_York')
+    expect(dueScheduledSlot(ny('2026-03-08T12:30:00Z'), at('2026-03-08T13:00:30Z'))).toBeNull()
+    expect(dueScheduledSlot(ny('2026-03-08T10:30:00Z'), at('2026-03-08T13:00:30Z'))).not.toBeNull()
+  })
+
+  it('applies to weekly rows on their days', () => {
+    const weekly = { schedule_type: 'weekly', schedule_time: '06:00:00', schedule_days: [1], timezone: KL }
+    expect(dueScheduledSlot({ ...weekly, last_run_at: '2026-11-29T21:30:00Z' }, at('2026-11-29T22:00:30Z'))).toBeNull()
+    expect(dueScheduledSlot({ ...weekly, last_run_at: '2026-11-29T19:30:00Z' }, at('2026-11-29T22:00:30Z'))).not.toBeNull()
+  })
+
+  it('does not report a slot taken by an early Run now as missed', () => {
+    const row = { ...daily('06:15:00', '2026-11-26T21:45:00Z'), status: 'active', updated_at: '2026-11-23T12:19:52Z' }
+    expect(missedScheduledSlot(row, at('2026-11-27T00:02:00Z'))).toBeNull()
+  })
+
+  it('leaves hourly rows as they were', async () => {
+    const rows = [{ id: 'hourly', schedule_type: 'hourly', last_run_at: '2026-11-26T21:14:00Z' }]
+    const query = { select: () => query, eq: () => query, is: () => Promise.resolve({ data: rows, error: null }) }
+    const client = { from: () => query } as unknown as SupabaseClient
+    expect((await getDueAutomations(client, slotNow)).map((row) => row.id)).toEqual(['hourly'])
+  })
+})
+
+describe('Monday 1 Dec restart (ENG-2475)', () => {
+  // A row paused before 28 Nov and resumed on Sunday evening or Monday morning before its slot.
+  const paused = (time: string, resumedAt: string) => ({
+    ...daily(time, '2026-11-26T22:15:50Z'),
+    status: 'active',
+    created_at: '2026-11-20T10:00:00Z',
+    updated_at: resumedAt,
+  })
+
+  it('runs the first Monday slot once, then not again that hour', () => {
+    // 06:15 Kuala Lumpur on Mon 1 Dec is 22:15 UTC on 30 Nov.
+    const row = paused('06:15:00', '2026-11-30T21:50:00Z')
+    expect(dueScheduledSlot(row, at('2026-11-30T22:14:50Z'))).toBeNull()
+    expect(dueScheduledSlot(row, at('2026-11-30T22:15:50Z'))?.toISOString()).toBe('2026-11-30T22:15:00.000Z')
+    expect(dueScheduledSlot({ ...row, last_run_at: '2026-11-30T22:15:51Z' }, at('2026-11-30T22:16:50Z'))).toBeNull()
+  })
+
+  it('does not start a slot whose time had passed when the row was resumed', () => {
+    const row = paused('06:15:00', '2026-11-30T22:20:00Z')
+    expect(dueScheduledSlot(row, at('2026-11-30T22:20:50Z'))).toBeNull()
+    expect(missedScheduledSlot(row, at('2026-12-01T00:00:00Z'))).toBeNull()
+  })
+})
+
 describe('missedScheduledSlot (ENG-2438)', () => {
   const base = {
     ...daily('06:15:00', '2026-11-26T09:08:43.843Z'),

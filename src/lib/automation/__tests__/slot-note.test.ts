@@ -74,6 +74,11 @@ describe('slot notes (ENG-2438)', () => {
     expect(slotNoteAfterClaim({ ...row, last_run_note: WAITING }, at('2026-11-26T23:15:03Z'))).toContain('started late, at 07:15')
   })
 
+  it("clears yesterday's waiting note on a Run now the next morning, before that day's slot (ENG-2475)", () => {
+    // The 27 Nov slot (22:15 UTC on 26 Nov) was missed; Run now at 05:45 on 28 Nov (21:45 UTC on 27 Nov).
+    expect(slotNoteAfterClaim({ ...row, last_run_note: WAITING }, at('2026-11-27T21:45:00Z'))).toBeNull()
+  })
+
   it("clears a slot note left from another day's slot", () => {
     expect(slotNoteAfterClaim({ ...row, last_run_note: WAITING }, at('2026-11-27T22:15:50Z'))).toBeNull()
     const late = "Scheduled run for 06:15 on 27 Nov (Asia/Kuala_Lumpur) started late, at 06:31: x."

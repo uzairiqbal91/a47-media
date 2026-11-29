@@ -525,7 +525,7 @@ export function registerAutomationTools(
       title: 'Run automation',
       description: 'Runs one automation now. A post returns the task id. An ad returns the generation id and result_url. '
         + 'Without confirm_spend: true a post says about the 20-slide piece price, plus any video tools the run uses. An ad says its per-run price, or that the price could not be worked out. Nothing starts. '
-        + 'A second run within 2 minutes is refused. An ad that finds the workspace out of usage fails, pauses, and rings the bell. It does not keep retrying. '
+        + 'A second run within 2 minutes is refused. A run in the hour before a daily or weekly slot counts as that slot, so the slot does not run again; an earlier run is an extra run. An ad that finds the workspace out of usage fails, pauses, and rings the bell. It does not keep retrying. '
         + `Nothing is posted. A post stays a draft awaiting approval. Staff publish it with post_it. The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
