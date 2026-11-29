@@ -24,8 +24,9 @@ import { promisify } from 'node:util'
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { GEMINI_VIDEO_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
+import { GEMINI_VIDEO_CUT_MODEL, GEMINI_VIDEO_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { isDeadModelPinError } from '@/lib/agent/watch-video'
 import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { recordApifyCost } from '@/lib/clip-reel/fetch-instagram-clip'
@@ -743,16 +744,28 @@ export async function pickMoment(lines: readonly TranscriptLine[], story: string
   tag?: string
 }): Promise<YouTubeMoment | null> {
   const ask = momentPrompt(lines, story, { highlight: options.highlight })
-  try {
-    const completion = await (options.call ?? callOpenRouterWithFinishReason)(ask.system, ask.user, {
-      model: GEMINI_VIDEO_MODEL, temperature: 0, maxTokens: 1_500, responseFormat: { type: 'json_object' }, timeout: Math.max(10_000, Math.min(45_000, options.timeoutMs)), maxRetries: 1, tag: options.tag ?? 'styled.youtube-moment',
-    })
-    if (options.sink?.workspaceId) await recordOpenRouterCost(options.sink.service as SupabaseClient, { workspaceId: options.sink.workspaceId, actorUserId: options.sink.actorUserId, operation: options.operation ?? YOUTUBE_MOMENT_OPERATION, completion }).catch(() => undefined)
-    return completion.finishReason === 'stop' ? readMoment(parseAIResponse(completion.content), lines) : null
-  } catch {
-    return null
+  const until = Date.now() + options.timeoutMs
+  // ENG-2476 — picked on Hydrogen (as the cuts, ENG-2464/2467). Should OpenRouter stop serving it (no
+  // provider, as Neon on our organisation), the pick is asked of Argon once, when there is time.
+  let model = GEMINI_VIDEO_CUT_MODEL
+  for (;;) {
+    try {
+      const completion = await (options.call ?? callOpenRouterWithFinishReason)(ask.system, ask.user, {
+        model, temperature: 0, maxTokens: 1_500, responseFormat: { type: 'json_object' }, timeout: Math.max(10_000, Math.min(45_000, until - Date.now())), maxRetries: 1, tag: options.tag ?? 'styled.youtube-moment',
+      })
+      if (options.sink?.workspaceId) await recordOpenRouterCost(options.sink.service as SupabaseClient, { workspaceId: options.sink.workspaceId, actorUserId: options.sink.actorUserId, operation: options.operation ?? YOUTUBE_MOMENT_OPERATION, completion }).catch(() => undefined)
+      return completion.finishReason === 'stop' ? readMoment(parseAIResponse(completion.content), lines) : null
+    } catch (error) {
+      if (model === GEMINI_VIDEO_MODEL || !isDeadModelPinError(error instanceof Error ? error.message : String(error))) return null
+      if (until - Date.now() < MOMENT_FALLBACK_NEEDS_MS) return null
+      console.warn(`[youtube-moment] ${model} has no provider; asking ${GEMINI_VIDEO_MODEL} instead`)
+      model = GEMINI_VIDEO_MODEL
+    }
   }
 }
+
+/** ENG-2476 — the time a re-ask of Argon needs, after Hydrogen could not be served. */
+const MOMENT_FALLBACK_NEEDS_MS = 15_000
 
 /**
  * ENG-1878 — why no moment was found, and how much of a long transcript was read for it (the parts
