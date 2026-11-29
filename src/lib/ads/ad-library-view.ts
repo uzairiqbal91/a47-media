@@ -3,8 +3,11 @@
  * page the library. Pure, so it is unit tested without Supabase. Scores come from `ad-library-score`.
  * ENG-1892: a Type filter, "Paid ads first" as the default order, and rows marked "Not an ad" sink
  * to the bottom of both score orders.
+ * ENG-2008: angle and tone filters, and a minimum engagement rate or days running. With a minimum set
+ * and no sort chosen, the list is ordered by that number, best first.
  */
 import { AD_TYPES, adKindOf, adTypeOf, type AdScore, type AdScoreInput, type AdType } from './ad-library-score'
+import { adAngleToneOf, isAdAngle, isAdTone, type AdAngle, type AdTone } from './ad-angle-tone'
 
 export interface AdLibraryRow extends AdScoreInput {
   link: string | null
@@ -58,12 +61,32 @@ export const AD_MEDIA_LABELS: Record<string, string> = {
 
 export const AD_PAGE_SIZE = 24
 
+/**
+ * ENG-2008: which numbers each source makes public. Meta and TikTok Creative Center are paid ads:
+ * nobody outside the advertiser sees their views or clicks, and Meta shows no likes either.
+ */
+export const AD_PAID_METRICS_NOTE: Record<string, string> = {
+  meta_ad_library: 'Views, likes and clicks aren’t public for paid Meta ads. Shown instead: days running and versions.',
+  tiktok_creative_center:
+    'Views and click counts aren’t public for TikTok Creative Center ads, and TikTok gives no days running or versions for them. Shown instead: likes and the CTR TikTok publishes.',
+}
+
+export function isPaidSource(source: string): boolean {
+  return source in AD_PAID_METRICS_NOTE
+}
+
 export interface AdLibraryParams {
   type: AdType | null
   category: string | null
   source: string | null
   media: string | null
   advertiser: string | null
+  angle: AdAngle | null
+  tone: AdTone | null
+  /** Minimum engagement rate, in percent (5 = 5%). TikTok posts only: paid ads have none. */
+  minEngagement: number | null
+  /** Minimum days running. */
+  minDays: number | null
   q: string | null
   sort: AdSort
   page: number
@@ -76,18 +99,42 @@ const one = (v: string | string[] | undefined): string | null => {
   return s ? s.slice(0, 200) : null
 }
 
+/** A positive number from the URL ("5", "5%", "2.5"), or null. Zero means no minimum. */
+function minOf(v: string | null): number | null {
+  if (!v) return null
+  const x = Number.parseFloat(v.replace('%', ''))
+  return Number.isFinite(x) && x > 0 ? Math.min(x, 100_000) : null
+}
+
+/**
+ * The order used when none is chosen: by the minimum set ("ordered by performance"), engagement
+ * first, else paid ads first.
+ */
+export function autoAdSort(params: Pick<AdLibraryParams, 'minEngagement' | 'minDays'>): AdSort {
+  return params.minEngagement != null ? 'engagement' : params.minDays != null ? 'days' : DEFAULT_AD_SORT
+}
+
 export function parseAdLibraryParams(raw: Raw): AdLibraryParams {
   const sort = one(raw.sort)
   const type = one(raw.type)
+  const angle = one(raw.angle)
+  const tone = one(raw.tone)
+  const minEngagement = minOf(one(raw.minEng))
+  const minDays = minOf(one(raw.minDays))
   const page = Number.parseInt(one(raw.page) ?? '1', 10)
+  const chosen = (AD_SORTS as readonly string[]).includes(sort ?? '') ? (sort as AdSort) : null
   return {
     type: (AD_TYPES as readonly string[]).includes(type ?? '') ? (type as AdType) : null,
     category: one(raw.category),
     source: one(raw.source),
     media: one(raw.media),
     advertiser: one(raw.advertiser),
+    angle: isAdAngle(angle) ? angle : null,
+    tone: isAdTone(tone) ? tone : null,
+    minEngagement,
+    minDays,
     q: one(raw.q),
-    sort: (AD_SORTS as readonly string[]).includes(sort ?? '') ? (sort as AdSort) : DEFAULT_AD_SORT,
+    sort: chosen ?? autoAdSort({ minEngagement, minDays }),
     page: Number.isFinite(page) && page >= 1 ? page : 1,
   }
 }
@@ -96,11 +143,13 @@ export function parseAdLibraryParams(raw: Raw): AdLibraryParams {
 export function adLibraryHref(params: AdLibraryParams, change: Partial<AdLibraryParams> = {}): string {
   const next = { ...params, page: 1, ...change }
   const qs = new URLSearchParams()
-  for (const key of ['type', 'category', 'source', 'media', 'advertiser', 'q'] as const) {
+  for (const key of ['type', 'category', 'source', 'media', 'advertiser', 'angle', 'tone', 'q'] as const) {
     const v = next[key]
     if (v) qs.set(key, v)
   }
-  if (next.sort !== DEFAULT_AD_SORT) qs.set('sort', next.sort)
+  if (next.minEngagement != null) qs.set('minEng', String(next.minEngagement))
+  if (next.minDays != null) qs.set('minDays', String(next.minDays))
+  if (next.sort !== autoAdSort(next)) qs.set('sort', next.sort)
   if (next.page > 1) qs.set('page', String(next.page))
   const s = qs.toString()
   return s ? `/mission-control/ads?${s}` : '/mission-control/ads'
@@ -156,6 +205,14 @@ export function viewAdLibrary(
     if (params.source && row.source !== params.source) return false
     if (params.media && row.mediaType !== params.media) return false
     if (params.advertiser && (row.advertiser ?? '').toLowerCase() !== params.advertiser.toLowerCase()) return false
+    if (params.angle || params.tone) {
+      const { angle, tone } = adAngleToneOf(row.labels)
+      if (params.angle && angle?.value !== params.angle) return false
+      if (params.tone && tone?.value !== params.tone) return false
+    }
+    // engagement_rate is a fraction (0.05); the filter is in percent (5).
+    if (params.minEngagement != null && !(row.engagementRate != null && row.engagementRate * 100 >= params.minEngagement)) return false
+    if (params.minDays != null && !(row.daysRunning != null && row.daysRunning >= params.minDays)) return false
     if (q) {
       const haystack = [row.advertiser, row.text, row.cta, hookOf(row), row.labels?.trend, row.labels?.format]
         .filter((v) => typeof v === 'string')

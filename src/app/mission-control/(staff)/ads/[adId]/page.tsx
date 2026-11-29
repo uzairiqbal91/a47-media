@@ -8,7 +8,8 @@ import { approvedBrief, loadRecipeReviews, signRecipeFrames } from '@/lib/ads/ad
 import { approvalOf, type RecipeApproval } from '@/lib/ads/ad-library-recipe-review'
 import { BeatTable, RecipeApprovalBadge, RecipeTimeline, ShotStrip } from '@/components/mission-control/ads/RecipeBits'
 import { adKindOf, scoreAdLibrary } from '@/lib/ads/ad-library-score'
-import { AD_MEDIA_LABELS, AD_SOURCE_LABELS } from '@/lib/ads/ad-library-view'
+import { AD_MEDIA_LABELS, AD_PAID_METRICS_NOTE, AD_SOURCE_LABELS } from '@/lib/ads/ad-library-view'
+import { AD_ANGLE_LABELS, AD_TONE_LABELS, adAngleToneOf, fmtAdLabel } from '@/lib/ads/ad-angle-tone'
 import { cn } from '@/lib/utils'
 import { requireStaff } from '../require-staff'
 
@@ -206,6 +207,8 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
   const isVideo = row.mediaType === 'VIDEO'
   const labels = row.labels ?? {}
   const hook = asObj(labels.hook)
+  const { angle, tone } = adAngleToneOf(row.labels)
+  const paidNote = AD_PAID_METRICS_NOTE[row.source] ?? null
 
   return (
     <div className="p-4 sm:p-6 lg:p-8">
@@ -285,6 +288,8 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
             <Section title="AI breakdown">
               <Facts
                 items={[
+                  ['Angle', angle ? `${fmtAdLabel(angle, AD_ANGLE_LABELS)}${angle.why ? ` — ${angle.why}` : ''}` : 'Not labelled yet'],
+                  ['Tone', tone ? `${fmtAdLabel(tone, AD_TONE_LABELS)}${tone.why ? ` — ${tone.why}` : ''}` : 'Not labelled yet'],
                   ['Hook', asText(hook.description) ? `${hook.description} (${asText(hook.type) ?? 'other'})` : null],
                   ['Format', `${asText(labels.format) ?? '–'}${asText(labels.templateId) ? ` · template ${labels.templateId}` : ''}`],
                   ['Pace', asText(labels.pace)],
@@ -311,10 +316,26 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
                   ))}
                 </ul>
               )}
-              <p className="text-xs text-muted-foreground tabular-nums">
-                Plays {fmtCount(row.plays)} · Likes {fmtCount(row.likes)} · Comments {fmtCount(row.comments)} · Shares{' '}
-                {fmtCount(row.shares)} · Saves {fmtCount(row.saves)} · Engagement {fmtRate(row.engagementRate)}
-              </p>
+              {row.source === 'meta_ad_library' ? (
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  Days running {row.daysRunning ?? '–'} · Versions {row.versions ?? '–'}
+                </p>
+              ) : row.source === 'tiktok_creative_center' ? (
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  Likes {fmtCount(row.likes)} · CTR {fmtRate(row.ctr ?? null)}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  Plays {fmtCount(row.plays)} · Likes {fmtCount(row.likes)} · Comments {fmtCount(row.comments)} · Shares{' '}
+                  {fmtCount(row.shares)} · Saves {fmtCount(row.saves)} · Engagement {fmtRate(row.engagementRate)} · Days{' '}
+                  {row.daysRunning ?? '–'}
+                </p>
+              )}
+              {paidNote && (
+                <p className="text-xs text-muted-foreground" data-testid="paid-metrics-note">
+                  {paidNote}
+                </p>
+              )}
             </Section>
 
             {row.text && (
