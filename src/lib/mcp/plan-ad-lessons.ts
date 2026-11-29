@@ -8,13 +8,18 @@
  *      When the plan has a plan check (ENG-2015 part 4), the plan is made again with the bans applied
  *      first (`replan`), so `planCheck` never calls a caption fixed that the bans then blank out.
  *
- * The plan returns `lessonIds`, the lessons it used. Only for a brand `workspaceId` the caller may
- * use (owner or staff, as Enhance checks), and only for a video plan: an image or slideshow plan is
- * returned unchanged and reads nothing. A failed lesson read never blocks a plan: it is returned
- * without lessons.
+ * ENG-2099 — after the lessons, the brand's good examples (Keeps a reviewer would stop scrolling
+ * for, last 30 days, `ad-good-examples.ts`) are listed as "this worked for this brand". They never
+ * ban anything and never change a caption.
+ *
+ * The plan returns `lessonIds`, the lessons it used, and `exampleIds`, the reviews its examples come
+ * from. Only for a brand `workspaceId` the caller may use (owner or staff, as Enhance checks), and
+ * only for a video plan: an image or slideshow plan is returned unchanged and reads nothing. A failed
+ * lesson or example read never blocks a plan: it is returned without them.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { goodExampleForPlan, loadAdGoodExamples, type AdGoodExample } from '@/lib/ads/ad-good-examples'
 import type { AdPlan, AdImagePlan } from '@/lib/ads/plan-ad'
 import { stripEmoji, stripExclamations, stripHashtags } from '@/lib/learning/lesson-check'
 import { adPlanLessonsFor, loadWorkspaceLessons, type LessonsLoad } from '@/lib/learning/lessons'
@@ -24,7 +29,10 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 export const PLAN_AD_LESSONS_NOTE =
   'Lessons from this brand’s ad reviews. Apply them when you pick the hook pattern, hook line and claim:'
 
-export type PlanWithLessons<P> = P & { lessonIds?: string[] }
+export const PLAN_AD_EXAMPLES_NOTE =
+  'What worked for this brand: ads a reviewer kept and would stop scrolling for, in the last 30 days. Use them as direction for the template and hook pattern, not as words to repeat:'
+
+export type PlanWithLessons<P> = P & { lessonIds?: string[]; exampleIds?: string[] }
 
 /** A video plan reads lessons. An image plan and a slideshow (still photographs) do not. */
 export function planReadsAdLessons(plan: AdPlan | AdImagePlan): plan is AdPlan {
@@ -78,16 +86,47 @@ export function applyAdLessonsToPlan(
   }
 }
 
+/**
+ * Pure: the plan with the brand's good examples listed after its lessons. The reviewer's comment is
+ * shown to staff only (`withComment`), and the brand's caption bans apply to the example's words.
+ */
+export function applyAdExamplesToPlan<P extends AdPlan>(
+  plan: P,
+  examples: readonly AdGoodExample[],
+  options: { withComment: boolean; bans?: readonly LessonBan[] } = { withComment: true },
+): P & { exampleIds?: string[] } {
+  if (examples.length === 0) return plan
+  const bans = options.bans ?? []
+  const clean = (text: string) => stripBans(text, bans)
+  return {
+    ...plan,
+    notes: [...plan.notes, PLAN_AD_EXAMPLES_NOTE, ...examples.map((example) => `- ${goodExampleForPlan(example, { withComment: options.withComment, clean })}`)],
+    exampleIds: examples.map((example) => example.id),
+  }
+}
+
+/**
+ * A note added after the lessons were applied (the route's product-photo note) goes BEFORE the
+ * lessons and examples, so it never reads as one of them.
+ */
+export function withNoteBeforeLessons<P extends { notes: string[] }>(plan: P, note: string): P {
+  const at = plan.notes.findIndex((line) => line === PLAN_AD_LESSONS_NOTE || line === PLAN_AD_EXAMPLES_NOTE)
+  if (at === -1) return { ...plan, notes: [...plan.notes, note] }
+  return { ...plan, notes: [...plan.notes.slice(0, at), note, ...plan.notes.slice(at)] }
+}
+
 export interface PlanAdLessonsDeps {
   resolveActor?: typeof resolveWorkspaceActor
   loadLessons?: (client: SupabaseClient, workspaceId: string) => Promise<LessonsLoad>
+  loadExamples?: (client: SupabaseClient, workspaceId: string) => Promise<AdGoodExample[]>
   /** Makes the plan again with the caption bans applied before the plan check. */
   replan?: AdPlanReplan
 }
 
 /**
- * The plan with the brand's ad lessons applied, or the plan unchanged: no `workspaceId`, a
- * workspace the caller may not use, an image or slideshow plan, no ad lessons, or a failed read.
+ * The plan with the brand's ad lessons applied and its good examples listed, or the plan unchanged:
+ * no `workspaceId`, a workspace the caller may not use, an image or slideshow plan, no ad lessons and
+ * no examples, or a failed read.
  */
 export async function planWithAdLessons(
   service: SupabaseClient,
@@ -100,12 +139,16 @@ export async function planWithAdLessons(
   try {
     const actor = await (deps.resolveActor ?? resolveWorkspaceActor)(workspaceId, publisherId, service)
     if (!actor.ok || (actor.via !== 'owner' && actor.via !== 'staff')) return plan
-    const load = await (deps.loadLessons ?? ((client, id) => loadWorkspaceLessons(client, id, { scope: 'ads' })))(service, workspaceId)
-    if (!load.ok) {
-      console.error('[plan_ad] ad lessons read failed, planning without them:', { workspaceId, error: load.error })
-      return plan
-    }
-    return applyAdLessonsToPlan(plan, adPlanLessonsFor(load.lessons), deps.replan)
+    const [load, examples] = await Promise.all([
+      (deps.loadLessons ?? ((client, id) => loadWorkspaceLessons(client, id, { scope: 'ads' })))(service, workspaceId)
+        .catch((error: unknown): LessonsLoad => ({ ok: false, error: error instanceof Error ? error.message : 'unknown' })),
+      (deps.loadExamples ?? loadAdGoodExamples)(service, workspaceId).catch(() => [] as AdGoodExample[]),
+    ])
+    if (!load.ok) console.error('[plan_ad] ad lessons read failed, planning without them:', { workspaceId, error: load.error })
+    const picked = load.ok ? adPlanLessonsFor(load.lessons) : null
+    const lessoned = picked ? applyAdLessonsToPlan(plan, picked, deps.replan) : plan
+    // Ad review is staff only: a brand owner who is not staff sees the examples without the reviewer's words.
+    return applyAdExamplesToPlan(lessoned, examples, { withComment: actor.via === 'staff', bans: picked?.bans ?? [] })
   } catch (error) {
     console.error('[plan_ad] ad lessons threw, planning without them:', error instanceof Error ? error.message : 'unknown')
     return plan

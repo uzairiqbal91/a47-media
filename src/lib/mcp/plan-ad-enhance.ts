@@ -13,6 +13,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { goodExampleForEnhance, loadAdGoodExamples } from '@/lib/ads/ad-good-examples'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
 import { AD_ENHANCE_TAG, enhanceAdPrompt, type AdEnhanceCall, type AdEnhanceResult } from '@/lib/ads/enhance-ad-prompt'
 import type { AdPlan } from '@/lib/ads/plan-ad'
@@ -94,6 +95,12 @@ async function workspaceVideoLessons(service: SupabaseClient, workspaceId: strin
   }
 }
 
+/** ENG-2099 — the brand's good examples for Enhance, after its lessons (staff callers only). A failed read gives none. */
+async function workspaceGoodExamples(service: SupabaseClient, workspaceId: string) {
+  const examples = await loadAdGoodExamples(service, workspaceId).catch(() => [])
+  return { texts: examples.map(goodExampleForEnhance), ids: examples.map((example) => example.id) }
+}
+
 export function planAdEnhanceQuoteLine(quoteId: string): string {
   return `Enhancing this prompt holds up to ${quoteDollars()} and keeps only what the rewrite costs. To enhance it, call plan_ad again with the same arguments, quoteId: ${quoteId}, and confirmedUsageCents: ${PLAN_AD_ENHANCE_QUOTE_CENTS}. The same quoteId again returns the first result and does not charge again. To skip it, pass enhance: false.`
 }
@@ -166,15 +173,19 @@ export async function enhancePlanForPublisher(
       lost,
       brandLook: null,
       lessonIds: [],
+      exampleIds: [],
       usage: { quotedCents: PLAN_AD_ENHANCE_QUOTE_CENTS, chargedCents, note },
     },
   })
 
+  // ENG-2099 — good examples carry staff reviewers' words (Ad review is staff only), so only staff get them.
+  let staffCaller = false
   if (requestedWorkspaceId) {
     const actor = await resolveWorkspaceActor(requestedWorkspaceId, publisherId, (await createServiceClient()) as SupabaseClient)
     if (!actor.ok || (actor.via !== 'owner' && actor.via !== 'staff')) {
       return { ok: false, message: PLAN_AD_WORKSPACE_REFUSAL }
     }
+    staffCaller = actor.via === 'staff'
   }
 
   if (previewVendorsMustMock()) return planOnly(['enhancing is off on preview deployments'], 0, 'Nothing was charged.')
@@ -257,8 +268,9 @@ export async function enhancePlanForPublisher(
       const brandWorkspaceId = requestedWorkspaceId ?? (await findPersonalWorkspaceId(service, publisherId).catch(() => null))
       const brand = brandWorkspaceId ? await loadAdReviewBrand(service, brandWorkspaceId).catch(() => null) : null
       const lessons = requestedWorkspaceId ? await workspaceVideoLessons(service, requestedWorkspaceId) : undefined
+      const examples = requestedWorkspaceId && staffCaller ? await workspaceGoodExamples(service, requestedWorkspaceId) : undefined
       return enhanceAdPrompt(
-        { prompt: plan.prompt, durationSec: plan.durationSec, generateAudio: plan.startVideo.generateAudio, product: product.trim(), brand, lessons },
+        { prompt: plan.prompt, durationSec: plan.durationSec, generateAudio: plan.startVideo.generateAudio, product: product.trim(), brand, lessons, examples },
         call,
       )
     })

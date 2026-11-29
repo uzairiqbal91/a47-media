@@ -748,6 +748,14 @@ describe('/mission-control/ads/review (ENG-1891)', () => {
       expect(mocks.recordRejectionLearning).not.toHaveBeenCalled()
     })
 
+    it('ENG-2099: a keep with a yes is a good example and still makes no lesson', async () => {
+      mocks.videos.value = [testVideo()]
+      const result = await saveAdReview({ status: 'idle' }, form({ videoId: VIDEO_ID, verdict: 'keep', stopScrolling: 'yes', comment: 'Love the pour' }))
+      await flushAfter()
+      expect(result).toEqual({ status: 'saved', note: 'This ad is now a good example for this brand’s video ad plans and Enhance, for 30 days (the newest 5 are used).' })
+      expect(mocks.recordRejectionLearning).not.toHaveBeenCalled()
+    })
+
     it.each(['fix', 'drop'])('a %s with an empty comment makes no lesson', async (verdict) => {
       mocks.videos.value = [testVideo()]
       expect(await save({ verdict, comment: '   ' })).toEqual({ status: 'saved' })

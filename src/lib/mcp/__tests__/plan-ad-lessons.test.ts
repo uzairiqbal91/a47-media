@@ -4,7 +4,15 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { planAd, type AdImagePlan, type AdPlan } from '@/lib/ads/plan-ad'
 import type { WorkspaceLesson } from '@/lib/learning/types'
-import { applyAdLessonsToPlan, PLAN_AD_LESSONS_NOTE, planWithAdLessons } from '../plan-ad-lessons'
+import type { AdGoodExample } from '@/lib/ads/ad-good-examples'
+import {
+  applyAdExamplesToPlan,
+  applyAdLessonsToPlan,
+  PLAN_AD_EXAMPLES_NOTE,
+  PLAN_AD_LESSONS_NOTE,
+  planWithAdLessons,
+  withNoteBeforeLessons,
+} from '../plan-ad-lessons'
 
 const service = {} as SupabaseClient
 
@@ -125,6 +133,96 @@ describe('planWithAdLessons', () => {
     expect((image.plan as AdImagePlan).medium).toBe('image')
     expect(await planWithAdLessons(service, 'user-1', image.plan, 'ws-brand', { resolveActor: owner, loadLessons: load })).toBe(image.plan)
     expect(await planWithAdLessons(service, 'user-1', slideshow.plan, 'ws-brand', { resolveActor: owner, loadLessons: load })).toBe(slideshow.plan)
+    expect(load).not.toHaveBeenCalled()
+  })
+})
+
+describe('good examples (ENG-2099)', () => {
+  const example = (id: string, hook: string): AdGoodExample => ({
+    id, videoId: `v-${id}`, template: 'motion', hook, comment: 'The pour sells it', reviewedAt: '2026-11-28T00:00:00.000Z',
+  })
+  const byBrand: Record<string, AdGoodExample[]> = {
+    'ws-brand': [example('r-a', 'Your morning, poured cold')],
+    'ws-other': [example('r-b', 'Sneakers that grip wet stone')],
+  }
+  const loadExamples = vi.fn(async (_client: SupabaseClient, workspaceId: string) => byBrand[workspaceId] ?? [])
+
+  const staff = vi.fn(async () => ({ ok: true, via: 'staff' }) as never)
+
+  it('lists the brand’s examples after its lessons, and returns their ids', async () => {
+    const out = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: staff, loadLessons: loadOk, loadExamples })
+    expect(loadExamples).toHaveBeenCalledWith(service, 'ws-brand')
+    const notes = out.notes
+    expect(notes.indexOf(PLAN_AD_LESSONS_NOTE)).toBeGreaterThan(-1)
+    expect(notes.indexOf(PLAN_AD_EXAMPLES_NOTE)).toBeGreaterThan(notes.indexOf(PLAN_AD_LESSONS_NOTE))
+    expect(notes.indexOf(PLAN_AD_EXAMPLES_NOTE)).toBeGreaterThan(notes.indexOf('- Open on the product, not a face.'))
+    expect(notes).toContain('- motion template, hook: Your morning, poured cold. Reviewer: The pour sells it.')
+    expect('exampleIds' in out && out.exampleIds).toEqual(['r-a'])
+    expect('lessonIds' in out && out.lessonIds).toEqual(['l-hook', 'l-emoji'])
+  })
+
+  it('a brand owner who is not staff sees the examples without the staff reviewer’s words', async () => {
+    const out = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: owner, loadLessons: loadOk, loadExamples })
+    expect(out.notes).toContain('- motion template, hook: Your morning, poured cold.')
+    expect(out.notes.join('\n')).not.toMatch(/Reviewer:|pour sells it/)
+  })
+
+  it('the brand’s caption bans apply to the example’s words', async () => {
+    const loud = vi.fn(async () => [example('r-loud', 'Cold brew that hits different! ☕')])
+    const out = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: staff, loadLessons: loadOk, loadExamples: loud })
+    const line = out.notes.find((note) => note.startsWith('- motion template'))
+    expect(line).toBe('- motion template, hook: Cold brew that hits different. Reviewer: The pour sells it.')
+  })
+
+  it('a note added afterwards goes before the lessons and examples', () => {
+    const plan = applyAdExamplesToPlan(applyAdLessonsToPlan(videoPlan(), { texts: ['Open on the product.'], ids: ['l'], bans: [] }), [example('r-a', 'Hi')])
+    const out = withNoteBeforeLessons(plan, 'PHOTO NOTE')
+    expect(out.notes.indexOf('PHOTO NOTE')).toBe(out.notes.indexOf(PLAN_AD_LESSONS_NOTE) - 1)
+    const bare = withNoteBeforeLessons(videoPlan(), 'PHOTO NOTE')
+    expect(bare.notes.at(-1)).toBe('PHOTO NOTE')
+  })
+
+  it('no brand sees another brand’s examples', async () => {
+    const a = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: owner, loadLessons: loadOk, loadExamples })
+    const b = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-other', { resolveActor: owner, loadLessons: loadOk, loadExamples })
+    expect(a.notes.join('\n')).not.toMatch(/Sneakers that grip/)
+    expect(b.notes.join('\n')).not.toMatch(/morning, poured cold/)
+    expect('exampleIds' in b && b.exampleIds).toEqual(['r-b'])
+  })
+
+  it('a brand with examples and no lessons still gets the examples; one with neither is unchanged', async () => {
+    const plan = videoPlan()
+    const none = vi.fn(async () => ({ ok: true as const, lessons: [] }))
+    const out = await planWithAdLessons(service, 'user-1', plan, 'ws-brand', { resolveActor: owner, loadLessons: none, loadExamples })
+    expect(out.notes).toContain(PLAN_AD_EXAMPLES_NOTE)
+    expect(out.notes).not.toContain(PLAN_AD_LESSONS_NOTE)
+    expect('lessonIds' in out).toBe(false)
+    // An example never changes the captions.
+    expect(out.captions).toEqual(plan.captions)
+    expect(await planWithAdLessons(service, 'user-1', plan, 'ws-empty', { resolveActor: owner, loadLessons: none, loadExamples })).toBe(plan)
+  })
+
+  it('a failed lesson read keeps the examples, and a failed example read keeps the lessons', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failed = vi.fn(async () => ({ ok: false as const, error: 'boom' }))
+    const out = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: owner, loadLessons: failed, loadExamples })
+    expect('exampleIds' in out && out.exampleIds).toEqual(['r-a'])
+    const thrown = vi.fn(async () => { throw new Error('network') })
+    const kept = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: owner, loadLessons: loadOk, loadExamples: thrown })
+    expect('lessonIds' in kept && kept.lessonIds).toEqual(['l-hook', 'l-emoji'])
+    expect('exampleIds' in kept).toBe(false)
+    log.mockRestore()
+  })
+
+  it('reads no examples without a workspace, for a workspace the caller may not use, or for an image plan', async () => {
+    const load = vi.fn(async () => [example('r-x', 'x')])
+    const plan = videoPlan()
+    expect(await planWithAdLessons(service, 'user-1', plan, undefined, { resolveActor: owner, loadLessons: loadOk, loadExamples: load })).toBe(plan)
+    const member = vi.fn(async () => ({ ok: true, via: 'member' }) as never)
+    expect(await planWithAdLessons(service, 'user-1', plan, 'ws-other', { resolveActor: member, loadLessons: loadOk, loadExamples: load })).toBe(plan)
+    const image = planAd({ template: 'image', product: 'Cold brew can', offer: 'Free shipping!' })
+    if (!image.ok) throw new Error('expected a plan')
+    expect(await planWithAdLessons(service, 'user-1', image.plan, 'ws-brand', { resolveActor: owner, loadLessons: loadOk, loadExamples: load })).toBe(image.plan)
     expect(load).not.toHaveBeenCalled()
   })
 })

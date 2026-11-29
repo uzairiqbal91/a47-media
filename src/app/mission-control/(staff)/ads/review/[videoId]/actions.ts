@@ -16,6 +16,8 @@ export type SaveAdReviewState =
 
 const LESSON_QUEUED_NOTE = 'This comment will also become a lesson for this brand.'
 const LESSON_FAILED_NOTE = 'Its comment could not be turned into a lesson.'
+/** ENG-2099 — a Keep with a yes is a good example for the brand. It makes no lesson. */
+const GOOD_EXAMPLE_NOTE = 'This ad is now a good example for this brand’s video ad plans and Enhance, for 30 days (the newest 5 are used).'
 
 /** What the lesson distiller is shown of the rejected video. */
 function adVideoPiece(video: { brand_category: string; template: string; hook: string }) {
@@ -31,6 +33,9 @@ function adVideoPiece(video: { brand_category: string; template: string; hook: s
  * the `is_staff` gate itself (logged out → login, not staff or an RPC error → /dashboard) before any
  * service-role write. The reviewer is the logged-in user and the workspace is the video's own,
  * read from the database: neither comes from the form.
+ *
+ * A Keep with "would stop scrolling = yes" is a good example for that brand (ENG-2099): the review row
+ * is the example, read by `loadAdGoodExamples`. A Keep never makes a lesson.
  *
  * A Fix or Drop with a comment also becomes a lesson for that workspace through the ENG-892 path
  * (`recordRejectionLearning`), after the response, as the review routes do. It makes paid Haiku
@@ -75,7 +80,9 @@ export async function saveAdReview(_prev: SaveAdReviewState, formData: FormData)
   revalidatePath(`/mission-control/ads/review/${video.id}`)
   revalidatePath('/mission-control/ads/review')
 
-  if (verdict === 'keep' || !comment) return { status: 'saved' }
+  // ENG-2099 — a Keep never makes a lesson or a ban. With a yes, the review itself is the good example.
+  if (verdict === 'keep') return stopScrolling ? { status: 'saved', note: GOOD_EXAMPLE_NOTE } : { status: 'saved' }
+  if (!comment) return { status: 'saved' }
 
   const learning = {
     client: service,
