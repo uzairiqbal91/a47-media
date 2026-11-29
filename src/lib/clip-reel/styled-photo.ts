@@ -18,7 +18,7 @@ import { assignWithPhotoDesk, type CandidatePhotoMeasurement, type MeasuredCandi
 import { loadCarouselPhotoViolence } from '@/lib/workspace/carousel-photo-violence'
 import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
 import { classifyCarouselEntities } from '@/lib/content/carousel-entity-classifier'
-import { carouselSubjectCandidatePhrases, deriveCarouselSubjectRequirements, PERSON_NAMED_BY_SHORT_NAME, REEL_SOURCE_PHOTO_ID_PREFIX } from '@/lib/content/carousel-subject-requirement'
+import { ARTICLE_PAGE_NAMES_PERSON, carouselSubjectCandidatePhrases, deriveCarouselSubjectRequirements, PERSON_NAMED_BY_SHORT_NAME, REEL_SOURCE_PHOTO_ID_PREFIX, textNamesPerson } from '@/lib/content/carousel-subject-requirement'
 import { primarySourcePhotoRow, resolveSourceImageUrls } from '@/lib/content/source-image'
 import type { Source } from '@/lib/content/sources'
 
@@ -176,12 +176,20 @@ export async function pickStoryPhoto(params: {
   // and licence their CC terms require ("Artist / Wikimedia Commons, CC BY-SA 4.0"); its `sourceName`
   // is the page or file title. The story's own photos keep their source's name.
   const credit = chosen.id.startsWith('web-') ? chosen.outlet || chosen.sourceName : chosen.sourceName || chosen.outlet
+  // ENG-2478 — placed by its article page's name over the matcher's face guess: the matcher's own words name the person it
+  // guessed ("Marcus Mariota smiling…"), so the page's person is said instead.
+  const pageNamed = best.reasonCodes?.includes(ARTICLE_PAGE_NAMES_PERSON)
+    ? (requirements[0]?.identityEntities ?? []).filter((person) => textNamesPerson(chosen.pageText, person))
+    : []
+  const shows = pageNamed.length > 0
+    ? `The article's own photo of ${pageNamed.join(' and ')}.`
+    : analysis.get(best.candidateId)?.visualSummary ?? ''
   return {
     photo: {
       url: chosen.imageUrl,
       sourceUrl: chosen.sourceUrl,
       ...(credit ? { sourceName: credit } : {}),
-      shows: (analysis.get(best.candidateId)?.visualSummary ?? '').slice(0, 300),
+      shows: shows.slice(0, 300),
     },
   }
 }
