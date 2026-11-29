@@ -13,6 +13,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { goodExampleForEnhance, loadAdGoodExamples } from '@/lib/ads/ad-good-examples'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
 import { AD_ENHANCE_TAG, enhanceAdPrompt, type AdEnhanceCall, type AdEnhanceResult } from '@/lib/ads/enhance-ad-prompt'
 import type { AdPlan } from '@/lib/ads/plan-ad'
@@ -92,6 +93,12 @@ async function workspaceVideoLessons(service: SupabaseClient, workspaceId: strin
     console.error('[plan_ad enhance] lessons read threw:', error instanceof Error ? error.message : 'unknown')
     return { texts: [], ids: [] }
   }
+}
+
+/** ENG-2099 — the brand's good examples for Enhance, after its lessons. A failed read gives none. */
+async function workspaceGoodExamples(service: SupabaseClient, workspaceId: string) {
+  const examples = await loadAdGoodExamples(service, workspaceId).catch(() => [])
+  return { texts: examples.map(goodExampleForEnhance), ids: examples.map((example) => example.id) }
 }
 
 export function planAdEnhanceQuoteLine(quoteId: string): string {
@@ -257,8 +264,9 @@ export async function enhancePlanForPublisher(
       const brandWorkspaceId = requestedWorkspaceId ?? (await findPersonalWorkspaceId(service, publisherId).catch(() => null))
       const brand = brandWorkspaceId ? await loadAdReviewBrand(service, brandWorkspaceId).catch(() => null) : null
       const lessons = requestedWorkspaceId ? await workspaceVideoLessons(service, requestedWorkspaceId) : undefined
+      const examples = requestedWorkspaceId ? await workspaceGoodExamples(service, requestedWorkspaceId) : undefined
       return enhanceAdPrompt(
-        { prompt: plan.prompt, durationSec: plan.durationSec, generateAudio: plan.startVideo.generateAudio, product: product.trim(), brand, lessons },
+        { prompt: plan.prompt, durationSec: plan.durationSec, generateAudio: plan.startVideo.generateAudio, product: product.trim(), brand, lessons, examples },
         call,
       )
     })

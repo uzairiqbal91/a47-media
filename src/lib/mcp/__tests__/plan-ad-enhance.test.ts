@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   alert: vi.fn(),
   actor: vi.fn(),
   lessons: vi.fn(),
+  examples: vi.fn(),
   quotes: [] as Array<Record<string, unknown>>,
   measuredCost: { costUsd: 0.02, calls: 1, complete: true },
 }))
@@ -20,6 +21,10 @@ vi.mock('@/lib/learning/lessons', async (original) => ({
   loadWorkspaceLessons: mocks.lessons,
 }))
 vi.mock('@/lib/ads/ad-review-brand', () => ({ loadAdReviewBrand: mocks.brand }))
+vi.mock('@/lib/ads/ad-good-examples', async (original) => ({
+  ...(await original<typeof import('@/lib/ads/ad-good-examples')>()),
+  loadAdGoodExamples: mocks.examples,
+}))
 vi.mock('@/lib/ops/preview-vendor-safety', () => ({ previewVendorsMustMock: mocks.mock }))
 vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: mocks.alert }))
 vi.mock('@/lib/supabase/server', () => ({
@@ -85,6 +90,12 @@ const LESSONS: Record<string, ReturnType<typeof lesson>[]> = {
   ],
   'ws-other': [lesson('l-other', 'Always shoot on a beach at sunset.', ['visual'], 9)],
 }
+const example = (id: string, hook: string, comment: string) =>
+  ({ id, videoId: `v-${id}`, template: 'motion', hook, comment, reviewedAt: '2026-11-28T00:00:00.000Z' })
+const EXAMPLES: Record<string, ReturnType<typeof example>[]> = {
+  'ws-brand': [example('r-a', 'Your morning, poured cold', 'The slow pour sells it')],
+  'ws-other': [example('r-b', 'Sneakers that grip wet stone', 'Great sole close-up')],
+}
 const userPromptOf = (call: ReturnType<typeof vi.fn>) => String(call.mock.calls.at(-1)?.[1] ?? '')
 
 const rpcNames = () => mocks.rpc.mock.calls.map(([name]) => name)
@@ -101,6 +112,7 @@ describe('enhancePlanForPublisher', () => {
     mocks.quotes.length = 0
     mocks.actor.mockResolvedValue({ ok: true, via: 'owner' })
     mocks.lessons.mockImplementation(async (_client: unknown, id: string) => ({ ok: true, lessons: LESSONS[id] ?? [] }))
+    mocks.examples.mockImplementation(async (_client: unknown, id: string) => EXAMPLES[id] ?? [])
     Object.assign(mocks.measuredCost, { costUsd: 0.02, calls: 1, complete: true })
   })
 
@@ -302,6 +314,31 @@ describe('enhancePlanForPublisher', () => {
       expect(userPromptOf(call)).not.toContain('Client corrections')
       expect(rpcNames()).toEqual(['deduct_credits', 'refund_usage_difference'])
       expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', lessonIds: [] } })
+    })
+
+    it('ENG-2099: gives the enhancer that brand’s good examples after its lessons, never another brand’s, and returns their ids', async () => {
+      const call = vi.fn(async () => GOOD)
+      const outcome = await confirm('user-1', call, 'ws-brand')
+      expect(mocks.examples).toHaveBeenCalledWith(expect.anything(), 'ws-brand')
+      const prompt = userPromptOf(call)
+      expect(prompt.indexOf('What worked in this brand')).toBeGreaterThan(prompt.indexOf('Client corrections'))
+      expect(prompt).toContain('- A motion ad. Reviewer: The slow pour sells it.')
+      // The hook is another ad's words: never given to Enhance.
+      expect(prompt).not.toContain('Your morning, poured cold')
+      expect(prompt).not.toContain('Sneakers')
+      expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', exampleIds: ['r-a'] } })
+    })
+
+    it('ENG-2099: reads no examples without a brand workspace, and a failed read enhances without them', async () => {
+      const call = vi.fn(async () => GOOD)
+      const own = await confirm('user-1', call)
+      expect(mocks.examples).not.toHaveBeenCalled()
+      expect(own.ok && own.enhanced.exampleIds).toBeUndefined()
+      mocks.examples.mockRejectedValueOnce(new Error('down'))
+      const call2 = vi.fn(async () => GOOD)
+      const outcome = await confirm('user-1', call2, 'ws-brand')
+      expect(userPromptOf(call2)).not.toContain('What worked in this brand')
+      expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', lessonIds: ['l-zoom', 'l-hands'] } })
     })
 
     it('a failed lesson read still enhances, without lessons', async () => {
