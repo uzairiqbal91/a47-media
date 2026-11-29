@@ -28,9 +28,13 @@ beforeEach(() => {
 
 // Production reel 4b2dd356 (30 Nov): the Tua Tagovailoa styled Reel, its page and the article's own photo as the reel builds them.
 const slide = { position: 1, headline: 'Falcons Release Tua Tagovailoa', body: 'Atlanta released Tua Tagovailoa after talks with his representatives. He made one regular-season appearance after an oblique injury.' }
-// The reel's four cited sources: with no classifier, "Atlanta Falcons" reads as one of the story's people.
+// The reel's four cited sources, and the classifier's real answer for their names (30 Nov). With no classifier, "Atlanta
+// Falcons" reads as one of the story's people.
 const SOURCE_TITLES = ['3 best landing spots for Tua Tagovailoa to resurrect his NFL career', 'Falcons release QB Tua Tagovailoa after agreeing to part ways | Latest NFL News, Analysis & Updates | NFL.com', 'Falcons release veteran QB Tua Tagovailoa - ESPN', 'Atlanta Falcons release QB Tua Tagovailoa']
-const requirements = deriveCarouselSubjectRequirements({ articleTitle: slide.headline, articleSummary: slide.body, slides: [slide], verifiedSources: SOURCE_TITLES.map((title) => ({ title })) })
+const KINDS = { 'tua tagovailoa': 'person', 'falcons release tua tagovailoa': 'other', 'qb tua tagovailoa': 'person', 'latest nfl news': 'other', 'atlanta falcons': 'organization' } as const
+const reelInput = { articleTitle: slide.headline, articleSummary: slide.body, slides: [slide], verifiedSources: SOURCE_TITLES.map((title) => ({ title })) }
+const requirements = deriveCarouselSubjectRequirements({ ...reelInput, entityKinds: KINDS })
+const unclassified = deriveCarouselSubjectRequirements(reelInput)
 const NFLSPINZONE_WORDS = '3 best landing spots for Tua Tagovailoa to resurrect his NFL career — Where might Tua Tagovailoa land after his recent release from the Atlanta Falcons? Are the Steelers a fit?'
 const IMAGE = 'https://images2.minutemediacdn.com/image/upload/c_fill,w_1440/images/ReutersImages/mmsport/136/01m8jf2e1awnv7bfgc3s.jpg'
 const PAGE = 'https://nflspinzone.com/3-best-landing-spots-for-tua-tagovailoa-to-resurrect-his-nfl-career-01m8jevf8f2f'
@@ -68,7 +72,7 @@ describe('ENG-2478 — the story\'s own article page names the person in full: t
 
   it('marks the story\'s own scraped photo as the article photo, and the reel reads "Atlanta Falcons" as a story person', () => {
     expect(storyPhoto().storyPhoto).toBe(true)
-    expect(requirements[0].storyEntities).toContain('Atlanta Falcons')
+    expect(unclassified[0].storyEntities).toContain('Atlanta Falcons')
   })
 
   it('passes it when the only names read are lettering in the frame (the jersey, the stadium sign)', async () => {
@@ -178,9 +182,22 @@ describe('ENG-2478 — the story\'s own article page names the person in full: t
       expect(result.gateResults[0].reasonCodes).not.toContain(ARTICLE_PAGE_NAMES_PERSON)
     })
 
-    it('without a classifier, a team name read as a name (not as lettering) still refuses: the safe side', async () => {
-      visionMock.mockResolvedValue(reply({ object_text: ['Hard Rock Stadium'] }))
-      expect((await run(storyPhoto())).gateResults[0].passed).toBe(false)
+    it('without a classifier, the team\'s name on the page reads as another person\'s and refuses: the safe side', async () => {
+      visionMock.mockResolvedValue(reply())
+      expect((await run(storyPhoto(), unclassified)).gateResults[0].passed).toBe(false)
+    })
+
+    it('a caption board\'s full name the page also gives refuses (review)', async () => {
+      visionMock.mockResolvedValue(reply({ entities: ['Marcus Mariota'], object_text: ['MARCUS MARIOTA'] }))
+      const result = await run(storyPhoto(`${NFLSPINZONE_WORDS} Marcus Mariota will start.`))
+      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: [NAME_ONLY_ON_OBJECT_IN_FRAME] })
+    })
+
+    it('a page naming another of the story\'s people the classifier never placed refuses (review)', async () => {
+      const both = { ...slide, body: `${slide.body} Kirk Cousins stays the starter.` }
+      const reqs = deriveCarouselSubjectRequirements({ articleTitle: both.headline, articleSummary: both.body, slides: [both], verifiedSources: [], entityKinds: KINDS })
+      visionMock.mockResolvedValue(reply())
+      expect((await run(storyPhoto(`${NFLSPINZONE_WORDS} Kirk Cousins stays the starter.`), reqs, [both])).gateResults[0].passed).toBe(false)
     })
 
     it('a frame of two people is refused, with a face guess or none', async () => {

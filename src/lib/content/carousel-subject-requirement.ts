@@ -2035,9 +2035,9 @@ export function evaluateCarouselSubjectGate(input: {
   const frameShowsPeople = input.analysis.depictsIdentifiablePeople || detectedPeople.length > 0
   // ENG-2478 (Andre, 30 Nov; production reel 4b2dd356) — the story's own article photo, of one person, whose page names one
   // of the slide's people in full: the page's name wins over the matcher's face guess (`guesses`; lettering on objects
-  // never counts, ENG-2471), or its reading of no one. Still no such photo: a guess of another of the story's people, a
-  // page that also names a guess, the slide's other people or (by the deck's classifier: a reel has none, where a team's
-  // name reads as a person's) another of the story's people, or a second person in the frame.
+  // never counts as a reading, ENG-2471), or its reading of no one. Still no such photo: a guess of another of the story's
+  // people, a page that also names a guess, the slide's other people or another of the story's people (unless the deck's
+  // classifier placed that name as no person: "Atlanta Falcons"), or a second person in the frame.
   const analysis = input.analysis
   const articlePageWins = (guesses: string[]) => requirement.kind === 'named_person'
     && protectedPeople.length > 0
@@ -2046,7 +2046,7 @@ export function evaluateCarouselSubjectGate(input: {
     && !guesses.some((name) => [...protectedPeople, ...storyPeople].some((person) => entityNamesAlign(person, [name])))
     && articlePageNamesInFull(input.articlePage.words, input.articlePage.addresses, protectedPeople,
       // A one-word guess ("NFL", "Truist") is no full name a page could give: only a face guess of two words or more.
-      [...guesses.filter((name) => nameTokens(name).length >= 2), ...storyPeople.filter((person) => { const kind = classifiedKind(person, requirement.entityKinds); return kind === 'person' || kind === 'unsure' })],
+      [...guesses.filter((name) => nameTokens(name).length >= 2), ...storyPeople.filter((person) => !['place', 'organization', 'other'].includes(classifiedKind(person, requirement.entityKinds) ?? ''))],
       slideWordsOf(requirement), storyThingNames(requirement)) !== undefined
   // ENG-1893 — the deck's own video names this slide's person: an unconfirmed face is let through, held.
   const ownVideoNamesPerson = requirement.kind === 'named_person'
@@ -2125,7 +2125,9 @@ export function evaluateCarouselSubjectGate(input: {
       // ENG-2471 — every name read off the frame is lettering on an object in it: no one else is shown, but no name of
       // the person either. Still refused, under its own code.
       const onObjects = new Set(input.analysis.objectText ?? [])
-      if (detectedPeople.every((name) => onObjects.has(name))) return articlePageWins([]) ? settle(true, ARTICLE_PAGE_NAMES_PERSON) : settle(false, NAME_ONLY_ON_OBJECT_IN_FRAME)
+      // ENG-2478 — on the story's own article photo the page decides, the lettered names held to it as face guesses are
+      // (a caption board's "MARCUS MARIOTA" the page or the story also names refuses).
+      if (detectedPeople.every((name) => onObjects.has(name))) return articlePageWins(detectedPeople) ? settle(true, ARTICLE_PAGE_NAMES_PERSON) : settle(false, NAME_ONLY_ON_OBJECT_IN_FRAME)
       // ENG-2478 — the page's name wins over a face guess of someone the story does not name ({@link articlePageWins}).
       if (articlePageWins(detectedPeople.filter((name) => !onObjects.has(name)))) return settle(true, ARTICLE_PAGE_NAMES_PERSON)
       // The copy names a person and the frame shows a name that is not theirs. The substitution
