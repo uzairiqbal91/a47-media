@@ -32,7 +32,11 @@ vi.mock('@/lib/ai/media-request-claim', async (original) => ({
   lookupMediaIdempotency: vi.fn(async () => null),
 }))
 // The brand's own reads: no lessons, no voice rules, captions on.
-vi.mock('@/lib/mcp/plan-ad-lessons', () => ({ planWithAdLessons: vi.fn(async (_s: unknown, _p: unknown, plan: unknown) => plan) }))
+// Keep the real module (the route also calls withNoteBeforeLessons, ENG-2099); only skip the lessons read.
+vi.mock('@/lib/mcp/plan-ad-lessons', async (original) => ({
+  ...(await original<typeof import('@/lib/mcp/plan-ad-lessons')>()),
+  planWithAdLessons: vi.fn(async (_s: unknown, _p: unknown, plan: unknown) => plan),
+}))
 vi.mock('@/lib/mcp/make-ad', async (original) => ({
   ...(await original<typeof import('@/lib/mcp/make-ad')>()),
   loadAdVoiceLook: vi.fn(async () => null),
