@@ -31,7 +31,7 @@ async function userLabel(client: SupabaseClient, userId: string): Promise<string
   const name = typeof profile?.data?.display_name === 'string' ? profile.data.display_name.trim() : ''
   const email = account?.data?.user?.email?.trim() ?? ''
   if (name && email) return `${name} (${email})`
-  return name || email || `user ${userId}`
+  return name || email || `user ${userId} (name could not be read)`
 }
 
 /** "Scheduled", "Run now by Fish (fish@a47.ae)" or "MCP run_automation by …". */

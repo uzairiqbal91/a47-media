@@ -165,11 +165,12 @@ async function stampAutomationId(
       .update({ input: { ...input, automationId, ...(startedBy ? { startedBy } : {}) } })
       .eq('id', taskId)
     if (error) {
-      console.warn('[automation] automation id not stamped on the task', { taskId, error: error.message })
+      console.warn('[automation] automation id not stamped on the task', { taskId, startedBy, error: error.message })
     }
   } catch (error) {
     console.warn('[automation] automation id not stamped on the task', {
       taskId,
+      startedBy,
       error: error instanceof Error ? error.message : 'unknown_error',
     })
   }

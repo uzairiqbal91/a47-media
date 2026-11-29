@@ -365,6 +365,26 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
     }
   })
 
+  it('ENG-2451: leaves started_by out when the newest task is not the run last_run_at reports', async () => {
+    const run_now = { startedBy: { via: 'run_now', userId: USER } }
+    for (const automation of [
+      // A later claim (here an hour after the task) whose turn never started.
+      { last_run_at: '2026-11-23T13:36:00Z' },
+      // An ad run makes no agent task, so the newest task is an older post run.
+      { output_type: 'ad', ad_product_url: 'https://shop.example/bottle' },
+    ]) {
+      authAs(finishedRunClient({}, '', automation, { status: 'completed', input: run_now }))
+      const response = await readAutomationResult({ userId: USER, automationId: AUTO, workspaceId: WS })
+      const { result } = await response.json() as { result: { task: { started_by?: string } } }
+      expect(result.task.started_by).toBeUndefined()
+    }
+    // The task the claim started (created after last_run_at) keeps it.
+    authAs(finishedRunClient({}, '', { last_run_at: '2026-11-23T12:35:58Z' }, { status: 'completed', input: run_now }))
+    const response = await readAutomationResult({ userId: USER, automationId: AUTO, workspaceId: WS })
+    const { result } = await response.json() as { result: { task: { started_by?: string } } }
+    expect(result.task.started_by).toBe('Run now by Andre Teow (andre@example.com)')
+  })
+
   it('ENG-2438: a scheduled slot that never started is named, with the reason the cron left', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-27T00:02:00Z') })
     try {

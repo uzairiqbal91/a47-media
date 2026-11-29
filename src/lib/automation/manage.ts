@@ -1400,12 +1400,16 @@ export async function readAutomationResult(input: {
     .maybeSingle()
 
   const taskRow = task as { id?: string; status?: string; last_error_code?: string | null; created_at?: string; output?: unknown; started_by?: unknown } | null
-  const startedBy = readStartedBy(taskRow?.started_by)
+  const output = readAutomationOutput(automation)
+  // Only for the run being reported: an ad run makes no task, and a later claim may have skipped its turn.
+  const lastRunAt = typeof automation.last_run_at === 'string' ? Date.parse(automation.last_run_at) : NaN
+  const taskIsLastRun = output.type === 'post'
+    && (Number.isNaN(lastRunAt) || Date.parse(taskRow?.created_at ?? '') >= lastRunAt)
+  const startedBy = taskIsLastRun ? readStartedBy(taskRow?.started_by) : null
   const startedByText = startedBy ? await startedByLabel(auth.client, startedBy) : null
   // ENG-2094: a failed draft lookup is not "no draft"; only an answered lookup may say none was saved.
   const draftRead = taskRow?.id ? await readDraftIdForAgentTask(auth.client, taskRow.id) : { ok: true as const, draftId: null }
   const draftId = draftRead.ok ? draftRead.draftId : null
-  const output = readAutomationOutput(automation)
   const failedNote = output.type === 'ad'
     ? await failedAdGenerationNote(auth.client, output.lastResultId)
     : null
