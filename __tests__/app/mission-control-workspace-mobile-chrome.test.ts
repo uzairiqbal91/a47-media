@@ -22,10 +22,13 @@ function read(path: string): string {
 
 // ENG-1486: the staff layout has no <main> of its own. Its scroll region is the creator shell's
 // (`MissionControlFrame` → `AppShell`), which reserves the bar unless told the page does.
+// ENG-507: the workspace layout's scroll region is a plain box, the page column, not a second
+// `<main>` inside the shell's. The class names it; the padding stays on that same scrolling element.
+const WORKSPACE_PAGE_COLUMN = /<div className="workspace-page-column\b[^"]*\boverflow-y-auto\b[^"]*\bmobile-nav-clearance\b/
 const LAYOUTS = [
   ['Mission Control staff', 'src/app/mission-control/(staff)/layout.tsx', 'shell'],
   ['Mission Control preview', 'src/app/mission-control/preview/layout.tsx', 'main'],
-  ['workspace', 'src/app/w/[workspaceId]/layout.tsx', 'main'],
+  ['workspace', 'src/app/w/[workspaceId]/layout.tsx', 'page-column'],
 ] as const
 
 describe.each(LAYOUTS)('%s layout — mobile chrome wiring', (_name, path, scrollRegion) => {
@@ -38,7 +41,9 @@ describe.each(LAYOUTS)('%s layout — mobile chrome wiring', (_name, path, scrol
     // MobileTabBar itself, below, because it is the one place a regression could land.
     const columnEnd = scrollRegion === 'main'
       ? source.indexOf('</div>', source.indexOf('<main'))
-      : source.indexOf('</MissionControlFrame>')
+      : scrollRegion === 'page-column'
+        ? source.indexOf('</div>', source.indexOf('<div className="workspace-page-column'))
+        : source.indexOf('</MissionControlFrame>')
     const tabBarAt = source.indexOf('<MobileTabBar')
 
     expect(columnEnd).toBeGreaterThan(-1)
@@ -49,6 +54,8 @@ describe.each(LAYOUTS)('%s layout — mobile chrome wiring', (_name, path, scrol
   it('reserves the bar\'s height on the scroll region', () => {
     if (scrollRegion === 'main') {
       expect(source).toMatch(/<main[^>]*mobile-nav-clearance/)
+    } else if (scrollRegion === 'page-column') {
+      expect(source).toMatch(WORKSPACE_PAGE_COLUMN)
     } else {
       expect(source).toContain('<MissionControlFrame')
       expect(source).not.toMatch(/mobileNavClearance=\{false\}/)
@@ -241,17 +248,18 @@ describe('workspace shell — sizes to the VISIBLE viewport (ENG-439 U1 / R23)',
   })
 
   it('clears the tab bar with padding on the scroll region, and NOT by shortening the shell', () => {
-    // The bar is `position: fixed`, so it occupies no space in flow. `mobile-nav-clearance` on
-    // <main> is what keeps the last card off it. Subtracting `--mobile-tab-bar-h` from the SHELL as
-    // well would double-count and leave a dead band exactly one bar tall at the bottom of every
-    // workspace screen — the opposite of the overflow R23 exists to remove.
-    expect(source).toMatch(/<main[^>]*mobile-nav-clearance/)
+    // The bar is `position: fixed`, so it occupies no space in flow. `mobile-nav-clearance` on the
+    // page column (the scroll region; ENG-507 made it a plain box, not a `<main>`) is what keeps the
+    // last card off it. Subtracting `--mobile-tab-bar-h` from the SHELL as well would double-count
+    // and leave a dead band exactly one bar tall at the bottom of every workspace screen — the
+    // opposite of the overflow R23 exists to remove.
+    expect(source).toMatch(WORKSPACE_PAGE_COLUMN)
     expect(source).not.toMatch(/className="[^"]*--mobile-tab-bar-h/)
   })
 
   it('does not let the shell reserve the bar a second time (ENG-1486)', () => {
-    // The shell's own <main> wraps this layout's <main> and the phone chat column, which each clear
-    // the bar already. Both reserving it is the same dead band as subtracting it from the shell.
+    // The shell's own <main> wraps this layout's page column and the phone chat column, which each
+    // clear the bar already. Both reserving it is the same dead band as subtracting it from the shell.
     expect(source).toContain('<MissionControlFrame')
     expect(source).toMatch(/mobileNavClearance=\{false\}/)
   })
