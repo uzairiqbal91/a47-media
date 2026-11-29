@@ -370,11 +370,28 @@ export const ACTIVE_TASK_GONE_POLLS = 2
 const WORKING_TASK_STATUSES = new Set(['queued', 'dispatching', 'running'])
 
 export function activeTaskPollDelayMs(
-  task: Pick<ActiveAgentTaskSnapshot, 'status'> | null,
+  task: (Pick<ActiveAgentTaskSnapshot, 'status'> & Partial<Pick<ActiveAgentTaskSnapshot, 'statusReason' | 'currentStage' | 'pendingQuestions'>>) | null,
   tabHidden: boolean,
 ): number {
   if (tabHidden || !task) return ACTIVE_TASK_POLL_MS
+  // ENG-2474 — "Getting the questions ready…" lasts seconds (the set is written right after the
+  // park), so it is polled like work in progress, not like a wait on a person.
+  if (awaitingQuestionSet(task)) return ACTIVE_TASK_FAST_POLL_MS
   return WORKING_TASK_STATUSES.has(task.status) ? ACTIVE_TASK_FAST_POLL_MS : ACTIVE_TASK_POLL_MS
+}
+
+/**
+ * ENG-2474 — the task has parked on `ask_operator` and its question set has not reached this tab
+ * yet: the panel shows "Getting the questions ready…" until a poll brings the set. PURE.
+ */
+export function awaitingQuestionSet(
+  task: (Pick<ActiveAgentTaskSnapshot, 'status'> & Partial<Pick<ActiveAgentTaskSnapshot, 'statusReason' | 'currentStage' | 'pendingQuestions'>>) | null,
+): boolean {
+  return Boolean(task
+    && task.status === 'waiting'
+    && task.statusReason === 'user_input'
+    && isAskOperatorHold(task.currentStage)
+    && !task.pendingQuestions)
 }
 
 /** The running step's trailing line: what the pipeline is doing, then how long it has taken. */
@@ -1736,8 +1753,14 @@ export function ChatPanel() {
         // into the conversation. Pull it in; the generic dead-turn notice would talk over it.
         const explainedFailure = latestStatus === 'failed'
           && body.latest?.errorCode === COMPUTE_SLOT_TIMEOUT_ERROR_CODE
+        // ENG-2474 — the turn is over, but this conversation's NEXT turn needs this poll: it is the
+        // only thing that brings an ask_operator question set to the screen. `cancelled = true`
+        // here stopped it until the conversation was switched or the page reloaded, so a later
+        // question sat on "Getting the questions ready…" (production, 29 Nov, twice). Go quiet
+        // instead: with no task and no stream, the next ticks return before fetching.
+        seenTaskId = null
+        misses = 0
         if (latestStatus === 'completed' || latestStatus === 'cancelled' || explainedFailure) {
-          cancelled = true
           resumeAbortRef.current?.abort()
           resumeAbortRef.current = null
           void chatRef.current?.stop()
@@ -1746,7 +1769,6 @@ export function ChatPanel() {
           void refreshPersistedMessages()
           return
         }
-        cancelled = true
         settleDeadTurn(DEAD_TURN_NOTICE)
       } catch {
         // Next tick retries.
@@ -1754,22 +1776,32 @@ export function ChatPanel() {
     }
     // ENG-848 — the interval ticks at the FAST cadence and a tick polls only once the cadence the
     // task needs right now has elapsed: every tick while it works, every fifth while it waits on a
-    // person or the tab is hidden. Counted in ticks, not clock reads, so the gap follows the task's
-    // state without restarting this effect.
-    let sinceLastPollMs = 0
+    // person or the tab is hidden. The gap follows the task's state without restarting this effect.
+    // ENG-2474 — measured on the clock, not by counting ticks: a browser slows a background tab's
+    // timers to one a minute, and five counted ticks then meant five minutes before a question set
+    // could land. A tab coming back into view asks at once.
+    let lastPollAt = Date.now()
+    const pollNow = () => {
+      lastPollAt = Date.now()
+      void poll()
+    }
     const timer = setInterval(() => {
-      sinceLastPollMs += ACTIVE_TASK_FAST_POLL_MS
       const due = activeTaskPollDelayMs(
         activeTaskRef.current,
         typeof document !== 'undefined' && document.visibilityState === 'hidden',
       )
-      if (sinceLastPollMs < due) return
-      sinceLastPollMs = 0
-      void poll()
+      // The tick's own jitter is allowed for, so a FAST cadence still polls on every tick.
+      if (Date.now() - lastPollAt < due - ACTIVE_TASK_FAST_POLL_MS / 2) return
+      pollNow()
     }, ACTIVE_TASK_FAST_POLL_MS)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') pollNow()
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
     return () => {
       cancelled = true
       clearInterval(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
     }
   }, [conversationId, workspace.id, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
 
