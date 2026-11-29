@@ -187,6 +187,8 @@ const SERVER_ACTIONS_EXEMPT: Record<string, string> = {
   'mission-control/(staff)/ads/review/[videoId]/actions.ts': 'staff only (requireStaff on every call): save an ad review, and its comment may become an ads lesson',
   // ENG-1942 — Recipe check keep / fix / drop; requireStaff runs before any read or write.
   'mission-control/(staff)/ads/review/recipes/[adId]/actions.ts': 'staff only (requireStaff on every call): save a recipe review',
+  // ENG-2100 — Universal ad lessons approve / undo / dismiss; requireStaff runs before any read or write.
+  'mission-control/(staff)/ads/review/universal/actions.ts': 'staff only (requireStaff on every call): approve, undo or dismiss a universal ad lesson',
 }
 
 const MUTATING_EXPORT =
