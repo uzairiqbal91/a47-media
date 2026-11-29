@@ -68,6 +68,11 @@ export interface WorkspaceLesson {
   realPhotosOnly: boolean
   failureSignature: string
   hitCount: number
+  /**
+   * ENG-2100 — a universal ad lesson (`ad_universal_lessons`, approved by Andre) for every brand's
+   * video ads, not one brand's own. Only the video-ad readers (`loadAdLessons`) ever return one.
+   */
+  universal?: true
 }
 
 /** What the reviewer was looking at when they rejected — the distiller reads all of it. */

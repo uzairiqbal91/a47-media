@@ -26,11 +26,13 @@ const mocks = vi.hoisted(() => ({
   serviceCreated: vi.fn(),
   revalidatePath: vi.fn(),
   recordRejectionLearning: vi.fn(async (_params: unknown) => undefined),
+  proposeUniversalLesson: vi.fn(async (_client: unknown, _input: unknown) => ({ proposed: 'u-1' }) as { proposed: string } | { skipped: string }),
   after: { fail: false },
   pendingAfter: [] as Array<Promise<unknown>>,
 }))
 
 vi.mock('@/lib/learning/record-rejection', () => ({ recordRejectionLearning: mocks.recordRejectionLearning }))
+vi.mock('@/lib/learning/universal-ad-lessons', () => ({ proposeUniversalLesson: mocks.proposeUniversalLesson }))
 vi.mock('next/server', () => ({
   after: (task: () => Promise<unknown>) => {
     if (mocks.after.fail) throw new Error('after unavailable')
@@ -746,6 +748,42 @@ describe('/mission-control/ads/review (ENG-1891)', () => {
       expect(await save({ verdict: 'keep', comment: 'Love the pour' })).toEqual({ status: 'saved' })
       await flushAfter()
       expect(mocks.recordRejectionLearning).not.toHaveBeenCalled()
+    })
+
+    it('ENG-2100: "This applies to every brand" on a Fix proposes one universal lesson after the brand lesson', async () => {
+      mocks.videos.value = [testVideo()]
+      const result = await save({ verdict: 'fix', comment: 'Never open on a talking head with no caption', universal: 'yes' })
+      await flushAfter()
+      expect(result).toEqual({
+        status: 'saved',
+        note: 'This comment will also become a lesson for this brand. It is also proposed as a lesson for every brand, on Ad review → Universal lessons. Andre approves it first.',
+      })
+      expect(mocks.recordRejectionLearning).toHaveBeenCalledTimes(1)
+      expect(mocks.proposeUniversalLesson).toHaveBeenCalledTimes(1)
+      expect(mocks.proposeUniversalLesson).toHaveBeenCalledWith(expect.anything(), {
+        reviewId: 'review-1',
+        proposedBy: STAFF,
+        comment: 'Never open on a talking head with no caption',
+      })
+    })
+
+    it('ENG-2100: a proposal that is skipped says why', async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.proposeUniversalLesson.mockResolvedValueOnce({ skipped: 'the comment could not be made into a rule for every brand' })
+      const result = await save({ verdict: 'drop', comment: 'The label is wrong', universal: 'yes' })
+      expect(result).toEqual({
+        status: 'saved',
+        note: 'This comment will also become a lesson for this brand. It was not proposed for every brand: the comment could not be made into a rule for every brand.',
+      })
+    })
+
+    it('ENG-2100: no universal proposal without the tick, for a Keep, or without a comment', async () => {
+      mocks.videos.value = [testVideo()]
+      await save({ verdict: 'fix', comment: 'Slow start' })
+      await save({ verdict: 'keep', comment: 'Great', universal: 'yes' })
+      await save({ verdict: 'drop', comment: '  ', universal: 'yes' })
+      await flushAfter()
+      expect(mocks.proposeUniversalLesson).not.toHaveBeenCalled()
     })
 
     it('ENG-2099: a keep with a yes is a good example and still makes no lesson', async () => {

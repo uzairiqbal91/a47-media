@@ -113,7 +113,7 @@ describe('ad review view (ENG-1891)', () => {
   it('accepts only a valid verdict and a yes / no answer', () => {
     expect(parseReviewForm(form({ videoId: VIDEO_ID, verdict: 'fix', stopScrolling: 'no', comment: '  Slow start  ' }))).toEqual({
       ok: true,
-      value: { videoId: VIDEO_ID, verdict: 'fix', stopScrolling: false, comment: 'Slow start' },
+      value: { videoId: VIDEO_ID, verdict: 'fix', stopScrolling: false, comment: 'Slow start', universal: false },
     })
     expect(parseReviewForm(form({ videoId: VIDEO_ID, verdict: 'maybe', stopScrolling: 'yes' }))).toEqual({ ok: false, error: 'Pick Keep, Fix or Drop.' })
     expect(parseReviewForm(form({ videoId: VIDEO_ID, verdict: 'keep' }))).toMatchObject({ ok: false })

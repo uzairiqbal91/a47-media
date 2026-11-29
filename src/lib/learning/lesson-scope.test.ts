@@ -184,7 +184,7 @@ describe('adPlanLessonsFor', () => {
   })
 
   it('returns nothing for a brand with no ad lessons', () => {
-    expect(adPlanLessonsFor([])).toEqual({ texts: [], ids: [], bans: [] })
+    expect(adPlanLessonsFor([])).toEqual({ texts: [], ids: [], universalTexts: [], universalIds: [], bans: [], brandBans: [] })
   })
 
   it('gives the ad checker the ad lessons and bans, not the general ones (ENG-2264)', async () => {

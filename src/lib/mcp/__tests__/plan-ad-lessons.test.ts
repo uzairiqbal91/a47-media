@@ -100,25 +100,26 @@ describe('planWithAdLessons', () => {
     expect('lessonIds' in out && out.lessonIds).toEqual(['l-hook', 'l-emoji'])
   })
 
-  it('reads only ad-scope lessons by default', async () => {
+  it('reads the video-ad lessons (universal and ad-scope, loadAdLessons) by default', async () => {
     vi.resetModules()
-    const loadWorkspaceLessons = vi.fn(async () => ({ ok: true as const, lessons: [] }))
-    vi.doMock('@/lib/learning/lessons', async (orig) => ({ ...(await orig<object>()), loadWorkspaceLessons }))
+    const loadAdLessons = vi.fn(async () => ({ ok: true as const, lessons: [] }))
+    vi.doMock('@/lib/learning/lessons', async (orig) => ({ ...(await orig<object>()), loadAdLessons }))
     const { planWithAdLessons: fresh } = await import('../plan-ad-lessons')
-    await fresh(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: owner })
-    expect(loadWorkspaceLessons).toHaveBeenCalledWith(service, 'ws-brand', { scope: 'ads' })
+    await fresh(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: owner, loadExamples: async () => [] })
+    expect(loadAdLessons).toHaveBeenCalledWith(service, 'ws-brand')
     vi.doUnmock('@/lib/learning/lessons')
   })
 
-  it('is unchanged without a workspaceId, for a workspace the caller may not use, and when the read fails', async () => {
+  it('reads no brand lessons without a workspaceId or for a workspace the caller may not use; is unchanged when the read fails', async () => {
     const plan = videoPlan()
-    const load = vi.fn(async () => ({ ok: true as const, lessons: adLessons }))
+    // ENG-2100 — no brand: only the universal lessons (loadAdLessons(null) returns their bans only).
+    const load = vi.fn(async (_client: SupabaseClient, _workspaceId: string | null) => ({ ok: true as const, lessons: [] }))
     expect(await planWithAdLessons(service, 'user-1', plan, undefined, { resolveActor: owner, loadLessons: load })).toBe(plan)
     const refused = vi.fn(async () => ({ ok: false, reason: 'not_found' }) as never)
     expect(await planWithAdLessons(service, 'user-1', plan, 'ws-other', { resolveActor: refused, loadLessons: load })).toBe(plan)
     const member = vi.fn(async () => ({ ok: true, via: 'member' }) as never)
     expect(await planWithAdLessons(service, 'user-1', plan, 'ws-other', { resolveActor: member, loadLessons: load })).toBe(plan)
-    expect(load).not.toHaveBeenCalled()
+    expect(load.mock.calls.map(([, id]) => id)).toEqual([null, null, null])
     const failed = vi.fn(async () => ({ ok: false as const, error: 'boom' }))
     expect(await planWithAdLessons(service, 'user-1', plan, 'ws-brand', { resolveActor: owner, loadLessons: failed })).toBe(plan)
     const thrown = vi.fn(async () => { throw new Error('network') })
@@ -216,10 +217,11 @@ describe('good examples (ENG-2099)', () => {
 
   it('reads no examples without a workspace, for a workspace the caller may not use, or for an image plan', async () => {
     const load = vi.fn(async () => [example('r-x', 'x')])
+    const none = vi.fn(async () => ({ ok: true as const, lessons: [] }))
     const plan = videoPlan()
-    expect(await planWithAdLessons(service, 'user-1', plan, undefined, { resolveActor: owner, loadLessons: loadOk, loadExamples: load })).toBe(plan)
+    expect(await planWithAdLessons(service, 'user-1', plan, undefined, { resolveActor: owner, loadLessons: none, loadExamples: load })).toBe(plan)
     const member = vi.fn(async () => ({ ok: true, via: 'member' }) as never)
-    expect(await planWithAdLessons(service, 'user-1', plan, 'ws-other', { resolveActor: member, loadLessons: loadOk, loadExamples: load })).toBe(plan)
+    expect(await planWithAdLessons(service, 'user-1', plan, 'ws-other', { resolveActor: member, loadLessons: none, loadExamples: load })).toBe(plan)
     const image = planAd({ template: 'image', product: 'Cold brew can', offer: 'Free shipping!' })
     if (!image.ok) throw new Error('expected a plan')
     expect(await planWithAdLessons(service, 'user-1', image.plan, 'ws-brand', { resolveActor: owner, loadLessons: loadOk, loadExamples: load })).toBe(image.plan)
