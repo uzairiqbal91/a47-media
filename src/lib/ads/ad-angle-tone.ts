@@ -2,7 +2,7 @@
  * ENG-2008 part 1 — what kind of ad each competitor ad is (its angle) and how it feels (its tone),
  * as `scripts/ad-research/angle-tone.mjs` saves them in `ad_library_items.labels`. Pure, so the
  * Ads page, its filters and the tests share one reading. The script runs under plain Node and keeps
- * its own copy of the lists; `scripts/ad-research/__tests__/angle-tone-sync.test.ts` fails if they drift.
+ * its own copy of the lists; `scripts/ad-research/__tests__/angle-tone-labels.test.ts` fails if they drift.
  */
 
 export const AD_ANGLES = [

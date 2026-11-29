@@ -2,7 +2,7 @@
 // angle: how-to, testimonial, skit…) and how it feels (its tone), each with a confidence and a
 // one-line why, saved in `ad_library_items.labels.angle` / `.tone`. No I/O, so it is unit tested in
 // __tests__/angle-tone-labels.test.ts. The app reads the same lists from src/lib/ads/ad-angle-tone.ts;
-// angle-tone-sync.test.ts fails if the two drift.
+// the same test file fails if the two drift.
 
 /** Bump when the prompt, the lists or the saved shape change, so a rerun relabels every row. */
 export const ANGLE_TONE_VERSION = 1;
