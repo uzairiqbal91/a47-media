@@ -236,3 +236,21 @@ describe('ENG-2437 review — a story photo with no cited source gets no name', 
     expect(story.pageText).toBeUndefined()
   })
 })
+
+describe('ENG-2478 — the story\'s names classified, as a carousel\'s are', () => {
+  it('hands the classifier\'s kinds to the photo checks (a team\'s name is no person\'s)', async () => {
+    const classify = vi.fn(async () => ({ status: 'classified' as const, kinds: { 'tua tagovailoa': 'person' as const, falcons: 'organization' as const } }))
+    const desk = vi.fn(async () => null)
+    await pickStoryPhoto({ service: service(null), headline: 'Falcons Release Tua Tagovailoa', body: 'Atlanta released Tua Tagovailoa.', sources, deps: { desk: desk as never, resolveSources, classify } })
+    expect(classify).toHaveBeenCalledWith(expect.objectContaining({ articleTitle: 'Falcons Release Tua Tagovailoa', phrases: expect.arrayContaining(['Tua Tagovailoa']) }))
+    expect((desk.mock.calls[0] as unknown as [{ requirements: Array<{ entityKinds?: unknown }> }])[0].requirements[0].entityKinds).toEqual({ 'tua tagovailoa': 'person', falcons: 'organization' })
+  })
+
+  it('goes on with the word lists when the classifier is unavailable', async () => {
+    const classify = vi.fn(async () => ({ status: 'unavailable' as const, reason: 'no key' }))
+    const desk = vi.fn(async () => null)
+    const picked = await pickStoryPhoto({ service: service(null), headline: 'Falcons Release Tua Tagovailoa', body: 'Atlanta released Tua Tagovailoa.', sources, deps: { desk: desk as never, resolveSources, classify } })
+    expect((desk.mock.calls[0] as unknown as [{ requirements: Array<{ entityKinds?: unknown }> }])[0].requirements[0].entityKinds).toBeUndefined()
+    expect(picked.photo).toBeNull()
+  })
+})

@@ -19,7 +19,8 @@ import { callOpenRouterVisionWithFinishReason, GEMINI_FLASH_MODEL, parseAIRespon
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import type { PhotoDeskCheck } from '@/lib/content/carousel-photo-desk'
 import type { PhotoExtender } from '@/lib/content/carousel-photo-window'
-import { GATE_CODES_ON_SCORE, SOURCE_PHOTO_WATERMARKED, type CarouselImageMatchResult } from '@/lib/content/carousel-image-matcher'
+import { GATE_CODES_ON_SCORE, SOURCE_PHOTO_WATERMARKED, withArticlePageFloor, type CarouselImageMatchResult } from '@/lib/content/carousel-image-matcher'
+import { ARTICLE_PAGE_NAMES_PERSON } from '@/lib/content/carousel-subject-requirement'
 export { watermarkCleanable } from '@/lib/content/carousel-image-matcher'
 
 export type PhotoFixRecipe = 'clean' | 'upscale'
@@ -58,6 +59,7 @@ export const PHOTO_FIX_REASON_CODES: Record<PhotoFixRecipe, string> = { clean: '
 export function withPhotosCleaned(match: CarouselImageMatchResult): { match: CarouselImageMatchResult; cleanable: Set<string> } {
   const cleanable = new Set(match.gateResults.filter((gate) => gate.ifCleaned).map((gate) => gate.candidateId))
   if (cleanable.size === 0) return { match, cleanable }
+  const editorial = new Map(match.analyses.map((analysis) => [analysis.candidateId, analysis.editorialPhoto]))
   const cleanedGate = new Map(match.gateResults.filter((gate) => gate.ifCleaned).map((gate) => [`${gate.slidePosition}:${gate.candidateId}`, gate.ifCleaned!]))
   return {
     cleanable,
@@ -70,7 +72,10 @@ export function withPhotosCleaned(match: CarouselImageMatchResult): { match: Car
         const cleaned = cleanedGate.get(`${score.slidePosition}:${score.candidateId}`)
         const carried = cleaned?.passed ? GATE_CODES_ON_SCORE.filter((code) => cleaned.reasonCodes.includes(code)) : []
         const kept = score.reasonCodes.filter((code) => code !== SOURCE_PHOTO_WATERMARKED)
-        return { ...score, reasonCodes: [...kept, ...carried.filter((code) => !kept.includes(code))] }
+        const next = { ...score, reasonCodes: [...kept, ...carried.filter((code) => !kept.includes(code))] }
+        // ENG-2478 — the story's own article photo its page names: raised to the bar, as `gateAndAssign` raises it.
+        if (carried.includes(ARTICLE_PAGE_NAMES_PERSON)) withArticlePageFloor(next, editorial.get(score.candidateId) !== false || score.ownMaterial === true)
+        return next
       }),
     },
   }

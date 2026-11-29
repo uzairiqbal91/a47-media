@@ -1168,7 +1168,7 @@ function gateAndAssign(
         if (gate.reasonCodes.includes(code) && !score.reasonCodes.includes(code)) score.reasonCodes.push(code)
       }
       if (gate.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT)) withPagePortraitBonus(score, analysis?.editorialPhoto === true || score.ownMaterial === true)
-      if (gate.reasonCodes.includes(ARTICLE_PAGE_NAMES_PERSON)) withArticlePageFloor(score, analysis?.editorialPhoto === true)
+      if (gate.reasonCodes.includes(ARTICLE_PAGE_NAMES_PERSON)) withArticlePageFloor(score, analysis?.editorialPhoto !== false || score.ownMaterial === true)
       eligibleScores.push(score)
     } else score.reasonCodes.push(...gate.reasonCodes)
   }
@@ -1196,7 +1196,7 @@ function withPagePortraitBonus(score: CarouselSlideImageScore, editorialPhoto: b
  * portrait, read as "Marcus Mariota"), so its score is raised to the bar. Only an editorial photo, never past an editor's
  * unmet picture note; recorded, so a later gate starts from the plain score again.
  */
-function withArticlePageFloor(score: CarouselSlideImageScore, editorialPhoto: boolean): void {
+export function withArticlePageFloor(score: CarouselSlideImageScore, editorialPhoto: boolean): void {
   if (!editorialPhoto || score.notPhotoWanted || score.totalScore >= MIN_IMAGE_MATCH_SCORE) return
   score.articlePageLift = Number((MIN_IMAGE_MATCH_SCORE - score.totalScore).toFixed(4))
   score.totalScore = MIN_IMAGE_MATCH_SCORE

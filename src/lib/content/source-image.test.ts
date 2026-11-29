@@ -328,12 +328,19 @@ describe('ENG-2385 — primarySourcePhotoRow, the story\'s own scraped photo as 
       { sourceUrl: 'https://other.example/a', pageText: 'Someone else entirely' },
       { sourceUrl: source.url, pageText: 'She once scolded her son for playing GTA. Now Rupa Biswas Sen\'s song features in GTA 6' },
     ])
-    expect(row).toEqual({ imageUrl, sourceUrl: source.url, sourceName: 'gulfnews.com', outlet: 'gulfnews.com', pageText: 'She once scolded her son for playing GTA. Now Rupa Biswas Sen\'s song features in GTA 6', storyPhoto: true })
+    expect(row).toEqual({ imageUrl, sourceUrl: source.url, sourceName: 'gulfnews.com', outlet: 'gulfnews.com', pageText: 'She once scolded her son for playing GTA. Now Rupa Biswas Sen\'s song features in GTA 6' })
   })
 
   it('else the article\'s title; with no source at all, no words', () => {
     expect(primarySourcePhotoRow(imageUrl, source, []).pageText).toBe(source.title)
-    expect(primarySourcePhotoRow(imageUrl, undefined)).toEqual({ imageUrl, sourceUrl: imageUrl, sourceName: undefined, outlet: 'media.assettype.com', storyPhoto: true })
+    expect(primarySourcePhotoRow(imageUrl, undefined)).toEqual({ imageUrl, sourceUrl: imageUrl, sourceName: undefined, outlet: 'media.assettype.com' })
+  })
+
+  it('ENG-2478 — is the article photo only with words read off the page that shows this very photo', () => {
+    const words = 'Rupa Biswas Sen\'s song features in GTA 6'
+    expect(primarySourcePhotoRow(imageUrl, source, [{ sourceUrl: source.url, imageUrl, pageText: words }]).storyPhoto).toBe(true)
+    expect(primarySourcePhotoRow(imageUrl, source, [{ sourceUrl: source.url, imageUrl: 'https://media.assettype.com/other.jpg', pageText: words }]).storyPhoto).toBeUndefined()
+    expect(primarySourcePhotoRow(imageUrl, source, []).storyPhoto).toBeUndefined()
   })
 })
 

@@ -17,7 +17,8 @@ import { MIN_IMAGE_MATCH_SCORE, matchCarouselImages, type CarouselImageCandidate
 import { assignWithPhotoDesk, type CandidatePhotoMeasurement, type MeasuredCandidate } from '@/lib/content/carousel-photo-desk'
 import { loadCarouselPhotoViolence } from '@/lib/workspace/carousel-photo-violence'
 import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
-import { deriveCarouselSubjectRequirements, PERSON_NAMED_BY_SHORT_NAME, REEL_SOURCE_PHOTO_ID_PREFIX } from '@/lib/content/carousel-subject-requirement'
+import { classifyCarouselEntities } from '@/lib/content/carousel-entity-classifier'
+import { carouselSubjectCandidatePhrases, deriveCarouselSubjectRequirements, PERSON_NAMED_BY_SHORT_NAME, REEL_SOURCE_PHOTO_ID_PREFIX } from '@/lib/content/carousel-subject-requirement'
 import { primarySourcePhotoRow, resolveSourceImageUrls } from '@/lib/content/source-image'
 import type { Source } from '@/lib/content/sources'
 
@@ -31,7 +32,7 @@ export const STORY_PHOTO_ID = `${REEL_SOURCE_PHOTO_ID_PREFIX}story`
 export type PickedPhoto = { photo: StyledPhoto } | { photo: null; reason: string }
 
 type PostRead = { signal?: AbortSignal; sink?: { service: SupabaseClient; workspaceId: string; actorUserId: string } }
-type Deps = { desk?: typeof runPhotoDeskSearch; resolveSources?: typeof resolveSourceImageUrls; match?: typeof matchCarouselImages; postImages?: (url: string, read: PostRead) => Promise<string[]> }
+type Deps = { desk?: typeof runPhotoDeskSearch; resolveSources?: typeof resolveSourceImageUrls; match?: typeof matchCarouselImages; postImages?: (url: string, read: PostRead) => Promise<string[]>; classify?: typeof classifyCarouselEntities }
 
 const X_POST = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/[^/]+\/status\/\d+/i
 
@@ -103,6 +104,17 @@ export async function pickStoryPhoto(params: {
   workspaceId?: string | null
   deps?: Deps
 }): Promise<PickedPhoto> {
+  const slide = { position: 1, headline: params.headline, body: params.body }
+  const subjectInput = { articleTitle: params.headline, articleSummary: params.body, slides: [slide], verifiedSources: params.sources.map((s) => ({ title: s.title })) }
+  // ENG-2478 — the carousels' one entity classification, beside the source reads, with the cited sources' titles' names too
+  // (a reel's page is short): without it a team's name read off a frame ("Atlanta Falcons" on a jersey) is taken for a
+  // person's, and the story's own article photo of Tua Tagovailoa was refused as someone else. Unavailable: the word lists.
+  const phrases = Array.from(new Set([
+    ...carouselSubjectCandidatePhrases(subjectInput),
+    ...params.sources.flatMap((s) => (s.title ? carouselSubjectCandidatePhrases({ articleTitle: s.title, slides: [] }) : [])),
+  ]))
+  const classification = (params.deps?.classify ?? classifyCarouselEntities)({ phrases, articleTitle: params.headline, articleSummary: params.body })
+    .catch(() => ({ status: 'unavailable' as const, reason: 'entity classifier failed' }))
   const [{ data }, allowViolence] = await Promise.all([
     params.newsId
       ? params.service.from('news').select('image_scrape_url').eq('news_id', params.newsId).maybeSingle()
@@ -127,8 +139,8 @@ export async function pickStoryPhoto(params: {
     ...(ownRow ? [{ ...ownRow, sourceName: ownSource ? ownSource.source_name || ownRow.outlet : undefined, id: STORY_PHOTO_ID }] : []),
     ...fromSources.map((s, i) => ({ ...s, id: `${REEL_SOURCE_PHOTO_ID_PREFIX}${i + 1}` })),
   ].filter((c) => /^https:\/\//i.test(c.imageUrl) && !seen.has(c.imageUrl) && Boolean(seen.add(c.imageUrl))).slice(0, MAX_CANDIDATES)
-  const slide = { position: 1, headline: params.headline, body: params.body }
-  const requirements = deriveCarouselSubjectRequirements({ articleTitle: params.headline, articleSummary: params.body, slides: [slide], verifiedSources: params.sources.map((s) => ({ title: s.title })) })
+  const classified = await classification
+  const requirements = deriveCarouselSubjectRequirements({ ...subjectInput, ...(classified.status === 'classified' ? { entityKinds: classified.kinds } : {}) })
   const desk = await (params.deps?.desk ?? runPhotoDeskSearch)({
     articleTitle: params.headline,
     slides: [slide],

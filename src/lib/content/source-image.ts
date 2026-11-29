@@ -318,8 +318,8 @@ export interface ResolvedSourceImage {
   /** ENG-891 — the page's own words about the photo (alt text, title, description); see `parsePageText`. */
   pageText?: string
   /**
-   * ENG-2478 — the story's OWN article photo (its scraped picture, {@link primarySourcePhotoRow}): when its page names the
-   * slide's person in full, that name wins over the matcher's face guess of someone the story does not name.
+   * ENG-2478 — the story's OWN article photo (its scraped picture, {@link primarySourcePhotoRow}), its words read off the page
+   * that shows it: when they name the slide's person in full, that name wins over the matcher's face guess.
    */
   storyPhoto?: true
   /** ENG-1500 — a web photo the slide already showed, kept for its new words: credited as the web photo it is. */
@@ -359,11 +359,14 @@ export function citedSourceOutlet(source: Pick<Source, 'url' | 'source_name' | '
 export function primarySourcePhotoRow(
   imageUrl: string,
   source: Partial<Pick<Source, 'url' | 'source_name' | 'title'>> | undefined,
-  resolved: readonly Pick<ResolvedSourceImage, 'sourceUrl' | 'pageText'>[] = [],
+  resolved: readonly (Pick<ResolvedSourceImage, 'sourceUrl' | 'pageText'> & Partial<Pick<ResolvedSourceImage, 'imageUrl'>>)[] = [],
 ): ResolvedSourceImage {
   const sourceUrl = source?.url || imageUrl
   const pageText = resolved.find((row) => row.sourceUrl === sourceUrl && row.pageText)?.pageText
     ?? (source?.title?.replace(/\s+/g, ' ').trim() || undefined)
+  // ENG-2478 — the article photo whose page's own words name its person win over a face guess: only words read off the
+  // page that shows this very photo, never its title alone or another photo's page.
+  const ownPage = resolved.some((row) => row.sourceUrl === sourceUrl && row.imageUrl === imageUrl && row.pageText === pageText && Boolean(pageText))
   const outlet = citedSourceOutlet({ source_name: source?.source_name, title: source?.title, url: sourceUrl })
   return {
     imageUrl,
@@ -372,7 +375,7 @@ export function primarySourcePhotoRow(
     // ENG-2401 — credited to its publisher or site, never the headline above.
     outlet,
     ...(pageText ? { pageText } : {}),
-    storyPhoto: true,
+    ...(ownPage ? { storyPhoto: true as const } : {}),
   }
 }
 
