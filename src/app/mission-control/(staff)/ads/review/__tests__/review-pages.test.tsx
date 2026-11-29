@@ -756,7 +756,7 @@ describe('/mission-control/ads/review (ENG-1891)', () => {
       await flushAfter()
       expect(result).toEqual({
         status: 'saved',
-        note: 'This comment will also become a lesson for this brand. It will also be proposed as a lesson for every brand, on Ad review → Universal lessons. Andre approves it first.',
+        note: 'This comment will also become a lesson for this brand. It is also proposed as a lesson for every brand, on Ad review → Universal lessons. Andre approves it first.',
       })
       expect(mocks.recordRejectionLearning).toHaveBeenCalledTimes(1)
       expect(mocks.proposeUniversalLesson).toHaveBeenCalledTimes(1)
@@ -764,6 +764,16 @@ describe('/mission-control/ads/review (ENG-1891)', () => {
         reviewId: 'review-1',
         proposedBy: STAFF,
         comment: 'Never open on a talking head with no caption',
+      })
+    })
+
+    it('ENG-2100: a proposal that is skipped says why', async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.proposeUniversalLesson.mockResolvedValueOnce({ skipped: 'the comment could not be made into a rule for every brand' })
+      const result = await save({ verdict: 'drop', comment: 'The label is wrong', universal: 'yes' })
+      expect(result).toEqual({
+        status: 'saved',
+        note: 'This comment will also become a lesson for this brand. It was not proposed for every brand: the comment could not be made into a rule for every brand.',
       })
     })
 

@@ -17,8 +17,9 @@ export type SaveAdReviewState =
 
 const LESSON_QUEUED_NOTE = 'This comment will also become a lesson for this brand.'
 const LESSON_FAILED_NOTE = 'Its comment could not be turned into a lesson.'
-/** ENG-2100 — "This applies to every brand" on a Fix or Drop. */
-const UNIVERSAL_QUEUED_NOTE = 'It will also be proposed as a lesson for every brand, on Ad review → Universal lessons. Andre approves it first.'
+/** ENG-2100 — "This applies to every brand" on a Fix or Drop: what happened to the proposal. */
+const UNIVERSAL_PROPOSED_NOTE = 'It is also proposed as a lesson for every brand, on Ad review → Universal lessons. Andre approves it first.'
+const universalSkippedNote = (why: string) => `It was not proposed for every brand: ${why}.`
 /** ENG-2099 — a Keep with a yes is a good example for the brand. It makes no lesson. */
 const GOOD_EXAMPLE_NOTE = 'This ad is now a good example for this brand’s video ad plans and Enhance, for 30 days (the newest 5 are used).'
 
@@ -41,8 +42,8 @@ function adVideoPiece(video: { brand_category: string; template: string; hook: s
  * is the example, read by `loadAdGoodExamples`. A Keep never makes a lesson.
  *
  * ENG-2100 — with "This applies to every brand" ticked, a Fix or Drop with a comment is also proposed
- * as a universal lesson (`proposeUniversalLesson`, a neutral rewrite), after the brand lesson. It
- * waits for Andre's approval on Ad review → Universal lessons.
+ * as a universal lesson (`proposeUniversalLesson`, a neutral rewrite), awaited so the note says
+ * whether it was. It waits for Andre's approval on Ad review → Universal lessons.
  *
  * A Fix or Drop with a comment also becomes a lesson for that workspace through the ENG-892 path
  * (`recordRejectionLearning`), after the response, as the review routes do. It makes paid Haiku
@@ -110,20 +111,24 @@ export async function saveAdReview(_prev: SaveAdReviewState, formData: FormData)
       } catch (err) {
         console.error('[mission-control/ads/review] lesson capture failed:', err instanceof Error ? err.message : err)
       }
-      // ENG-2100 — a neutral rewrite waits as a pending universal lesson; it reaches no ad until Andre approves it.
-      if (!universal) return
-      try {
-        const outcome = await proposeUniversalLesson(service, { reviewId: review.id, proposedBy: userId, comment })
-        if ('skipped' in outcome) console.warn('[mission-control/ads/review] universal lesson not proposed:', outcome.skipped)
-      } catch (err) {
-        console.error('[mission-control/ads/review] universal lesson proposal failed:', err instanceof Error ? err.message : err)
-      }
     })
   } catch (err) {
     console.error('[mission-control/ads/review] lesson capture could not start:', err instanceof Error ? err.message : err)
     return { status: 'saved', note: LESSON_FAILED_NOTE }
   }
-  return { status: 'saved', note: universal ? `${LESSON_QUEUED_NOTE} ${UNIVERSAL_QUEUED_NOTE}` : LESSON_QUEUED_NOTE }
+  if (!universal) return { status: 'saved', note: LESSON_QUEUED_NOTE }
+  // ENG-2100 — awaited (one Haiku call), so the reviewer is told whether it was proposed. A neutral
+  // rewrite waits as a pending universal lesson; it reaches no ad until Andre approves it.
+  let universalNote: string
+  try {
+    const outcome = await proposeUniversalLesson(service, { reviewId: review.id, proposedBy: userId, comment })
+    universalNote = 'proposed' in outcome ? UNIVERSAL_PROPOSED_NOTE : universalSkippedNote(outcome.skipped)
+  } catch (err) {
+    console.error('[mission-control/ads/review] universal lesson proposal failed:', err instanceof Error ? err.message : err)
+    universalNote = universalSkippedNote('the rewrite failed')
+  }
+  revalidatePath('/mission-control/ads/review/universal')
+  return { status: 'saved', note: `${LESSON_QUEUED_NOTE} ${universalNote}` }
 }
 
 export type SaveCheckVerdictState = { status: 'idle' } | { status: 'saved' } | { status: 'error'; message: string }

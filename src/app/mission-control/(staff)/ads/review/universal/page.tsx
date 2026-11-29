@@ -30,6 +30,7 @@ function view(row: UniversalLessonRow, videos: Map<string, string>): UniversalLe
     bans: (parseLessonBans(row.check_spec) ?? []).map((ban) => ban.pattern.replace('_', ' ')),
     status: row.status,
     proposedAt: row.created_at,
+    updatedAt: row.updated_at,
     sourceVideoId: row.source_review_id ? (videos.get(row.source_review_id) ?? null) : null,
   }
 }
@@ -68,7 +69,7 @@ export default async function MissionControlUniversalLessonsPage() {
           <ul role="list" aria-label="Universal lessons" className="space-y-3">
             {rows.map((row) => (
               <UniversalLessonCard
-                key={`${row.id}-${row.updated_at}`}
+                key={row.id}
                 lesson={view(row, videos)}
                 canApprove={canApprove}
                 approve={approveUniversalLessonAction}

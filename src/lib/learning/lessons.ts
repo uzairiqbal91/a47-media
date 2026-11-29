@@ -985,16 +985,17 @@ function brandAllows(brand: readonly WorkspaceLesson[], pattern: LessonBanPatter
  *     not ban it: "Use one emoji in the hook caption") is dropped, and a universal lesson that was
  *     only that ban is dropped whole;
  *   - a universal lesson that says the same as a brand lesson is left out (the brand's copy is kept).
- * At most {@link UNIVERSAL_AD_LESSON_CAP} universal lessons are kept. Pure.
+ * Every approved universal lesson is kept here; each reader caps its own pick (copy, caption and
+ * format for the plan, visual for Enhance) at {@link UNIVERSAL_AD_LESSON_CAP}, and every ban counts. Pure.
  */
 export function mergeAdLessons(universal: readonly WorkspaceLesson[], brand: readonly WorkspaceLesson[]): WorkspaceLesson[] {
   const brandKeys = new Set(brand.map((lesson) => sameLessonKey(lesson.text)))
   const kept: WorkspaceLesson[] = []
   for (const lesson of universal) {
-    if (kept.length >= UNIVERSAL_AD_LESSON_CAP) break
     if (brandKeys.has(sameLessonKey(lesson.text))) continue
     const bans = lesson.bans.filter((ban) => !brandAllows(brand, ban.pattern))
-    if (bans.length < lesson.bans.length && !lessonRemainder(lesson.text, lesson.bans)) continue
+    // Only a lesson whose every ban the brand overrides, and that says nothing else, is dropped whole.
+    if (lesson.bans.length > 0 && bans.length === 0 && !lessonRemainder(lesson.text, lesson.bans)) continue
     kept.push({ ...lesson, bans, universal: true })
   }
   return [...kept, ...brand]
@@ -1046,6 +1047,8 @@ export type AdPlanLessons = {
   universalIds: string[]
   /** Every mechanical ban in force, universal and brand. A ban applies to the captions whatever its target. */
   bans: LessonBan[]
+  /** The bans the brand's own lessons carry (the rest come from universal lessons). */
+  brandBans: LessonBan[]
 }
 
 /**
@@ -1065,6 +1068,7 @@ export function adPlanLessonsFor(lessons: readonly WorkspaceLesson[]): AdPlanLes
     universalTexts: shared.texts,
     universalIds: shared.ids,
     bans: mergeBans(lessons.flatMap((lesson) => lesson.bans)),
+    brandBans: mergeBans(brand.flatMap((lesson) => lesson.bans)),
   }
 }
 
@@ -1074,7 +1078,7 @@ export function adVisualLessonsFor(lessons: readonly WorkspaceLesson[]): {
   brand: { texts: string[]; ids: string[] }
 } {
   return {
-    universal: visualLessonsFor(lessons.filter((lesson) => lesson.universal).slice(0, UNIVERSAL_AD_LESSON_CAP)),
+    universal: visualLessonsFor(lessons.filter((lesson) => lesson.universal && lesson.targets.includes('visual')).slice(0, UNIVERSAL_AD_LESSON_CAP)),
     brand: visualLessonsFor(lessons.filter((lesson) => !lesson.universal)),
   }
 }

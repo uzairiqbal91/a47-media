@@ -70,7 +70,7 @@ const lessonNotes = (notes: readonly string[], texts: readonly string[], univers
   ...(texts.length > 0 ? [PLAN_AD_LESSONS_NOTE, ...texts.map((text) => `- ${text}`)] : []),
 ]
 
-type PlanAdLessonInput = { texts: string[]; ids: string[]; bans: LessonBan[]; universalTexts?: string[]; universalIds?: string[] }
+type PlanAdLessonInput = { texts: string[]; ids: string[]; bans: LessonBan[]; universalTexts?: string[]; universalIds?: string[]; brandBans?: LessonBan[] }
 
 function withIds<P extends AdPlan>(plan: P, lessons: PlanAdLessonInput): PlanWithLessons<P> {
   return {
@@ -102,8 +102,12 @@ export function applyAdLessonsToPlan(
   }
   const notes = lessonNotes(cleaned.notes, lessons.texts, universalTexts)
   const banNames = [...new Set(lessons.bans.map((ban) => ban.pattern.replace('_', ' ')))].join(', ')
-  // Only universal lessons ban here when the brand has none of its own (a customer's own ad, ENG-2100).
-  const whose = lessons.ids.length > 0 ? 'this brand’s lessons ask' : 'the lessons for every brand’s ads ask'
+  // ENG-2100: name whose lessons banned it. Without `brandBans` (older callers), every ban is the brand's.
+  const brandPatterns = new Set((lessons.brandBans ?? lessons.bans).map((ban) => ban.pattern))
+  const fromBrand = lessons.bans.filter((ban) => brandPatterns.has(ban.pattern)).length
+  const whose = fromBrand === lessons.bans.length
+    ? 'this brand’s lessons ask'
+    : fromBrand === 0 ? 'the lessons for every brand’s ads ask' : 'this brand’s lessons and the lessons for every brand’s ads ask'
   return withIds({
     ...cleaned,
     notes: changed ? [...notes, `Removed from the captions, as ${whose}: ${banNames}.`] : notes,
@@ -179,7 +183,9 @@ export async function planWithAdLessons(
       brandId ? (deps.loadExamples ?? loadAdGoodExamples)(service, brandId).catch(() => [] as AdGoodExample[]) : Promise.resolve([] as AdGoodExample[]),
     ])
     if (!load.ok) console.error('[plan_ad] ad lessons read failed, planning without them:', { workspaceId: brandId, error: load.error })
-    const picked = load.ok ? adPlanLessonsFor(load.lessons) : null
+    const all = load.ok ? adPlanLessonsFor(load.lessons) : null
+    // A customer's own ad (no brand): the universal bans only, never their words (Ken, 10 Nov).
+    const picked = all && !brandId ? { ...all, universalTexts: [] } : all
     const lessoned = picked ? applyAdLessonsToPlan(plan, picked, deps.replan) : plan
     // Ad review is staff only: a brand owner who is not staff sees the examples without the reviewer's words.
     return applyAdExamplesToPlan(lessoned, examples, { withComment: staff, bans: picked?.bans ?? [] })

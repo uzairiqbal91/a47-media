@@ -10,6 +10,11 @@ export type UniversalLessonFormState = { status: 'idle' } | { status: 'saved'; m
 const HREF = '/mission-control/ads/review/universal'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+function seenAt(form: FormData): string | undefined {
+  const value = String(form.get('seenAt') ?? '')
+  return value && !Number.isNaN(Date.parse(value)) ? value : undefined
+}
+
 function lessonId(form: FormData): string | null {
   const id = String(form.get('id') ?? '')
   return UUID.test(id) ? id : null
@@ -29,6 +34,7 @@ export async function approveUniversalLessonAction(_prev: UniversalLessonFormSta
   const result = await approveUniversalLesson(service, {
     id,
     text: String(form.get('text') ?? ''),
+    seenAt: seenAt(form),
     approver: { id: staff.userId, email: staff.email, email_confirmed_at: staff.emailConfirmedAt },
   })
   if (!result.ok) return { status: 'error', message: result.error }
@@ -43,7 +49,7 @@ export async function closeUniversalLessonAction(_prev: UniversalLessonFormState
   const from = form.get('from') === 'approved' ? 'approved' : form.get('from') === 'pending' ? 'pending' : null
   if (!id || !from) return { status: 'error', message: 'This lesson could not be found.' }
   const service = await createServiceClient()
-  const result = await closeUniversalLesson(service, { id, by: staff.userId, from })
+  const result = await closeUniversalLesson(service, { id, by: staff.userId, from, seenAt: seenAt(form) })
   if (!result.ok) return { status: 'error', message: result.error }
   revalidatePath(HREF)
   return { status: 'saved', message: from === 'approved' ? 'Undone. No ad uses it any more.' : 'Dismissed.' }

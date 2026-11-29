@@ -80,7 +80,9 @@ export async function lessonsInForce(
   const loaded = await loadAdLessons(client, workspaceId).catch(() => null)
   if (!loaded?.ok) return { lessons: [], bans: [] }
   const picked = adPlanLessonsFor(loaded.lessons)
-  return { lessons: [...picked.universalTexts, ...picked.texts], bans: banSentences(picked.bans) }
+  // With no brand, only the universal bans: never their style words.
+  const lessons = workspaceId ? [...picked.universalTexts, ...picked.texts] : []
+  return { lessons, bans: banSentences(picked.bans) }
 }
 
 /** The plan with the brand's lessons and bans added, so on-plan judges both. */

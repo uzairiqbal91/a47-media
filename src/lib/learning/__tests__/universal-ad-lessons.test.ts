@@ -9,6 +9,7 @@ import { planAd, type AdPlan } from '@/lib/ads/plan-ad'
 import { lessonsInForce } from '@/lib/ads/ad-review-plan'
 import {
   adPlanLessonsFor,
+  adVisualLessonsFor,
   loadAdLessons,
   loadUniversalAdLessons,
   mergeAdLessons,
@@ -78,6 +79,7 @@ function fakeDb(tables: Record<string, Array<Record<string, unknown>>>) {
         limit: () => builder,
         range: () => builder,
         gte: () => builder,
+        lte: () => builder,
         maybeSingle: () => Promise.resolve(run(true)),
         single: () => Promise.resolve(run(true)),
         then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise.resolve(run(false)).then(resolve, reject),
@@ -145,6 +147,18 @@ describe('the approver rule', () => {
     }
   })
 
+  it('an edit that changes the words reads its targets again; a stale page never overwrites a newer change', async () => {
+    const db = fakeDb(pending())
+    const row = db.tables.ad_universal_lessons[0]
+    await approveUniversalLesson(db.client, { id: 'u-1', text: 'Use a plain background behind the product.', approver: ANDRE })
+    expect(row.targets).toEqual(['visual'])
+    const seen = String(row.updated_at)
+    row.updated_at = '2026-12-01T00:00:00Z' // someone changed it since the page was loaded
+    expect(await closeUniversalLesson(db.client, { id: 'u-1', by: 'ken-id', from: 'approved', seenAt: seen })).toEqual({ ok: false, error: 'This lesson changed in the meantime. Reload the page.' })
+    expect(await approveUniversalLesson(db.client, { id: 'u-1', text: 'Old words.', seenAt: seen, approver: ANDRE })).toEqual({ ok: false, error: 'This lesson changed in the meantime. Reload the page.' })
+    expect(row.status).toBe('approved')
+  })
+
   it('an approved lesson can be edited by Andre and undone by any staff member; a changed row is never overwritten', async () => {
     const db = fakeDb(pending())
     await approveUniversalLesson(db.client, { id: 'u-1', text: 'Open on the product.', approver: ANDRE })
@@ -160,7 +174,10 @@ describe('the approver rule', () => {
 
 describe('no client text crosses brands', () => {
   it('namesIn finds a brand or product name, whole or by its words, in any case', () => {
-    expect(namesIn('Open like ember roast does', ['Ember Roast'])).toEqual(['Ember Roast', 'Ember', 'Roast'])
+    expect(namesIn('Open like ember roast does', ['Ember Roast'])).toEqual(['Ember Roast'])
+    expect(namesIn('Ember-style pours first', ['Ember Roast'])).toEqual(['Ember'])
+    // A product's plain words in lower case are not names: "Hydrating Face Serum" never blocks a talking face.
+    expect(namesIn('Never open on a talking face with no caption.', ['Hydrating Face Serum'])).toEqual([])
     expect(namesIn('Open on the product.', ['Ember Roast', 'Midnight Cold Brew'])).toEqual([])
     // A short word inside another word never counts.
     expect(namesIn('Remembering the brand', ['Ember Roast'])).toEqual([])
@@ -241,11 +258,25 @@ describe('precedence: universal, then the brand’s own, then good examples; the
     expect(merged[0]).toMatchObject({ id: 'u-mix', bans: [] })
   })
 
-  it('leaves out a universal lesson that says the same as a brand lesson, and caps the universal ones', () => {
+  it('leaves out a universal lesson that says the same as a brand lesson', () => {
     const merged = mergeAdLessons(universal, [lesson('b-same', 'never open on a talking-head with no caption', ['format'])])
     expect(merged.map((l) => l.id)).toEqual(['u-emoji', 'b-same'])
-    const many = Array.from({ length: UNIVERSAL_AD_LESSON_CAP + 2 }, (_, i) => lesson(`u-${i}`, `Rule number ${i} for every ad.`, ['format'], [], true))
-    expect(mergeAdLessons(many, []).length).toBe(UNIVERSAL_AD_LESSON_CAP)
+  })
+
+  it('each reader caps its own universal pick, and every universal ban counts, even past the cap', () => {
+    const visual = Array.from({ length: UNIVERSAL_AD_LESSON_CAP + 2 }, (_, i) => lesson(`u-v${i}`, `Visual rule ${i} for every ad.`, ['visual'], [], true))
+    const hashtags = lesson('u-hash', 'No hashtags in captions.', ['caption'], [{ field: 'caption', pattern: 'hashtags' }], true)
+    const merged = mergeAdLessons([...visual, hashtags], [])
+    const picked = adPlanLessonsFor(merged)
+    expect(picked.universalTexts).toEqual(['No hashtags in captions.'])
+    expect(picked.bans.map((b) => b.pattern)).toEqual(['hashtags'])
+    expect(adVisualLessonsFor(merged).universal.ids).toHaveLength(UNIVERSAL_AD_LESSON_CAP)
+  })
+
+  it('keeps the other bans of a universal lesson when the brand allows only one of them', () => {
+    const both = lesson('u-both', 'No emojis or hashtags in captions.', ['caption'], [...NO_EMOJI, { field: 'caption', pattern: 'hashtags' }], true)
+    const merged = mergeAdLessons([both], [lesson('b-emoji', 'Use one coffee emoji in the hook caption.', ['caption'])])
+    expect(merged[0]).toMatchObject({ id: 'u-both', bans: [{ field: 'caption', pattern: 'hashtags' }] })
   })
 
   it('plan notes: universal heading first, then the brand’s lessons, then its good examples; the brand’s emoji stays', async () => {
@@ -298,12 +329,14 @@ describe('customers’ own video ads (no brand workspace)', () => {
     const { client } = db()
     const out = await planWithAdLessons(client, 'user-1', videoPlan(), undefined)
     expect(out.captions.every((c) => !/[☕🔥]/u.test(c.text))).toBe(true)
-    expect(out.notes.join('\n')).not.toMatch(/talking head/)
+    expect(out.notes.join('\n')).not.toMatch(/talking head|No emoji in captions/)
+    expect(out.notes).not.toContain(PLAN_AD_UNIVERSAL_NOTE)
+    expect(out.notes).toContain('Removed from the captions, as the lessons for every brand’s ads ask: emoji.')
     expect('universalLessonIds' in out && out.universalLessonIds).toEqual(['u-ban'])
   })
 
   it('the ad check gets the universal ban with no brand, and universal lessons first with one', async () => {
-    expect(await lessonsInForce(db().client, null)).toEqual({ lessons: ['No emoji in captions.'], bans: ['No emoji in the on-screen text.'] })
+    expect(await lessonsInForce(db().client, null)).toEqual({ lessons: [], bans: ['No emoji in the on-screen text.'] })
     const withBrand = await lessonsInForce(db().client, 'ws-x')
     expect(withBrand.lessons).toEqual(['No emoji in captions.', 'Never open on a talking head with no caption.'])
   })

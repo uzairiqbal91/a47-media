@@ -66,21 +66,29 @@ const ROW_COLUMNS = 'id, rule_text, targets, check_spec, status, proposed_by, ap
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** The words to look for: each name whole, and each of its words of 4+ letters ("Ember Roast" → "Ember", "Roast"). */
-function nameTerms(names: readonly string[]): string[] {
-  const terms = new Set<string>()
+const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1)
+const whole = (term: string, flags: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(term)}(?![\\p{L}\\p{N}])`, flags)
+
+/**
+ * The brand, product or client names that `text` still contains: a whole name in any case ("ember
+ * roast"), or one word of a name (4+ letters) written as a name, with a capital ("Ember-style",
+ * "the Midnight can"). A plain word in lower case never counts, so a product called "Hydrating Face
+ * Serum" never blocks "a talking face".
+ */
+export function namesIn(text: string, names: readonly string[]): string[] {
+  const found = new Set<string>()
   for (const raw of names) {
     const name = raw.replace(/\s+/g, ' ').trim()
     if (name.length < 3) continue
-    terms.add(name)
-    for (const word of name.split(/[\s/&,+-]+/)) if (word.length >= 4) terms.add(word)
+    if (whole(name, 'iu').test(text)) {
+      found.add(name)
+      continue
+    }
+    for (const word of name.split(/[\s/&,+-]+/)) {
+      if (word.length >= 4 && whole(capital(word), 'u').test(text)) found.add(capital(word))
+    }
   }
-  return [...terms]
-}
-
-/** The brand, product or client names that `text` still contains. Case-insensitive, whole words. */
-export function namesIn(text: string, names: readonly string[]): string[] {
-  return nameTerms(names).filter((term) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(term)}(?![\\p{L}\\p{N}])`, 'iu').test(text))
+  return [...found]
 }
 
 /** The names of the brand a review is about: its workspace, its brand kit and the test video's product. */
@@ -204,6 +212,8 @@ export async function approveUniversalLesson(
     id: string
     text: string
     targets?: readonly string[]
+    /** The `updated_at` of the row the person was looking at: a newer edit is never overwritten. */
+    seenAt?: string
     approver: { id: string; email?: string | null; email_confirmed_at?: string | null }
   },
   now: () => Date = () => new Date(),
@@ -214,13 +224,15 @@ export async function approveUniversalLesson(
   const row = await readRow(client, input.id)
   if (row === 'error') return { ok: false, error: 'The lesson could not be read. Try again in a minute.' }
   if (!row || (row.status !== 'pending' && row.status !== 'approved')) return { ok: false, error: 'This lesson can no longer be approved.' }
+  if (input.seenAt && !sameInstant(input.seenAt, row.updated_at)) return { ok: false, error: CHANGED }
   if (row.source_review_id) {
     const names = await brandNamesForReview(client, row.source_review_id)
     if (!names) return { ok: false, error: 'The brand it came from could not be read, so it was not approved. Try again in a minute.' }
     const found = namesIn(text, names)
     if (found.length > 0) return { ok: false, error: `Remove the brand or product name first: ${found.join(', ')}.` }
   }
-  const stated = normalizeLessonTargets(input.targets ?? row.targets)
+  // Edited words are read again for what they are about; unchanged words keep the proposal's targets.
+  const stated = normalizeLessonTargets(input.targets ?? (text === boundLessonText(row.rule_text, 300) ? row.targets : []))
   const at = now().toISOString()
   const { data, error } = await client
     .from(UNIVERSAL_AD_LESSONS_TABLE)
@@ -242,18 +254,26 @@ export async function approveUniversalLesson(
   return data ? { ok: true } : { ok: false, error: CHANGED }
 }
 
-/** Undo an approved lesson (any staff member) or dismiss a pending one. */
+const sameInstant = (a: string, b: string) => Date.parse(a) === Date.parse(b)
+
+/** Undo an approved lesson (any staff member) or dismiss a pending one, as the person last saw it. */
 export async function closeUniversalLesson(
   client: SupabaseClient,
-  input: { id: string; by: string; from: 'approved' | 'pending' },
+  input: { id: string; by: string; from: 'approved' | 'pending'; seenAt?: string },
   now: () => Date = () => new Date(),
 ): Promise<UniversalLessonActionResult> {
+  if (input.seenAt) {
+    const row = await readRow(client, input.id)
+    if (row === 'error') return { ok: false, error: 'The lesson could not be read. Try again in a minute.' }
+    if (!row || row.status !== input.from || !sameInstant(input.seenAt, row.updated_at)) return { ok: false, error: CHANGED }
+  }
   const at = now().toISOString()
   const { data, error } = await client
     .from(UNIVERSAL_AD_LESSONS_TABLE)
     .update({ status: input.from === 'approved' ? 'reverted' : 'dismissed', closed_by: input.by, closed_at: at, updated_at: at })
     .eq('id', input.id)
     .eq('status', input.from)
+    .lte('updated_at', input.seenAt ?? at)
     .select('id')
     .maybeSingle()
   if (error) return { ok: false, error: 'The lesson could not be saved. Try again in a minute.' }

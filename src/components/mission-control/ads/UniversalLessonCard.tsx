@@ -15,6 +15,8 @@ export type UniversalLessonView = {
   bans: string[]
   status: 'pending' | 'approved' | 'reverted' | 'dismissed'
   proposedAt: string
+  /** The row's `updated_at`: sent back so a newer change is never overwritten. */
+  updatedAt: string
   sourceVideoId: string | null
 }
 
@@ -69,6 +71,7 @@ export function UniversalLessonCard({
       {open && canApprove ? (
         <form action={approveAction} className="space-y-2" aria-label="Approve or edit">
           <input type="hidden" name="id" value={lesson.id} />
+          <input type="hidden" name="seenAt" value={lesson.updatedAt} />
           <Textarea name="text" defaultValue={lesson.text} maxLength={300} rows={3} aria-label="Lesson text" />
           <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={approving}>
             {approving ? 'Saving…' : lesson.status === 'pending' ? 'Approve for every brand' : 'Save edit'}
@@ -82,6 +85,7 @@ export function UniversalLessonCard({
         <form action={closeAction} className="space-y-2" aria-label={lesson.status === 'approved' ? 'Undo' : 'Dismiss'}>
           <input type="hidden" name="id" value={lesson.id} />
           <input type="hidden" name="from" value={lesson.status} />
+          <input type="hidden" name="seenAt" value={lesson.updatedAt} />
           <Button type="submit" size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={closing}>
             {closing ? 'Saving…' : lesson.status === 'approved' ? 'Undo' : 'Dismiss'}
           </Button>
