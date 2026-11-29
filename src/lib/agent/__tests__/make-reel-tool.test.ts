@@ -21,7 +21,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   refundWorkspaceCharge: m.refund,
 }))
 
-import { chatReelStep, cleanCopyNoteOf, executeMakeReel, executeReelStatus } from '@/lib/agent/make-reel-tool'
+import { chatReelStep, choseEarlierVideo, cleanCopyNoteOf, declinesEarlierVideo, executeMakeReel, executeReelStatus } from '@/lib/agent/make-reel-tool'
 
 function service() {
   return {
@@ -224,7 +224,11 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
   /** This task's answered ask_operator transcripts (question + answer, one row). */
   const transcripts: string[] = []
   /** This task's answered ask_operator questions (`agent_task_questions`, marked at the answer). */
-  const answeredQuestions: Array<{ questions: Array<{ question: string }> }> = []
+  const answeredQuestions: Array<{ questions: Array<{ question: string }>; requested_at?: string }> = []
+  /** ENG-2473 — make_reel's own notes that it asked about an earlier link (`agent_task_events`). */
+  const events: Array<Record<string, unknown>> = []
+  /** ENG-2473 — the conversation's earlier tasks, newest first (`agent_tasks`). */
+  const earlierTasks: Array<{ id: string }> = []
   /** This task's operator answers (`agent_task_inputs`). */
   const taskInputs: Array<{ content: { answers: Array<{ answer: string }> } }> = []
   /** This task's make_reel calls that were refused (their tool_call rows). */
@@ -238,18 +242,28 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
         let role = ''
         let type = ''
         const self = () => chain
+        let taskIds: string[] = []
         for (const name of ['select', 'order', 'limit', 'ilike', 'lt', 'like', 'gte']) chain[name] = self
-        chain.eq = (col: string, val: unknown) => { if (col === 'role') role = String(val); if (col === 'message_type') type = String(val); return chain }
+        chain.eq = (col: string, val: unknown) => { if (col === 'role') role = String(val); if (col === 'message_type') type = String(val); if (col === 'task_id') taskIds = [String(val)]; return chain }
+        chain.in = (col: string, vals: string[]) => { if (col === 'task_id') taskIds = vals; return chain }
         chain.maybeSingle = async () => {
           if (table === 'agent_tasks') return turn.fail ? { data: null, error: { message: 'down' } } : { data: { created_at: turn.createdAt, message: turn.message }, error: null }
           return { data: null, error: null }
         }
         chain.insert = (row: Record<string, unknown>) => {
+          if (table === 'agent_task_events') {
+            const dupe = events.some((e) => e.task_id === row.task_id && e.event_key === row.event_key)
+            if (!dupe) events.push({ ...row, created_at: '2026-10-11T09:10:00Z' })
+            return Promise.resolve({ error: dupe ? { code: '23505', message: 'duplicate' } : null })
+          }
           m.inserted.push(row)
           return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
         }
         chain.then = (resolve: (v: unknown) => unknown) => resolve({
-          data: table === 'editorial_reels'
+          data: table === 'agent_task_events'
+            ? events.filter((e) => taskIds.includes(String(e.task_id)))
+            : table === 'agent_tasks' ? earlierTasks
+            : table === 'editorial_reels'
             ? reels
             : table === 'agent_task_questions' ? answeredQuestions : table === 'agent_task_inputs' ? taskInputs
             : type === 'tool_call'
@@ -272,6 +286,8 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
     refusedCalls.length = 0
     answeredQuestions.length = 0
     taskInputs.length = 0
+    events.length = 0
+    earlierTasks.length = 0
   })
 
   it('the production message: the model passed no link, the pasted one is used and no search runs', async () => {
@@ -332,6 +348,68 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
     const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(result.success).toBe(true)
     expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
+  })
+
+  it('ENG-2473 (production, 29 Nov): asked in Malay with no link and no English words, "Ya" uses the earlier video', async () => {
+    turn.message = 'Terus potong 6 klip terbaik dari video YouTube itu sebagai karusel video 6 slaid.'
+    userMessages.push(`Tolong sediakan rancangan untuk karusel video daripada video ini: ${IG}`)
+    // make_reel refuses and asks; its own note is written on this task before the refusal returns.
+    const first = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(first.data).toMatchObject({ needsOperatorChoice: true })
+    expect(events).toEqual([expect.objectContaining({ task_id: 'task-1', workspace_id: 'ws-1', event_type: 'make_reel_earlier_link_asked' })])
+    // The agent asks in Malay, after the refusal; the operator picks "Ya".
+    answeredQuestions.push({ questions: [{ question: 'Gunakan video YouTube yang anda pautkan tadi untuk karusel 6 slaid?' }], requested_at: '2026-10-11T09:10:13Z' })
+    taskInputs.push({ content: { answers: [{ answer: 'Ya, gunakan video tadi' }] } })
+    const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
+    // Still one note: the first refusal's time stands.
+    expect(events).toHaveLength(1)
+  })
+
+  it('ENG-2473: answered "Tidak, cari klip lain" (no, find another clip), the earlier video is not used', async () => {
+    turn.message = 'Buat reel tentang video itu.'
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    answeredQuestions.push({ questions: [{ question: 'Gunakan video yang anda pautkan tadi?' }], requested_at: '2026-10-11T09:10:13Z' })
+    taskInputs.push({ content: { answers: [{ answer: 'Tidak, cari klip lain' }] } })
+    const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.data).toMatchObject({ needsOperatorChoice: true })
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2473: a Malay question answered BEFORE make_reel asked about the link is not that question', async () => {
+    turn.message = 'Buat reel tentang video itu.'
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    answeredQuestions.push({ questions: [{ question: 'Berapa slaid?' }], requested_at: '2026-10-11T09:00:00Z' })
+    taskInputs.push({ content: { answers: [{ answer: '6' }] } })
+    const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.data).toMatchObject({ needsOperatorChoice: true })
+    expect(m.inserted).toHaveLength(0)
+  })
+
+  it('ENG-2473: asked at the end of the last turn, answered "ya" in a new message: the earlier video is used', async () => {
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    // Last turn (task-0): make_reel refused and asked about this link.
+    turn.message = 'Buat reel tentang video itu.'
+    await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-0', { dispatch: dispatch() })
+    earlierTasks.push({ id: 'task-0' })
+    // This turn (task-1): "ya".
+    turn.message = 'Ya, guna video tadi.'
+    const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
+  })
+
+  it('ENG-2473: asked at the end of the last turn, a new "no, search instead" is not a yes', async () => {
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    turn.message = 'Make a reel of that.'
+    await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-0', { dispatch: dispatch() })
+    earlierTasks.push({ id: 'task-0' })
+    turn.message = 'No, search for a clip instead.'
+    const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.data).toMatchObject({ needsOperatorChoice: true })
+    expect(m.inserted).toHaveLength(0)
   })
 
   it('review of #1592: "a reel from this link, and another about the Metro story": the second call is searched, not the same clip again', async () => {
@@ -427,5 +505,17 @@ describe('ENG-1834 — a YouTube link is found in chat text by its video id', ()
     expect(linkNeedle('https://www.youtube.com/watch?v=EqhHiUJE8d0')).toBe('eqhhiuje8d0')
     expect(linkNeedle('https://youtu.be/EqhHiUJE8d0?si=abc')).toBe('eqhhiuje8d0')
     expect(linkNeedle('https://x.com/someone/status/123')).toBe('/someone/status/123')
+  })
+})
+
+describe('ENG-2473 — an answer that turns the earlier video down — PURE', () => {
+  it('reads a search, another clip or a plain no, in English and Malay', () => {
+    for (const no of ['Search for another clip', 'No', 'No, find a different one', 'Tidak, cari klip lain', 'Tak, guna video lain', 'Bukan yang itu', 'Cari yang lain']) expect(declinesEarlierVideo(no)).toBe(true)
+    for (const yes of ['Ya, gunakan video tadi', 'Yes, the one I pasted', 'Use the earlier PCB video', 'Guna video tadi']) expect(declinesEarlierVideo(yes)).toBe(false)
+  })
+  it('choseEarlierVideo: an empty or declining answer is no choice', () => {
+    expect(choseEarlierVideo({ answers: [{ answer: 'Ya, gunakan video tadi' }] })).toBe(true)
+    expect(choseEarlierVideo({ answers: [{ answer: 'Tidak, cari klip lain' }] })).toBe(false)
+    expect(choseEarlierVideo({ answers: [{ answer: '  ' }] })).toBe(false)
   })
 })

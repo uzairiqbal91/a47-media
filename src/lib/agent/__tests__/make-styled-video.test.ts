@@ -11,6 +11,8 @@ const m = vi.hoisted(() => ({
   refund: vi.fn(async (..._a: unknown[]) => true),
   existing: null as Record<string, unknown> | null,
   inserted: [] as Array<Record<string, unknown>>,
+  /** ENG-2473 — make_reel's notes that it asked about an earlier link (`agent_task_events`). */
+  events: [] as Array<Record<string, unknown>>,
 }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 vi.mock('@/lib/usage/workspace-billing', () => ({ chargeAgentTool: m.charge, refundWorkspaceCharge: m.refund }))
@@ -45,6 +47,7 @@ beforeEach(() => {
   process.env.STYLED_VIDEO_ENABLED = 'true'
   m.existing = null
   m.inserted = []
+  m.events = []
   m.charge.mockImplementation(async (_s: unknown, input: { cents: number }) => ({ ok: true, charge: charge(input.cents) }))
 })
 afterEach(() => { delete process.env.CHAT_REELS_ENABLED; delete process.env.STYLED_VIDEO_ENABLED })
@@ -665,6 +668,7 @@ describe('ENG-1348 — "make a video carousel about that": the link was pasted i
         chain.eq = (column: string, value: unknown) => { filters[column] = value; return chain }
         chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-10-20T05:00:00Z' } : null, error: null })
         chain.insert = (row: Record<string, unknown>) => {
+          if (table === 'agent_task_events') { m.events.push(row); return Promise.resolve({ error: null }) }
           m.inserted.push(row)
           return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
         }
@@ -687,6 +691,8 @@ describe('ENG-1348 — "make a video carousel about that": the link was pasted i
     expect(out).toMatchObject({ success: false, data: { needsOperatorChoice: true }, error: expect.stringContaining('make the video carousel from the video you pasted earlier') })
     expect(m.charge).not.toHaveBeenCalled()
     expect(m.inserted).toHaveLength(0)
+  // ENG-2473 — the question is noted on this task, so a "yes" in any language is known to answer it.
+    expect(m.events).toEqual([expect.objectContaining({ task_id: 'task-1', workspace_id: 'ws-1', event_type: 'make_reel_earlier_link_asked', event_key: 'make_reel_earlier_link:x.com/videoclaw/status/2100262282878202360' })])
   })
 
   it('answered: the earlier post is the story (never a style, never a search for the paraphrase)', async () => {
@@ -784,6 +790,7 @@ describe('ENG-1834 — a podcast pasted earlier is never dropped into news resea
         chain.eq = (col: string, val: unknown) => { filters[col] = val; return chain }
         chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-11-02T12:23:38Z' } : null, error: null })
         chain.insert = (row: Record<string, unknown>) => {
+          if (table === 'agent_task_events') { m.events.push(row); return Promise.resolve({ error: null }) }
           m.inserted.push(row)
           return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
         }
