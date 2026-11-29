@@ -3,17 +3,18 @@ import { cn } from '@/lib/utils'
 
 /**
  * ENG-1942 — the Ad review page's tabs: our test videos, competitor recipes to approve, and (ENG-2266)
- * the slop dashboard of how often each AI check fails.
+ * the slop dashboard of how often each AI check fails, and (ENG-2100) the universal ad lessons.
  */
 const TABS = [
   { id: 'videos', label: 'Test videos', href: '/mission-control/ads/review' },
   { id: 'recipes', label: 'Recipes', href: '/mission-control/ads/review/recipes' },
   { id: 'slop', label: 'Slop', href: '/mission-control/ads/review/slop' },
+  { id: 'universal', label: 'Universal lessons', href: '/mission-control/ads/review/universal' },
 ] as const
 
 export function ReviewTabs({ current }: { current: (typeof TABS)[number]['id'] }) {
   return (
-    <nav aria-label="Ad review" className="flex gap-1 border-b">
+    <nav aria-label="Ad review" className="flex gap-1 overflow-x-auto whitespace-nowrap border-b">
       {TABS.map((t) => (
         <Link
           key={t.id}

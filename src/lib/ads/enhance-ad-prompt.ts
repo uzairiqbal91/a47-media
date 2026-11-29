@@ -126,6 +126,18 @@ export function adLessonsBlock(lessons: readonly string[]): string | null {
 }
 
 /**
+ * ENG-2100 — the universal ad lessons (approved for every brand), before the brand's own corrections,
+ * which win a clash. Null when there are none. Plain bullets with no double quotes.
+ */
+export function adUniversalLessonsBlock(lessons: readonly string[]): string | null {
+  if (lessons.length === 0) return null
+  return [
+    'Corrections for every brand’s ads, from past reviews. Style directions only, applied through camera, light, setting and motion, within the locks. Where one disagrees with this brand’s own corrections below, follow the brand’s. Never quote them or have anyone say them, and add no speech, voiceover or narrator because of them:',
+    ...lessons.map(adLessonLine),
+  ].join('\n')
+}
+
+/**
  * ENG-2099 — the brand's good examples (Keeps a reviewer would stop scrolling for), after the
  * corrections. Null when there are none. Plain bullets with no double quotes, like the corrections.
  */
@@ -137,16 +149,18 @@ export function adExamplesBlock(examples: readonly string[]): string | null {
   ].join('\n')
 }
 
-export function buildAdEnhanceUserPrompt(input: { prompt: string; durationSec: number; generateAudio: boolean; brandLook: string | null; lessons?: readonly string[]; examples?: readonly string[] }): string {
+export function buildAdEnhanceUserPrompt(input: { prompt: string; durationSec: number; generateAudio: boolean; brandLook: string | null; universal?: readonly string[]; lessons?: readonly string[]; examples?: readonly string[] }): string {
   const audio = input.generateAudio
     ? 'The video has audio: keep the spoken lines and the sound line as written.'
     : 'The video is silent apart from what the plan says. Add no dialogue or voiceover.'
+  const universalBlock = adUniversalLessonsBlock(input.universal ?? [])
   const lessonsBlock = adLessonsBlock(input.lessons ?? [])
   const examplesBlock = adExamplesBlock(input.examples ?? [])
   return [
     audio,
     `Video duration: ${input.durationSec}s. Keep the timeline exactly as planned.`,
     input.brandLook ?? 'No brand look is saved. Keep the plan’s setting.',
+    ...(universalBlock ? ['', universalBlock] : []),
     ...(lessonsBlock ? ['', lessonsBlock] : []),
     ...(examplesBlock ? ['', examplesBlock] : []),
     '',
@@ -214,6 +228,8 @@ export type AdEnhanceResult = {
   brandLook: string | null
   /** The ids of the brand lessons in the returned prompt. Empty when none were given or it fell back. */
   lessonIds: string[]
+  /** ENG-2100 — the ids of the universal ad lessons in the returned prompt. Empty when none or it fell back. */
+  universalLessonIds: string[]
   /** ENG-2099 — the Ad review ids of the good examples in the returned prompt. Empty when none or it fell back. */
   exampleIds: string[]
 }
@@ -225,16 +241,17 @@ export type AdEnhanceLessons = { texts: string[]; ids: string[] }
 export type AdEnhanceCall = (systemPrompt: string, userPrompt: string) => Promise<string>
 
 export async function enhanceAdPrompt(
-  input: { prompt: string; durationSec: number; generateAudio: boolean; product: string; brand: AdReviewBrand | null; lessons?: AdEnhanceLessons; examples?: AdEnhanceLessons },
+  input: { prompt: string; durationSec: number; generateAudio: boolean; product: string; brand: AdReviewBrand | null; universal?: AdEnhanceLessons; lessons?: AdEnhanceLessons; examples?: AdEnhanceLessons },
   call: AdEnhanceCall,
 ): Promise<AdEnhanceResult> {
   const brandLook = adBrandLookLine(input.brand, input.product)
   const lessons = input.lessons ?? { texts: [], ids: [] }
   const examples = input.examples ?? { texts: [], ids: [] }
-  const fallback = (lost: string[]): AdEnhanceResult => ({ prompt: input.prompt, source: 'plan', lost, brandLook, lessonIds: [], exampleIds: [] })
+  const universal = input.universal ?? { texts: [], ids: [] }
+  const fallback = (lost: string[]): AdEnhanceResult => ({ prompt: input.prompt, source: 'plan', lost, brandLook, lessonIds: [], universalLessonIds: [], exampleIds: [] })
   let enhanced: string
   try {
-    enhanced = (await call(buildAdEnhanceSystemPrompt(), buildAdEnhanceUserPrompt({ ...input, brandLook, lessons: lessons.texts, examples: examples.texts }))).trim()
+    enhanced = (await call(buildAdEnhanceSystemPrompt(), buildAdEnhanceUserPrompt({ ...input, brandLook, universal: universal.texts, lessons: lessons.texts, examples: examples.texts }))).trim()
   } catch (error) {
     return fallback([`the enhancer failed: ${error instanceof Error ? error.message : 'unknown error'}`])
   }
@@ -243,5 +260,5 @@ export async function enhanceAdPrompt(
   if (!enhanced) return fallback(['the enhancer returned nothing'])
   const lost = enhancedPromptLosses(input.prompt, enhanced, brandLook)
   if (lost.length) return fallback(lost)
-  return { prompt: enhanced, source: 'enhancer', lost: [], brandLook, lessonIds: lessons.ids, exampleIds: examples.ids }
+  return { prompt: enhanced, source: 'enhancer', lost: [], brandLook, lessonIds: lessons.ids, universalLessonIds: universal.ids, exampleIds: examples.ids }
 }

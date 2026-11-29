@@ -10,7 +10,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { adPlanLessonsFor, loadWorkspaceLessons } from '@/lib/learning/lessons'
+import { adPlanLessonsFor, loadAdLessons } from '@/lib/learning/lessons'
 import type { LessonBan, LessonBanPattern } from '@/lib/learning/types'
 
 import { findAdTemplate } from './ad-templates'
@@ -67,17 +67,20 @@ export function reviewPlanFromSaved(saved: Pick<SavedAdPlan, 'brief' | 'plan'>):
   return { hookLine, shots, captions }
 }
 
-/** The brand's ad lessons and on-screen bans in force. None when there is no brand or they can't be read. */
+/**
+ * The ad lessons and on-screen bans in force: the approved universal ad lessons first, then the
+ * brand's own (ENG-2100, the brand's wins a clash). With no brand, only the universal bans. None when
+ * they can't be read.
+ */
 export async function lessonsInForce(
   client: SupabaseClient,
   workspaceId: string | null,
 ): Promise<{ lessons: string[]; bans: string[] }> {
-  if (!workspaceId) return { lessons: [], bans: [] }
   // ENG-2264: the checker reads the ad lessons, the same set the ad planner writes with (plan-ad-lessons).
-  const loaded = await loadWorkspaceLessons(client, workspaceId, { scope: 'ads' }).catch(() => null)
+  const loaded = await loadAdLessons(client, workspaceId).catch(() => null)
   if (!loaded?.ok) return { lessons: [], bans: [] }
   const picked = adPlanLessonsFor(loaded.lessons)
-  return { lessons: picked.texts, bans: banSentences(picked.bans) }
+  return { lessons: [...picked.universalTexts, ...picked.texts], bans: banSentences(picked.bans) }
 }
 
 /** The plan with the brand's lessons and bans added, so on-plan judges both. */

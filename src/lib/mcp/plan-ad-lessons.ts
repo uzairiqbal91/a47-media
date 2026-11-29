@@ -12,27 +12,35 @@
  * for, last 30 days, `ad-good-examples.ts`) are listed as "this worked for this brand". They never
  * ban anything and never change a caption.
  *
- * The plan returns `lessonIds`, the lessons it used, and `exampleIds`, the reviews its examples come
- * from. Only for a brand `workspaceId` the caller may use (owner or staff, as Enhance checks), and
- * only for a video plan: an image or slideshow plan is returned unchanged and reads nothing. A failed
- * lesson or example read never blocks a plan: it is returned without them.
+ * ENG-2100 — universal ad lessons (approved by Andre, `ad_universal_lessons`) come first, under
+ * their own heading; the brand's own lessons win a clash (`mergeAdLessons` in lessons.ts). A
+ * customer's own ad (no brand workspace) gets only the universal bans, on its captions.
+ *
+ * The plan returns `lessonIds` (the brand's lessons it used), `universalLessonIds` and `exampleIds`
+ * (the reviews its examples come from). Brand lessons and examples need a brand `workspaceId` the
+ * caller may use (owner or staff, as Enhance checks). Video plans only: an image or slideshow plan is
+ * returned unchanged and reads nothing. A failed read never blocks a plan: it is returned without it.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { goodExampleForPlan, loadAdGoodExamples, type AdGoodExample } from '@/lib/ads/ad-good-examples'
 import type { AdPlan, AdImagePlan } from '@/lib/ads/plan-ad'
 import { stripEmoji, stripExclamations, stripHashtags } from '@/lib/learning/lesson-check'
-import { adPlanLessonsFor, loadWorkspaceLessons, type LessonsLoad } from '@/lib/learning/lessons'
+import { adPlanLessonsFor, loadAdLessons, type LessonsLoad } from '@/lib/learning/lessons'
 import type { LessonBan } from '@/lib/learning/types'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
 export const PLAN_AD_LESSONS_NOTE =
   'Lessons from this brand’s ad reviews. Apply them when you pick the hook pattern, hook line and claim:'
 
+/** ENG-2100 — the universal lessons come first, and the brand's own lessons win a clash. */
+export const PLAN_AD_UNIVERSAL_NOTE =
+  'Lessons for every brand’s ads. Apply them too, but where one disagrees with this brand’s own lessons below, follow the brand’s lesson:'
+
 export const PLAN_AD_EXAMPLES_NOTE =
   'What worked for this brand: ads a reviewer kept and would stop scrolling for, in the last 30 days. Use them as direction for the template and hook pattern, not as words to repeat:'
 
-export type PlanWithLessons<P> = P & { lessonIds?: string[]; exampleIds?: string[] }
+export type PlanWithLessons<P> = P & { lessonIds?: string[]; universalLessonIds?: string[]; exampleIds?: string[] }
 
 /** A video plan reads lessons. An image plan and a slideshow (still photographs) do not. */
 export function planReadsAdLessons(plan: AdPlan | AdImagePlan): plan is AdPlan {
@@ -55,8 +63,22 @@ function stripBans(text: string, bans: readonly LessonBan[]): string {
  */
 export type AdPlanReplan = (cleanCaption: (text: string) => string) => AdPlan | null
 
-const lessonNotes = (notes: readonly string[], texts: readonly string[]) =>
-  texts.length > 0 ? [...notes, PLAN_AD_LESSONS_NOTE, ...texts.map((text) => `- ${text}`)] : [...notes]
+/** The notes, then the universal lessons, then the brand's own (ENG-2100 order). */
+const lessonNotes = (notes: readonly string[], texts: readonly string[], universalTexts: readonly string[]) => [
+  ...notes,
+  ...(universalTexts.length > 0 ? [PLAN_AD_UNIVERSAL_NOTE, ...universalTexts.map((text) => `- ${text}`)] : []),
+  ...(texts.length > 0 ? [PLAN_AD_LESSONS_NOTE, ...texts.map((text) => `- ${text}`)] : []),
+]
+
+type PlanAdLessonInput = { texts: string[]; ids: string[]; bans: LessonBan[]; universalTexts?: string[]; universalIds?: string[] }
+
+function withIds<P extends AdPlan>(plan: P, lessons: PlanAdLessonInput): PlanWithLessons<P> {
+  return {
+    ...plan,
+    ...(lessons.ids.length > 0 ? { lessonIds: lessons.ids } : {}),
+    ...(lessons.universalIds?.length ? { universalLessonIds: lessons.universalIds } : {}),
+  }
+}
 
 /**
  * Pure: the plan with the lessons' notes, the bans applied to its on-screen text, and the ids used.
@@ -65,11 +87,12 @@ const lessonNotes = (notes: readonly string[], texts: readonly string[]) =>
  */
 export function applyAdLessonsToPlan(
   plan: AdPlan,
-  lessons: { texts: string[]; ids: string[]; bans: LessonBan[] },
+  lessons: PlanAdLessonInput,
   replan?: AdPlanReplan,
 ): PlanWithLessons<AdPlan> {
-  if (lessons.ids.length === 0) return plan
-  if (lessons.bans.length === 0) return { ...plan, notes: lessonNotes(plan.notes, lessons.texts), lessonIds: lessons.ids }
+  const universalTexts = lessons.universalTexts ?? []
+  if (lessons.ids.length === 0 && !lessons.universalIds?.length) return plan
+  if (lessons.bans.length === 0) return withIds({ ...plan, notes: lessonNotes(plan.notes, lessons.texts, universalTexts) }, lessons)
   const clean = (text: string) => stripBans(text, lessons.bans)
   const changed = plan.captions.some((caption) => clean(caption.text) !== caption.text)
   const cleaned = (plan.planCheck && replan?.(clean)) || {
@@ -77,13 +100,14 @@ export function applyAdLessonsToPlan(
     captions: plan.captions.map((caption) => ({ ...caption, text: clean(caption.text) })),
     beats: plan.beats.map((beat) => (beat.onScreen ? { ...beat, onScreen: clean(beat.onScreen) } : beat)),
   }
-  const notes = lessonNotes(cleaned.notes, lessons.texts)
+  const notes = lessonNotes(cleaned.notes, lessons.texts, universalTexts)
   const banNames = [...new Set(lessons.bans.map((ban) => ban.pattern.replace('_', ' ')))].join(', ')
-  return {
+  // Only universal lessons ban here when the brand has none of its own (a customer's own ad, ENG-2100).
+  const whose = lessons.ids.length > 0 ? 'this brand’s lessons ask' : 'the lessons for every brand’s ads ask'
+  return withIds({
     ...cleaned,
-    notes: changed ? [...notes, `Removed from the captions, as this brand’s lessons ask: ${banNames}.`] : notes,
-    lessonIds: lessons.ids,
-  }
+    notes: changed ? [...notes, `Removed from the captions, as ${whose}: ${banNames}.`] : notes,
+  }, lessons)
 }
 
 /**
@@ -110,23 +134,26 @@ export function applyAdExamplesToPlan<P extends AdPlan>(
  * lessons and examples, so it never reads as one of them.
  */
 export function withNoteBeforeLessons<P extends { notes: string[] }>(plan: P, note: string): P {
-  const at = plan.notes.findIndex((line) => line === PLAN_AD_LESSONS_NOTE || line === PLAN_AD_EXAMPLES_NOTE)
+  const at = plan.notes.findIndex((line) => line === PLAN_AD_UNIVERSAL_NOTE || line === PLAN_AD_LESSONS_NOTE || line === PLAN_AD_EXAMPLES_NOTE)
   if (at === -1) return { ...plan, notes: [...plan.notes, note] }
   return { ...plan, notes: [...plan.notes.slice(0, at), note, ...plan.notes.slice(at)] }
 }
 
 export interface PlanAdLessonsDeps {
   resolveActor?: typeof resolveWorkspaceActor
-  loadLessons?: (client: SupabaseClient, workspaceId: string) => Promise<LessonsLoad>
+  /** The video-ad lessons: universal and the brand's own (`loadAdLessons`); null = no brand, universal bans only. */
+  loadLessons?: (client: SupabaseClient, workspaceId: string | null) => Promise<LessonsLoad>
   loadExamples?: (client: SupabaseClient, workspaceId: string) => Promise<AdGoodExample[]>
   /** Makes the plan again with the caption bans applied before the plan check. */
   replan?: AdPlanReplan
 }
 
 /**
- * The plan with the brand's ad lessons applied and its good examples listed, or the plan unchanged:
- * no `workspaceId`, a workspace the caller may not use, an image or slideshow plan, no ad lessons and
- * no examples, or a failed read.
+ * The plan with the video-ad lessons applied and the brand's good examples listed (ENG-2100 order:
+ * universal, the brand's own, then examples). With a brand `workspaceId` the caller may use (owner or
+ * staff): universal and brand lessons and the examples. Without one, or for a workspace the caller may
+ * not use (a customer's own ad): only the universal BANS, applied to the captions, never style text.
+ * An image or slideshow plan is returned unchanged and reads nothing. A failed read plans without it.
  */
 export async function planWithAdLessons(
   service: SupabaseClient,
@@ -135,20 +162,27 @@ export async function planWithAdLessons(
   workspaceId: string | undefined,
   deps: PlanAdLessonsDeps = {},
 ): Promise<PlanWithLessons<AdPlan> | AdImagePlan> {
-  if (!workspaceId || !planReadsAdLessons(plan)) return plan
+  if (!planReadsAdLessons(plan)) return plan
   try {
-    const actor = await (deps.resolveActor ?? resolveWorkspaceActor)(workspaceId, publisherId, service)
-    if (!actor.ok || (actor.via !== 'owner' && actor.via !== 'staff')) return plan
+    let brandId: string | null = null
+    let staff = false
+    if (workspaceId) {
+      const actor = await (deps.resolveActor ?? resolveWorkspaceActor)(workspaceId, publisherId, service)
+      if (actor.ok && (actor.via === 'owner' || actor.via === 'staff')) {
+        brandId = workspaceId
+        staff = actor.via === 'staff'
+      }
+    }
     const [load, examples] = await Promise.all([
-      (deps.loadLessons ?? ((client, id) => loadWorkspaceLessons(client, id, { scope: 'ads' })))(service, workspaceId)
+      (deps.loadLessons ?? loadAdLessons)(service, brandId)
         .catch((error: unknown): LessonsLoad => ({ ok: false, error: error instanceof Error ? error.message : 'unknown' })),
-      (deps.loadExamples ?? loadAdGoodExamples)(service, workspaceId).catch(() => [] as AdGoodExample[]),
+      brandId ? (deps.loadExamples ?? loadAdGoodExamples)(service, brandId).catch(() => [] as AdGoodExample[]) : Promise.resolve([] as AdGoodExample[]),
     ])
-    if (!load.ok) console.error('[plan_ad] ad lessons read failed, planning without them:', { workspaceId, error: load.error })
+    if (!load.ok) console.error('[plan_ad] ad lessons read failed, planning without them:', { workspaceId: brandId, error: load.error })
     const picked = load.ok ? adPlanLessonsFor(load.lessons) : null
     const lessoned = picked ? applyAdLessonsToPlan(plan, picked, deps.replan) : plan
     // Ad review is staff only: a brand owner who is not staff sees the examples without the reviewer's words.
-    return applyAdExamplesToPlan(lessoned, examples, { withComment: actor.via === 'staff', bans: picked?.bans ?? [] })
+    return applyAdExamplesToPlan(lessoned, examples, { withComment: staff, bans: picked?.bans ?? [] })
   } catch (error) {
     console.error('[plan_ad] ad lessons threw, planning without them:', error instanceof Error ? error.message : 'unknown')
     return plan

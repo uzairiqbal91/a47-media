@@ -18,7 +18,8 @@ vi.mock('@/lib/workspace/provision-personal-workspace', () => ({ findPersonalWor
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({ resolveWorkspaceActor: mocks.actor }))
 vi.mock('@/lib/learning/lessons', async (original) => ({
   ...(await original<typeof import('@/lib/learning/lessons')>()),
-  loadWorkspaceLessons: mocks.lessons,
+  // ENG-2100 — Enhance reads the video-ad lessons (universal and the brand's ad lessons) through loadAdLessons.
+  loadAdLessons: mocks.lessons,
 }))
 vi.mock('@/lib/ads/ad-review-brand', () => ({ loadAdReviewBrand: mocks.brand }))
 vi.mock('@/lib/ads/ad-good-examples', async (original) => ({
@@ -82,13 +83,17 @@ const GOOD = PLAN.prompt.replace('Close-up.', 'Slow orbit close-up, #ff0000 rim 
 const QUOTE = PLAN_AD_ENHANCE_QUOTE_CENTS
 const lesson = (id: string, text: string, targets: string[], hitCount = 1) =>
   ({ id, text, targets, bans: [], realPhotosOnly: false, failureSignature: '', hitCount })
-const LESSONS: Record<string, ReturnType<typeof lesson>[]> = {
+const LESSONS: Record<string, Array<ReturnType<typeof lesson> & { universal?: true }>> = {
   'ws-brand': [
     lesson('l-zoom', 'Use a focus zoom on the problem area the narration names.', ['visual'], 3),
     lesson('l-copy', 'Write narration that sounds conversational.', ['copy'], 2),
     lesson('l-hands', 'Show every action the way the narration describes it.', ['visual', 'copy']),
   ],
   'ws-other': [lesson('l-other', 'Always shoot on a beach at sunset.', ['visual'], 9)],
+  'ws-uni': [
+    { ...lesson('u-light', 'Light the product from the side, never flat.', ['visual']), universal: true as const },
+    lesson('l-own', 'Use a top-down shot of the cup.', ['visual']),
+  ],
 }
 const example = (id: string, hook: string, comment: string) =>
   ({ id, videoId: `v-${id}`, template: 'motion', hook, comment, reviewedAt: '2026-11-28T00:00:00.000Z' })
@@ -284,8 +289,8 @@ describe('enhancePlanForPublisher', () => {
       const call = vi.fn(async () => GOOD)
       const outcome = await confirm('user-1', call, 'ws-brand')
       expect(mocks.actor).toHaveBeenCalledWith('ws-brand', 'user-1', expect.anything())
-      // ENG-2006 — ad lessons only, never the brand's carousel or caption lessons.
-      expect(mocks.lessons).toHaveBeenCalledWith(expect.anything(), 'ws-brand', { scope: 'ads' })
+      // ENG-2006 / ENG-2100 — the video-ad lessons only, never the brand's carousel or caption lessons.
+      expect(mocks.lessons).toHaveBeenCalledWith(expect.anything(), 'ws-brand')
       expect(mocks.brand).toHaveBeenCalledWith(expect.anything(), 'ws-brand')
       const prompt = userPromptOf(call)
       expect(prompt).toContain('Client corrections')
@@ -343,6 +348,16 @@ describe('enhancePlanForPublisher', () => {
       const outcome = await confirm('user-1', call2, 'ws-brand')
       expect(userPromptOf(call2)).not.toContain('Good examples:')
       expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', lessonIds: ['l-zoom', 'l-hands'] } })
+    })
+
+    it('ENG-2100: universal corrections come before the brand’s own, and their ids are returned apart', async () => {
+      const call = vi.fn(async () => GOOD)
+      const outcome = await confirm('user-1', call, 'ws-uni')
+      const prompt = userPromptOf(call)
+      expect(prompt.indexOf('Corrections for every brand')).toBeGreaterThan(-1)
+      expect(prompt.indexOf('Corrections for every brand')).toBeLessThan(prompt.indexOf('Client corrections'))
+      expect(prompt.indexOf('Light the product from the side')).toBeLessThan(prompt.indexOf('top-down shot'))
+      expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', lessonIds: ['l-own'], universalLessonIds: ['u-light'] } })
     })
 
     it('a failed lesson read still enhances, without lessons', async () => {

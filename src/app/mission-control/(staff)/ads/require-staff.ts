@@ -7,7 +7,7 @@ import { createClient } from '@/lib/supabase/server'
  * `/auth/login`; anyone the `is_staff` RPC doesn't confirm (false, null or an error) goes to
  * `/dashboard`. Fails closed. Call it before any service-role read.
  */
-export async function requireStaff(tag: string): Promise<{ userId: string }> {
+export async function requireStaff(tag: string): Promise<{ userId: string; email: string | null; emailConfirmedAt: string | null }> {
   const supabase = await createClient()
   const {
     data: { user },
@@ -23,5 +23,6 @@ export async function requireStaff(tag: string): Promise<{ userId: string }> {
   if (isStaff !== true) {
     redirect('/dashboard')
   }
-  return { userId: user.id }
+  // ENG-2100 — the signed-in account as the server read it, for checks by email (never a form field).
+  return { userId: user.id, email: user.email ?? null, emailConfirmedAt: user.email_confirmed_at ?? null }
 }
