@@ -335,6 +335,13 @@ describe('ENG-2385 — primarySourcePhotoRow, the story\'s own scraped photo as 
     expect(primarySourcePhotoRow(imageUrl, source, []).pageText).toBe(source.title)
     expect(primarySourcePhotoRow(imageUrl, undefined)).toEqual({ imageUrl, sourceUrl: imageUrl, sourceName: undefined, outlet: 'media.assettype.com' })
   })
+
+  it('ENG-2478 — is the article photo only with words read off the page that shows this very photo', () => {
+    const words = 'Rupa Biswas Sen\'s song features in GTA 6'
+    expect(primarySourcePhotoRow(imageUrl, source, [{ sourceUrl: source.url, imageUrl, pageText: words }]).storyPhoto).toBe(true)
+    expect(primarySourcePhotoRow(imageUrl, source, [{ sourceUrl: source.url, imageUrl: 'https://media.assettype.com/other.jpg', pageText: words }]).storyPhoto).toBeUndefined()
+    expect(primarySourcePhotoRow(imageUrl, source, []).storyPhoto).toBeUndefined()
+  })
 })
 
 describe('ENG-1486 — storyThumbnails, the morning card\'s story pictures', () => {

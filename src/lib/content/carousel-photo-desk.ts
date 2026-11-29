@@ -9,6 +9,7 @@ import {
   type CarouselSlideImageScore,
 } from '@/lib/content/carousel-image-matcher'
 import {
+  ARTICLE_PAGE_NAMES_PERSON,
   entityNamesAlign,
   isSourceVideoStillCandidate,
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
@@ -325,7 +326,7 @@ export function photoFitsWindow(photo: { width: number; height: number }, window
 export const pageTextNames = textNamesPerson
 
 export type RightPersonVerdict =
-  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT | typeof PERSON_NAMED_BY_SHORT_NAME | typeof NAMED_PERSON_PAGE_PORTRAIT }
+  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT | typeof PERSON_NAMED_BY_SHORT_NAME | typeof NAMED_PERSON_PAGE_PORTRAIT | typeof ARTICLE_PAGE_NAMES_PERSON }
   | { pass: false; code: 'page_text_does_not_name_person' | 'matcher_does_not_confirm_person' }
 
 /**
@@ -366,6 +367,11 @@ export function rightPersonCheck(params: {
    * so it rests on a second site's photo of the same face, compared before it is placed (`settlePagePortraits`). Held.
    */
   pagePortraitInPart?: boolean
+  /**
+   * ENG-2478 — the gate passed the story's own article photo because its page names the person in full, over the matcher's
+   * face guess of someone the story does not name (`article_page_names_person`). Its page must name them here too. Not held.
+   */
+  articlePageNamesPerson?: boolean
 }): RightPersonVerdict {
   if (params.operatorSupplied) return { pass: true, code: 'operator_supplied' }
   // ENG-889 — the classifier's identity names (a person, or a name it could not rule out): the
@@ -389,6 +395,8 @@ export function rightPersonCheck(params: {
   // ENG-2444 — a portrait its own page names, nothing read off it: placed, and held for a person's check.
   if (params.namedPersonPagePortrait) return { pass: true, code: NAMED_PERSON_PAGE_PORTRAIT }
   if (params.quotedSpeakerAtThisMoment) return { pass: true, code: QUOTED_SPEAKER_AT_THIS_MOMENT }
+  // ENG-2478 — the story's own article page names them in full: the page wins over the face guess.
+  if (params.articlePageNamesPerson) return { pass: true, code: ARTICLE_PAGE_NAMES_PERSON }
   return params.sourceVideoFrameUnconfirmed
     ? { pass: true, code: SOURCE_VIDEO_FRAME_UNCONFIRMED }
     : { pass: false, code: 'matcher_does_not_confirm_person' }
@@ -545,6 +553,8 @@ const CONFIRMS_NAMED_PERSON: ReadonlySet<string> = new Set([
   'page_text_and_matcher_agree',
   PERSON_NAMED_BY_SHORT_NAME,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
+  // ENG-2478 — the story's own article page names them in full.
+  ARTICLE_PAGE_NAMES_PERSON,
 ])
 /** The picture brief kinds whose photo may show people though the slide names no one. */
 const PEOPLE_BRIEF_KINDS: ReadonlySet<PictureBriefKind> = new Set(['person', 'scene', 'event'])
@@ -908,6 +918,7 @@ export function checkPhotoForSlide(params: {
     namedPersonPortrait: params.score.reasonCodes?.includes(NAMED_PERSON_PORTRAIT) === true,
     namedPersonPagePortrait: params.score.reasonCodes?.includes(NAMED_PERSON_PAGE_PORTRAIT) === true,
     pagePortraitInPart: params.score.reasonCodes?.includes(PAGE_NAMES_PERSON_IN_PART) === true,
+    articlePageNamesPerson: params.score.reasonCodes?.includes(ARTICLE_PAGE_NAMES_PERSON) === true,
   })
   checks.right_person = person.code
   if (!person.pass) failed.push('right_person')

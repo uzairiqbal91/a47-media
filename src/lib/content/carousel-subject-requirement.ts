@@ -1717,6 +1717,40 @@ export function framePortraitReadsNoOne(requirement: CarouselSubjectRequirement,
 /** ENG-2456 — beside {@link NAMED_PERSON_PAGE_PORTRAIT}: its own page names the person only in part ({@link pagePortraitPersonInPart}). */
 export const PAGE_NAMES_PERSON_IN_PART = 'page_names_person_in_part'
 
+/**
+ * ENG-2478 (Andre, 30 Nov; production reel 4b2dd356) — the gate's pass for the story's OWN article photo whose page names
+ * the slide's person in full, though the matcher's face guess named someone else: nflspinzone's Reuters portrait of Tua
+ * Tagovailoa, read as "Marcus Mariota". The page's name wins ({@link articlePageNamesInFull}); the photo is used, not held.
+ */
+export const ARTICLE_PAGE_NAMES_PERSON = 'article_page_names_person'
+
+/** Everyday words that, capitalised in a title-case headline, still end a name ("Tua Tagovailoa After …"): never a name's own word. */
+const TITLE_CASE_NAME_ENDS: ReadonlySet<string> = new Set([...SLUG_EVERYDAY_WORDS].filter((word) => !['will', 'may', 'do', 's', 'new', 'live', 'story', 'song', 'official', 'image', 'portrait', 'exclusive'].includes(word)))
+
+/**
+ * ENG-2478 — the one slide person the story's own article page names IN FULL (`pageWords`: its own words, never its
+ * addresses): the whole name as the slide writes it, capitalised, two words at least, never only with a "Jr", as a "bin"
+ * name's father or as someone's relative, and running on into no more of a name (a capitalised everyday word ends it: "Tua
+ * Tagovailoa After Agreeing"). A short form never counts (ENG-2402). The page, and its addresses, may name no one of
+ * `rivals` (the slide's other people, the face guesses, the story's other people). Undefined: none, or more than one. PURE.
+ */
+function articlePageNamesInFull(pageWords: string | undefined, addresses: string, slidePeople: readonly string[], rivals: readonly string[], knownWords: ReadonlySet<string>, things: readonly string[][]): string | undefined {
+  if (!pageWords) return undefined
+  const named = slidePeople.filter((person) => {
+    if (writtenName(person).length < 2 || !sourceNamesExactly(pageWords, person) || onlyAJunior(pageWords, person) || namedAsAFather(pageWords, person)) return false
+    // A capitalised everyday word after the name ends it, as a lowercase one does: read on a copy with those lowered (never
+    // a word of the name itself: "Said Benrahma").
+    const own = new Set(writtenName(person))
+    const lowered = pageWords.replace(/[\p{L}’']+/gu, (word) => (TITLE_CASE_NAME_ENDS.has(normalizeText(word)) && !own.has(normalizeText(word)) ? word.toLowerCase() : word))
+    const scan = scanNameRunOn(lowered, person, knownWords, things)
+    return scan.named && !scan.runsOn
+  })
+  if (named.length !== 1) return undefined
+  const [person] = named
+  const others = [...slidePeople, ...rivals].filter((other) => !entityNamesAlign(person, [other]))
+  return others.some((other) => textNamesPerson(pageWords, other) || textNamesPerson(addresses, other)) ? undefined : person
+}
+
 /** Words that say a picture was taken at some occasion, beside {@link EVENT_NOUNS}. */
 const OCCASION = /\b(?:meets?|met|meeting|visit(?:s|ed|ing)?|attend(?:s|ed|ing)?|arriv(?:es|ed|ing)|host(?:s|ed|ing)?|receiv(?:es|ed|ing)|greet(?:s|ed|ing)?|address(?:es|ed|ing)|speak(?:s|ing)?|spoke|perform(?:s|ed|ing)?|during|premiere|gala|forum|session|panel|reception|talks)\b/
 
@@ -1929,6 +1963,11 @@ export function evaluateCarouselSubjectGate(input: {
    * cited photos, the operator's, the deck's own video stills, the brand's product photo): not asked.
    */
   occasionSource?: { anotherOccasion: boolean; strong: boolean }
+  /**
+   * ENG-2478 — the candidate is the story's OWN article photo (its scraped picture, `primarySourcePhotoRow`), with its page's
+   * own words and its page and file addresses. Absent for every other photo, a cited source's other photos included.
+   */
+  articlePage?: { words?: string; addresses: string }
 }): CarouselSubjectGateResult {
   const { requirement, candidateId } = input
   const reasonCodes: string[] = []
@@ -1994,6 +2033,21 @@ export function evaluateCarouselSubjectGate(input: {
 
   const storyPeople = identityNames(requirement.storyEntities, requirement.entityKinds)
   const frameShowsPeople = input.analysis.depictsIdentifiablePeople || detectedPeople.length > 0
+  // ENG-2478 (Andre, 30 Nov; production reel 4b2dd356) — the story's own article photo, of one person, whose page names one
+  // of the slide's people in full: the page's name wins over the matcher's face guess (`guesses`; lettering on objects
+  // never counts as a reading, ENG-2471), or its reading of no one. Still no such photo: a guess of another of the story's
+  // people, a page that also names a guess, the slide's other people or another of the story's people (unless the deck's
+  // classifier placed that name as no person: "Atlanta Falcons"), or a second person in the frame.
+  const analysis = input.analysis
+  const articlePageWins = (guesses: string[]) => requirement.kind === 'named_person'
+    && protectedPeople.length > 0
+    && input.articlePage !== undefined
+    && analysis.prominentPeople === 1
+    && !guesses.some((name) => [...protectedPeople, ...storyPeople].some((person) => entityNamesAlign(person, [name])))
+    && articlePageNamesInFull(input.articlePage.words, input.articlePage.addresses, protectedPeople,
+      // A one-word guess ("NFL", "Truist") is no full name a page could give: only a face guess of two words or more.
+      [...guesses.filter((name) => nameTokens(name).length >= 2), ...storyPeople.filter((person) => !['place', 'organization', 'other'].includes(classifiedKind(person, requirement.entityKinds) ?? ''))],
+      slideWordsOf(requirement), storyThingNames(requirement)) !== undefined
   // ENG-1893 — the deck's own video names this slide's person: an unconfirmed face is let through, held.
   const ownVideoNamesPerson = requirement.kind === 'named_person'
     && input.sourceVideoStill !== undefined
@@ -2042,6 +2096,8 @@ export function evaluateCarouselSubjectGate(input: {
     // an unreadable face is missing evidence, not a proven substitution, and reporting it as the
     // latter would put a claim in the audit record that nothing established.
     if (detectedPeople.length === 0) {
+      // ENG-2478 — the story's own article photo its page names in full: nothing read off the frame says otherwise. Not held.
+      if (articlePageWins([])) return settle(true, ARTICLE_PAGE_NAMES_PERSON)
       // ENG-2444 — on a slide naming a person and no event: a plain portrait of one person, nothing read off it that could
       // be a name, the matcher sure it is a plain portrait, and its own source naming exactly one of the story's people,
       // one the slide names, never of another occasion. Placed last and held for a person's check.
@@ -2069,7 +2125,11 @@ export function evaluateCarouselSubjectGate(input: {
       // ENG-2471 — every name read off the frame is lettering on an object in it: no one else is shown, but no name of
       // the person either. Still refused, under its own code.
       const onObjects = new Set(input.analysis.objectText ?? [])
-      if (detectedPeople.every((name) => onObjects.has(name))) return settle(false, NAME_ONLY_ON_OBJECT_IN_FRAME)
+      // ENG-2478 — on the story's own article photo the page decides, the lettered names held to it as face guesses are
+      // (a caption board's "MARCUS MARIOTA" the page or the story also names refuses).
+      if (detectedPeople.every((name) => onObjects.has(name))) return articlePageWins(detectedPeople) ? settle(true, ARTICLE_PAGE_NAMES_PERSON) : settle(false, NAME_ONLY_ON_OBJECT_IN_FRAME)
+      // ENG-2478 — the page's name wins over a face guess of someone the story does not name ({@link articlePageWins}).
+      if (articlePageWins(detectedPeople.filter((name) => !onObjects.has(name)))) return settle(true, ARTICLE_PAGE_NAMES_PERSON)
       // The copy names a person and the frame shows a name that is not theirs. The substitution
       // this gate exists to stop, and worth its own code — it is not merely "unrelated".
       return settle(false, 'depicts_different_person_than_named')
