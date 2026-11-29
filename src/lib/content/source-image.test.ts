@@ -328,12 +328,12 @@ describe('ENG-2385 — primarySourcePhotoRow, the story\'s own scraped photo as 
       { sourceUrl: 'https://other.example/a', pageText: 'Someone else entirely' },
       { sourceUrl: source.url, pageText: 'She once scolded her son for playing GTA. Now Rupa Biswas Sen\'s song features in GTA 6' },
     ])
-    expect(row).toEqual({ imageUrl, sourceUrl: source.url, sourceName: 'gulfnews.com', outlet: 'gulfnews.com', pageText: 'She once scolded her son for playing GTA. Now Rupa Biswas Sen\'s song features in GTA 6' })
+    expect(row).toEqual({ imageUrl, sourceUrl: source.url, sourceName: 'gulfnews.com', outlet: 'gulfnews.com', pageText: 'She once scolded her son for playing GTA. Now Rupa Biswas Sen\'s song features in GTA 6', storyPhoto: true })
   })
 
   it('else the article\'s title; with no source at all, no words', () => {
     expect(primarySourcePhotoRow(imageUrl, source, []).pageText).toBe(source.title)
-    expect(primarySourcePhotoRow(imageUrl, undefined)).toEqual({ imageUrl, sourceUrl: imageUrl, sourceName: undefined, outlet: 'media.assettype.com' })
+    expect(primarySourcePhotoRow(imageUrl, undefined)).toEqual({ imageUrl, sourceUrl: imageUrl, sourceName: undefined, outlet: 'media.assettype.com', storyPhoto: true })
   })
 })
 

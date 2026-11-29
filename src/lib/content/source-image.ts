@@ -317,6 +317,11 @@ export interface ResolvedSourceImage {
   outlet?: string
   /** ENG-891 — the page's own words about the photo (alt text, title, description); see `parsePageText`. */
   pageText?: string
+  /**
+   * ENG-2478 — the story's OWN article photo (its scraped picture, {@link primarySourcePhotoRow}): when its page names the
+   * slide's person in full, that name wins over the matcher's face guess of someone the story does not name.
+   */
+  storyPhoto?: true
   /** ENG-1500 — a web photo the slide already showed, kept for its new words: credited as the web photo it is. */
   kept?: true
   /** ENG-2385 — and it is a portrait on an event slide (`named_person_portrait`): still held for a person's check. */
@@ -367,6 +372,7 @@ export function primarySourcePhotoRow(
     // ENG-2401 — credited to its publisher or site, never the headline above.
     outlet,
     ...(pageText ? { pageText } : {}),
+    storyPhoto: true,
   }
 }
 

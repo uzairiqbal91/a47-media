@@ -11,6 +11,7 @@ import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { BRAND_PRODUCT_CANDIDATE_ID } from '@/lib/content/brand-product-pictures'
 import { registrableDomainOf } from '@/lib/content/writing-rule-count'
 import {
+  ARTICLE_PAGE_NAMES_PERSON,
   carouselEntityKey,
   evaluateCarouselSubjectGate,
   isSourceVideoStillCandidate,
@@ -221,6 +222,8 @@ export interface CarouselSlideImageScore {
   otherOccasion?: boolean
   /** ENG-2444 review — what the gate added to `totalScore` for a page portrait ({@link withPagePortraitBonus}). Absent: nothing. */
   pagePortraitBonus?: number
+  /** ENG-2478 — what the gate added to `totalScore` for the story's own article photo ({@link withArticlePageFloor}). Absent: nothing. */
+  articlePageLift?: number
   /**
    * ENG-2444 — the matcher's own `named_portrait` answer (0..1) on a slide it was asked about, kept for the record (a slide's
    * refused person photos say how sure it was): `namedPortrait` is what decides. Absent: not asked, or not answered.
@@ -510,8 +513,9 @@ export function watermarkCleanable(embeddedText: string | undefined): boolean {
 /**
  * ENG-1893 / ENG-1907 / ENG-2385 / ENG-2444 — the codes a passed gate copies onto the pair's score, which the slide and
  * the desk read (an unconfirmed video still, a still cut at the speaker's quote, a portrait standing in, a page portrait).
+ * ENG-2478 — and the story's own article photo whose page names the person in full.
  */
-export const GATE_CODES_ON_SCORE = [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT, NAMED_PERSON_PORTRAIT, NAMED_PERSON_PAGE_PORTRAIT] as const
+export const GATE_CODES_ON_SCORE = [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT, NAMED_PERSON_PORTRAIT, NAMED_PERSON_PAGE_PORTRAIT, ARTICLE_PAGE_NAMES_PERSON] as const
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
@@ -1062,9 +1066,10 @@ function gateAndAssign(
 ): Pick<CarouselImageMatchResult, 'scores' | 'gateResults' | 'assignments'> {
   // Copies: the gate appends its codes to the RECORDED score, never to the caller's.
   // ENG-2444 review — a page portrait's bonus comes from this gate alone: one a previous gate gave is taken off first.
-  const scores = preGateScores.map(({ pagePortraitBonus, corroboratedBy: _corroborated, ...score }) => ({
+  // ENG-2478 — so is an article photo's lift.
+  const scores = preGateScores.map(({ pagePortraitBonus, articlePageLift, corroboratedBy: _corroborated, ...score }) => ({
     ...score,
-    totalScore: pagePortraitBonus ? Number((score.totalScore - pagePortraitBonus).toFixed(4)) : score.totalScore,
+    totalScore: pagePortraitBonus || articlePageLift ? Number((score.totalScore - (pagePortraitBonus ?? 0) - (articlePageLift ?? 0)).toFixed(4)) : score.totalScore,
     reasonCodes: [...score.reasonCodes],
   }))
   const requirementByPosition = new Map(
@@ -1132,6 +1137,7 @@ function gateAndAssign(
         ...(still ? { sourceVideoStill: { pageText: still.pageText } } : {}),
         ...(score.namedPortrait && candidate ? { portraitSource: portraitSourceOf(candidate, slideText.get(score.slidePosition) ?? '', takesPagePortrait(requirement)) } : {}),
         ...(occasionSlides.has(score.slidePosition) ? { occasionSlide: true, ...withOccasionSource(candidate ? occasionSourceOf(candidate, deckText, deckPlaces) : undefined) } : {}),
+        ...(candidate && isStoryArticlePhoto(candidate) ? { articlePage: { words: candidate.pageText, addresses: [readableAddress(candidate.sourceUrl), readableAddress(candidate.imageUrl)].filter(Boolean).join(' . ') } } : {}),
       })
     }
     // ENG-763 — a watermarked photo fails for every slide, before the subject gate and outside
@@ -1162,6 +1168,7 @@ function gateAndAssign(
         if (gate.reasonCodes.includes(code) && !score.reasonCodes.includes(code)) score.reasonCodes.push(code)
       }
       if (gate.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT)) withPagePortraitBonus(score, analysis?.editorialPhoto === true || score.ownMaterial === true)
+      if (gate.reasonCodes.includes(ARTICLE_PAGE_NAMES_PERSON)) withArticlePageFloor(score, analysis?.editorialPhoto === true)
       eligibleScores.push(score)
     } else score.reasonCodes.push(...gate.reasonCodes)
   }
@@ -1181,6 +1188,23 @@ function withPagePortraitBonus(score: CarouselSlideImageScore, editorialPhoto: b
   if (capped <= score.totalScore) return
   score.pagePortraitBonus = Number((capped - score.totalScore).toFixed(4))
   score.totalScore = capped
+}
+
+/**
+ * ENG-2478 — the story's own article photo the gate passed by its page's name ({@link ARTICLE_PAGE_NAMES_PERSON}): the
+ * matcher scored it as a photo of the someone else it guessed (production reel 4b2dd356: 0.30 for Tua Tagovailoa's Reuters
+ * portrait, read as "Marcus Mariota"), so its score is raised to the bar. Only an editorial photo, never past an editor's
+ * unmet picture note; recorded, so a later gate starts from the plain score again.
+ */
+function withArticlePageFloor(score: CarouselSlideImageScore, editorialPhoto: boolean): void {
+  if (!editorialPhoto || score.notPhotoWanted || score.totalScore >= MIN_IMAGE_MATCH_SCORE) return
+  score.articlePageLift = Number((MIN_IMAGE_MATCH_SCORE - score.totalScore).toFixed(4))
+  score.totalScore = MIN_IMAGE_MATCH_SCORE
+}
+
+/** ENG-2478 — the story's own article photo, as a carousel's or a styled reel's candidate ({@link ResolvedSourceImage.storyPhoto}). */
+function isStoryArticlePhoto(candidate: CarouselImageCandidate): boolean {
+  return candidate.storyPhoto === true && [VERIFIED_SOURCE_IMAGE_ID_PREFIX, REEL_SOURCE_PHOTO_ID_PREFIX].some((prefix) => candidate.id.startsWith(prefix))
 }
 
 /** ENG-2444 (Andre, 27 Nov) — the page-portrait refusal when no second site's photo was judged the same person. */
