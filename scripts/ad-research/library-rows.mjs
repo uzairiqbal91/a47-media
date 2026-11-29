@@ -19,6 +19,7 @@ export const AD_TEMPLATE_IDS = [
   "reveal",
   "pov",
   "texture",
+  "tutorial", // ENG-2008
 ];
 
 // Detector format -> template id where the two name the same thing differently.

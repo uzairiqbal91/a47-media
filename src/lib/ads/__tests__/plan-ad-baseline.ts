@@ -33,6 +33,7 @@
  * ENG-2360: a soft product (here Glow Serum) gets `AD_SOFT_PRODUCT_RULE`, and the never list bans a changing pack
  * instead of "a melting, warping or shape-shifting product". Every video hash moves. Regenerated with
  * `planAdBaselineDigests()` on staging 53065948b plus this change.
+ * ENG-2008: the tutorial template adds three rows. No existing hash moved (checked before writing the fixture).
  */
 import { createHash } from 'node:crypto'
 import { AD_TEMPLATES } from '@/lib/ads/ad-templates'

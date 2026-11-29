@@ -229,6 +229,11 @@ export async function searchAdLibrary(
       source: input.source ?? null,
       media: input.media ?? null,
       advertiser: input.advertiser ?? null,
+      // ENG-2008's angle, tone and minimum filters are on the Ads page only for now.
+      angle: null,
+      tone: null,
+      minEngagement: null,
+      minDays: null,
       q: input.q ?? null,
       sort,
       page: input.page ?? 1,

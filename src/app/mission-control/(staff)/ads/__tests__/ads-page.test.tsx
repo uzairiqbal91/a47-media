@@ -173,6 +173,45 @@ describe('/mission-control/ads (ENG-1883)', () => {
     expect(screen.getByRole('button', { name: 'Filters' })).toHaveAttribute('aria-expanded', 'false')
   })
 
+  it('shows each row’s angle and tone, filters by them, and says what paid ads don’t make public (ENG-2008)', async () => {
+    const ID_C = '2b3c4d5e-2b6e-4f1e-9a51-6f1f0c9b1d2c'
+    const label = (value: string, confidence: number, why: string) => ({ value, confidence, why })
+    mocks.rows.value = [
+      row({
+        id: ID_A,
+        labels: { angle: label('how-to', 0.92, 'Captioned steps show how to make it.'), tone: label('informative', 0.8, 'Explains each step.') },
+      }),
+      row({ id: ID_B, engagement_rate: 0.02, labels: { angle: label('funny', 0.9, 'A skit.'), tone: label('funny', 0.9, 'Jokes.') } }),
+      row({ id: ID_C, source: 'meta_ad_library', advertiser: 'Nike', plays: null, likes: null, engagement_rate: null, days_running: 45, versions: 3 }),
+    ]
+    render(await AdsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId(`ad-angle-tone-${ID_A}`)).toHaveTextContent('How-to or tutorial · Informative')
+    const nike = within(screen.getByTestId(`ad-row-${ID_C}`))
+    expect(nike.getByText(/Days running 45 · Versions 3/)).toHaveTextContent('Views, likes and clicks aren’t public for paid Meta ads.')
+    expect(nike.queryByText(/Plays/)).toBeNull()
+    for (const name of ['Angle', 'Tone']) expect(screen.getByRole('combobox', { name })).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: /Min\. engagement %/ })).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: /Min\. days running/ })).toBeInTheDocument()
+
+    render(await AdsPage({ searchParams: Promise.resolve({ angle: 'how-to', minEng: '5' }) }))
+    expect(screen.getByText('1 of 3 rows')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Filters (2)' })).toBeInTheDocument()
+  })
+
+  it('shows the angle and tone with their confidence and why on the ad’s page, and the paid-ad note (ENG-2008)', async () => {
+    mocks.rows.value = [
+      row({
+        id: ID_A,
+        source: 'meta_ad_library',
+        labels: { angle: { value: 'promo', confidence: 0.7, why: 'Announces a sale.' }, tone: { value: 'hype', confidence: 0.65, why: 'Fast cuts.' } },
+      }),
+    ]
+    render(await AdDetailPage({ params: Promise.resolve({ adId: ID_A }) }))
+    expect(screen.getByText('Promo or offer · 0.70 — Announces a sale.')).toBeInTheDocument()
+    expect(screen.getByText('Hype · 0.65 — Fast cuts.')).toBeInTheDocument()
+    expect(screen.getByTestId('paid-metrics-note')).toHaveTextContent('Views, likes and clicks aren’t public')
+  })
+
   it('shows only one type when the Type filter is set', async () => {
     render(await AdsPage({ searchParams: Promise.resolve({ type: 'paid_ad' }) }))
     expect(screen.getByText('0 of 2 rows')).toBeInTheDocument()
