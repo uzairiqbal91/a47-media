@@ -65,6 +65,9 @@ const apifyToken = process.env.APIFY_TOKEN || process.env.APIFY_API_KEY;
 const API = "https://api.apify.com/v2";
 const apifyHeaders = { Authorization: `Bearer ${apifyToken}`, "Content-Type": "application/json" };
 
+// Checked before any paid step, so a missing or wrong production key never costs a pull.
+const target = dryRun ? null : resolveTarget(args, process.env);
+
 if (args.includes("--pull") && !dryRun) {
   console.log("Pulling with pull.mjs…");
   await run(
@@ -94,7 +97,6 @@ if (dryRun) {
   process.exit(0);
 }
 
-const target = resolveTarget(args, process.env);
 if (!apifyToken) throw new Error("Set APIFY_API_KEY or APIFY_TOKEN");
 console.log(targetLine(target));
 const db = createClient(target.url, target.key, { auth: { persistSession: false } });

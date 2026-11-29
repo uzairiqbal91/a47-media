@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { clashes, filesFor, framePathsOf, parseCategories } from '../copy-to-production.mjs'
+import { clashes, contentTypeOf, filesFor, framePathsOf, parseCategories } from '../copy-to-production.mjs'
 
 const brands = JSON.parse(readFileSync(join(__dirname, '../brands.json'), 'utf8')) as {
   brands: { slug: string; category: string }[]
@@ -61,6 +61,12 @@ describe('copy-to-production', () => {
       { id: 'a', source: 'meta_ad_library', source_ad_id: '1' },
       { id: 'z', source: 'meta_ad_library', source_ad_id: '2' },
     ]
-    expect(clashes(items, production).map((r) => r.id)).toEqual(['b'])
+    expect(clashes(items, production).map((r: { id: string }) => r.id)).toEqual(['b'])
+  })
+
+  it('names the file type from the extension when staging gives none', () => {
+    expect(contentTypeOf('bakery/x/1.mp4', '')).toBe('video/mp4')
+    expect(contentTypeOf('frames/a/1.jpg', undefined)).toBe('image/jpeg')
+    expect(contentTypeOf('bakery/x/1.png', 'image/png')).toBe('image/png')
   })
 })

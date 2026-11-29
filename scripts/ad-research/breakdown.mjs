@@ -102,6 +102,9 @@ async function rowsToRun(db) {
     if (error) throw new Error(`read ad_library_items: ${error.message}`);
     return data ?? [];
   }
+  if (args.includes("--picks") && args.includes("--production")) {
+    throw new Error("--picks holds staging ids; on production pass --ids instead.");
+  }
   if (args.includes("--picks") || opt("ids")) {
     const ids = opt("ids") ? opt("ids").split(",") : PICKS.map((p) => p.id);
     const { data, error } = await db.from("ad_library_items").select(cols).in("id", ids);
@@ -111,7 +114,8 @@ async function rowsToRun(db) {
   const top = Number(opt("top") ?? 0);
   if (!top) throw new Error("Pass --picks, --ids or --top N");
   const out = [];
-  for (const category of ["coffee", "sneakers", "skincare"]) {
+  const { brands } = JSON.parse(await readFile(path.join(HERE, "brands.json"), "utf8"));
+  for (const category of [...new Set(brands.map((b) => b.category))]) {
     const { data, error } = await db.from("ad_library_items").select(cols).eq("category", category).eq("media_type", "VIDEO").is("unreadable_reason", null).not("labels", "is", null);
     if (error) throw new Error(`read ad_library_items: ${error.message}`);
     // Engagement for posts (plays), days running for Meta ads (no plays): rank each on its own scale.
@@ -382,5 +386,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
   }
   await writeFile(path.join(outDir, `run-${Date.now()}.json`), JSON.stringify({ spentUsd: spentSoFar(), results }, null, 2));
-  console.log(`\nSpent $${spentSoFar().toFixed(4)} on ${MODEL_ID} for ${results.filter((r) => !r.error).length} recipes. Saved in ad_breakdowns (staging) and ${path.relative(ROOT, outDir)}.`);
+  console.log(`\nSpent $${spentSoFar().toFixed(4)} on ${MODEL_ID} for ${results.filter((r) => !r.error).length} recipes. Saved in ad_breakdowns (${args.includes("--production") ? "PRODUCTION" : "staging"}) and ${path.relative(ROOT, outDir)}.`);
 }

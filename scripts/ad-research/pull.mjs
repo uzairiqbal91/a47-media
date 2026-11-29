@@ -34,8 +34,13 @@ const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
 // --only takes one slug or a comma list (coffee,bakery).
 const only = args.includes("--only")
-  ? args[args.indexOf("--only") + 1].split(",")
+  ? (args[args.indexOf("--only") + 1] ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
   : null;
+if (only && only.length === 0)
+  throw new Error("--only needs a slug or a comma list, e.g. --only coffee,bakery");
 // --sources profiles,trends reruns only those sources and keeps the other rows from
 // today's saved file for the brand. Names: meta, tiktokAds, profiles, trends.
 const SOURCE_ROWS = {

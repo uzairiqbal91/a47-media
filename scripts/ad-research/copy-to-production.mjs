@@ -64,6 +64,24 @@ export function clashes(items, productionRows) {
 
 const chunk = (xs, n) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
 
+/** The bucket's file type from the extension, when the download did not say. */
+export const contentTypeOf = (p, given) =>
+  given || ({ mp4: "video/mp4", png: "image/png", webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg" })[p.split(".").pop()] || undefined;
+
+/** Every row where `column` is one of `values`: in groups of 100 (URL length), each group paged. */
+async function readIn(client, table, columns, column, values, what) {
+  const out = [];
+  for (const part of chunk(values, 100)) {
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await client.from(table).select(columns).in(column, part).order("id").range(from, from + 999);
+      if (error) throw new Error(`${what}: ${error.message}`);
+      out.push(...data);
+      if (data.length < 1000) break;
+    }
+  }
+  return out;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const { brands } = JSON.parse(await readFile(path.join(HERE, "brands.json"), "utf8"));
@@ -76,15 +94,9 @@ async function main() {
   const options = { auth: { persistSession: false, autoRefreshToken: false } };
   const staging = createClient(source.url, source.key, options);
 
-  const { data: items, error: itemsErr } = await staging.from("ad_library_items").select("*").in("category", categories).order("id");
-  if (itemsErr) throw new Error(`read staging ad_library_items: ${itemsErr.message}`);
+  const items = await readIn(staging, "ad_library_items", "*", "category", categories, "read staging ad_library_items");
   const ids = items.map((r) => r.id);
-  const breakdowns = [];
-  for (const part of chunk(ids, 100)) {
-    const { data, error } = await staging.from("ad_breakdowns").select("*").in("ad_item_id", part);
-    if (error) throw new Error(`read staging ad_breakdowns: ${error.message}`);
-    breakdowns.push(...data);
-  }
+  const breakdowns = await readIn(staging, "ad_breakdowns", "*", "ad_item_id", ids, "read staging ad_breakdowns");
   const files = filesFor(items, breakdowns);
 
   console.log(`Source: staging (${source.ref}), categories ${categories.join(", ")}`);
@@ -104,11 +116,14 @@ async function main() {
   console.log(`\n${targetLine(target)}`);
   const production = createClient(target.url, target.key, options);
 
-  const { data: existing, error: existErr } = await production
-    .from("ad_library_items")
-    .select("id, source, source_ad_id")
-    .in("source_ad_id", items.map((r) => r.source_ad_id));
-  if (existErr) throw new Error(`read production ad_library_items: ${existErr.message}`);
+  const existing = await readIn(
+    production,
+    "ad_library_items",
+    "id, source, source_ad_id",
+    "source_ad_id",
+    [...new Set(items.map((r) => r.source_ad_id))],
+    "read production ad_library_items",
+  );
   const skipped = clashes(items, existing);
   for (const r of skipped) console.log(`  ! left alone: production already has ${r.source} ${r.source_ad_id} under another id`);
   const skippedIds = new Set(skipped.map((r) => r.id));
@@ -123,7 +138,7 @@ async function main() {
     if (dlErr || !blob) throw new Error(`download ${p} from staging: ${dlErr?.message ?? "empty"}`);
     const { error: upErr } = await production.storage
       .from(BUCKET)
-      .upload(p, Buffer.from(await blob.arrayBuffer()), { contentType: blob.type || undefined, upsert: true });
+      .upload(p, Buffer.from(await blob.arrayBuffer()), { contentType: contentTypeOf(p, blob.type), upsert: true });
     if (upErr) throw new Error(`upload ${p} to production: ${upErr.message}`);
     done += 1;
     if (done % 10 === 0 || done === copyFiles.length) console.log(`  files ${done}/${copyFiles.length}`);
@@ -138,10 +153,9 @@ async function main() {
   }
 
   // Check: every row, recipe and file is on production.
-  const { data: after, error: afterErr } = await production.from("ad_library_items").select("id, category").in("id", copyItems.map((r) => r.id));
-  if (afterErr) throw new Error(`check production ad_library_items: ${afterErr.message}`);
-  const { data: afterRecipes, error: recipesErr } = await production.from("ad_breakdowns").select("ad_item_id").in("ad_item_id", copyItems.map((r) => r.id));
-  if (recipesErr) throw new Error(`check production ad_breakdowns: ${recipesErr.message}`);
+  const copyIds = copyItems.map((r) => r.id);
+  const after = await readIn(production, "ad_library_items", "id, category", "id", copyIds, "check production ad_library_items");
+  const afterRecipes = await readIn(production, "ad_breakdowns", "id, ad_item_id", "ad_item_id", copyIds, "check production ad_breakdowns");
   const missingFiles = [];
   for (const part of chunk(copyFiles, 100)) {
     const { data, error } = await production.storage.from(BUCKET).createSignedUrls(part, 60);
