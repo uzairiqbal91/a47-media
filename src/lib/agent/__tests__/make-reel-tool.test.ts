@@ -21,7 +21,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   refundWorkspaceCharge: m.refund,
 }))
 
-import { chatReelStep, choseEarlierVideo, cleanCopyNoteOf, declinesEarlierVideo, executeMakeReel, executeReelStatus } from '@/lib/agent/make-reel-tool'
+import { affirmsEarlierVideo, chatReelStep, choseEarlierVideo, cleanCopyNoteOf, declinesEarlierVideo, executeMakeReel, executeReelStatus } from '@/lib/agent/make-reel-tool'
 
 function service() {
   return {
@@ -378,6 +378,17 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
     expect(m.charge).not.toHaveBeenCalled()
   })
 
+  it('ENG-2473 (review of #2928): a no to the video beside an answer to another question is still a no', async () => {
+    turn.message = 'Buat karusel video tentang video itu.'
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    answeredQuestions.push({ questions: [{ question: 'Gunakan video tadi?' }, { question: 'Berapa slaid?' }], requested_at: '2026-10-11T09:10:13Z' })
+    taskInputs.push({ content: { answers: [{ answer: 'Tidak, cari klip lain' }, { answer: '6' }] } })
+    const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.data).toMatchObject({ needsOperatorChoice: true })
+    expect(m.inserted).toHaveLength(0)
+  })
+
   it('ENG-2473: a Malay question answered BEFORE make_reel asked about the link is not that question', async () => {
     turn.message = 'Buat reel tentang video itu.'
     userMessages.push(`Make a reel from this video: ${IG}`)
@@ -399,6 +410,17 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
     const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(result.success).toBe(true)
     expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
+  })
+
+  it('ENG-2473 (review of #2928): asked at the end of the last turn, a NEW request is not a yes', async () => {
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    turn.message = 'Make a reel of that.'
+    await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-0', { dispatch: dispatch() })
+    earlierTasks.push({ id: 'task-0' })
+    turn.message = 'Buat reel tentang berita Dubai Metro hari ini.'
+    const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.data).toMatchObject({ needsOperatorChoice: true })
+    expect(m.inserted).toHaveLength(0)
   })
 
   it('ENG-2473: asked at the end of the last turn, a new "no, search instead" is not a yes', async () => {
@@ -511,11 +533,16 @@ describe('ENG-1834 — a YouTube link is found in chat text by its video id', ()
 describe('ENG-2473 — an answer that turns the earlier video down — PURE', () => {
   it('reads a search, another clip or a plain no, in English and Malay', () => {
     for (const no of ['Search for another clip', 'No', 'No, find a different one', 'Tidak, cari klip lain', 'Tak, guna video lain', 'Bukan yang itu', 'Cari yang lain']) expect(declinesEarlierVideo(no)).toBe(true)
-    for (const yes of ['Ya, gunakan video tadi', 'Yes, the one I pasted', 'Use the earlier PCB video', 'Guna video tadi']) expect(declinesEarlierVideo(yes)).toBe(false)
+    for (const yes of ['Ya, gunakan video tadi', 'Yes, the one I pasted', 'Use the earlier PCB video', 'Guna video tadi', 'Tak apa, guna video tadi', 'No problem, use it', 'Jangan cari, guna yang tadi', "No, don't search, use it", 'The Caribbean clip I pasted']) expect(declinesEarlierVideo(yes)).toBe(false)
+  })
+  it('affirmsEarlierVideo: a plain yes in a new message, never a new request', () => {
+    for (const yes of ['Ya', 'ya, guna video tadi', 'Yes please', 'OK', 'Use that one', 'Gunakan yang tadi']) expect(affirmsEarlierVideo(yes)).toBe(true)
+    for (const not of ['', 'Buat reel tentang berita Dubai Metro hari ini.', 'Make a reel about the Metro story', 'Tidak, cari klip lain', 'No, search instead']) expect(affirmsEarlierVideo(not)).toBe(false)
   })
   it('choseEarlierVideo: an empty or declining answer is no choice', () => {
     expect(choseEarlierVideo({ answers: [{ answer: 'Ya, gunakan video tadi' }] })).toBe(true)
     expect(choseEarlierVideo({ answers: [{ answer: 'Tidak, cari klip lain' }] })).toBe(false)
     expect(choseEarlierVideo({ answers: [{ answer: '  ' }] })).toBe(false)
+    expect(choseEarlierVideo({ answers: [{ answer: 'Tidak, cari klip lain' }, { answer: '6' }] })).toBe(false)
   })
 })

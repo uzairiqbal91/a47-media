@@ -257,7 +257,7 @@ export async function earlierLinkSettled(service: SupabaseClient, input: { conve
   if (!needle) return true
   const [reels, said, tasks] = await Promise.all([
     service.from('editorial_reels').select('chat_request, styled').eq('conversation_id', input.conversationId),
-    service.from('agent_messages').select('content').eq('conversation_id', input.conversationId).eq('role', 'agent').gte('created_at', input.since).limit(50),
+    service.from('agent_messages').select('content, created_at, message_type').eq('conversation_id', input.conversationId).eq('role', 'agent').gte('created_at', input.since).limit(50),
     service.from('agent_tasks').select('id').eq('conversation_id', input.conversationId).gte('created_at', input.since).limit(50),
   ])
   if (reels.error || said.error || tasks.error) return true
@@ -271,11 +271,16 @@ export async function earlierLinkSettled(service: SupabaseClient, input: { conve
   if (askedInWords) return true
   const taskIds = (tasks.data as Array<{ id: string }> ?? []).map((t) => t.id)
   if (!taskIds.length) return false
-  // ENG-2473 — make_reel already asked about this link (its own record, in any language): asked once.
-  if (await earlierLinkAskedAt(service, taskIds, input.url)) return true
-  const { data: questions, error } = await service.from('agent_task_questions').select('questions').in('task_id', taskIds).limit(20)
+  // ENG-2473 — make_reel's own note that it refused and asked about this link. The note alone is not
+  // the question (it is written before the agent asks anyone): the agent's words or an ask_operator
+  // question AFTER it are, in whatever language.
+  const askedAt = await earlierLinkAskedAt(service, taskIds, input.url)
+  const after = (at: unknown) => askedAt !== null && typeof at === 'string' && Date.parse(at) >= Date.parse(askedAt)
+  if ((said.data as Array<{ created_at?: unknown; message_type?: unknown }> ?? []).some((row) => row.message_type === 'text' && after(row.created_at))) return true
+  const { data: questions, error } = await service.from('agent_task_questions').select('questions, requested_at').in('task_id', taskIds).limit(20)
   if (error) return true
-  return Array.isArray(questions) && questions.some((row) => asksAboutEarlierVideo((row as { questions?: unknown }).questions, needle))
+  return Array.isArray(questions) && (questions as Array<{ questions?: unknown; requested_at?: unknown }>)
+    .some((row) => asksAboutEarlierVideo(row.questions, needle) || after(row.requested_at))
 }
 
 /** This turn's message (the operator's words for it) and when it was sent. `readFailed` is never read as "no link". */
@@ -322,20 +327,26 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
   const askedAt = await earlierLinkAskedAt(service, [input.taskId], input.url)
   const { data: questions, error: questionsError } = await service
     .from('agent_task_questions')
-    .select('questions, requested_at')
+    .select('questions, requested_at, wait_sequence')
     .eq('task_id', input.taskId)
     .eq('status', 'answered')
     .limit(5)
   const askedAfterRefusal = (row: { requested_at?: unknown }) => askedAt !== null && typeof row.requested_at === 'string' && Date.parse(row.requested_at) >= Date.parse(askedAt)
-  if (!questionsError && Array.isArray(questions) && (questions as Array<{ questions?: unknown; requested_at?: unknown }>).some((row) => asksAboutEarlierVideo(row.questions, path) || askedAfterRefusal(row))) {
-    // …and the operator chose the earlier video, not a search (their answer, stored the moment they gave it).
+  const sets = !questionsError && Array.isArray(questions)
+    ? (questions as Array<{ questions?: unknown; requested_at?: unknown; wait_sequence?: unknown }>).filter((row) => asksAboutEarlierVideo(row.questions, path) || askedAfterRefusal(row))
+    : []
+  if (sets.length) {
+    // …and the operator chose the earlier video, not a search: the answers to THAT question set
+    // (review of #2928: an unrelated answer of the task is not a yes), stored the moment they gave them.
+    const waits = new Set(sets.map((row) => row.wait_sequence).filter((w): w is number => typeof w === 'number'))
     const { data: inputs, error: inputsError } = await service
       .from('agent_task_inputs')
-      .select('content')
+      .select('content, wait_sequence')
       .eq('task_id', input.taskId)
       .order('created_at', { ascending: false })
       .limit(3)
-    if (!inputsError && Array.isArray(inputs) && inputs.some((row) => choseEarlierVideo((row as { content?: unknown }).content))) return true
+    if (!inputsError && Array.isArray(inputs) && (inputs as Array<{ content?: unknown; wait_sequence?: unknown }>)
+      .some((row) => (waits.size === 0 || waits.has(row.wait_sequence as number)) && choseEarlierVideo(row.content))) return true
   }
   if (!input.conversationId || !input.before) return false
   const { data: earlier, error: earlierError } = await service
@@ -348,8 +359,9 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
     .limit(3)
   if (!earlierError && names(earlier)) return true
   // ENG-2473 — asked in plain words at the end of the LAST turn (make_reel refused there and asked
-  // about this link), answered in this new message ("ya"): the answer, unless it turns the video down.
-  if (input.turnMessage === undefined || declinesEarlierVideo(input.turnMessage)) return false
+  // about this link), answered in this new message: only a plain yes ("ya", "yes, use it"), never a
+  // new request that merely does not say no (review of #2928).
+  if (input.turnMessage === undefined || !affirmsEarlierVideo(input.turnMessage)) return false
   const { data: previous, error: previousError } = await service
     .from('agent_tasks')
     .select('id')
@@ -422,22 +434,38 @@ export function asksAboutEarlierVideo(questions: unknown, linkPath: string): boo
 
 /**
  * ENG-1236 — whether an answer turns the earlier video down: a search, another clip, or a plain "no".
- * ENG-2473 — in Malay too ("Tidak, cari klip lain"), the language the 29 Nov question was asked in. PURE.
+ * ENG-2473 — in Malay too ("Tidak, cari klip lain"), the language the 29 Nov question was asked in.
+ * "Tak apa" / "no problem" (fine) and "jangan cari" / "don't search" (use it) are not a no. PURE.
  */
 export function declinesEarlierVideo(answer: string): boolean {
-  const text = answer.toLowerCase().trim()
+  const text = answer.toLowerCase().replace(/[’']/g, "'").replace(/\b(tak apa|takpe|tak pe|tidak apa|no problem|no worries)\b/g, ' ').trim()
+  if (/\b(don't|do not|dont|no need to|jangan|tak perlu|tidak perlu|tak payah|tidak payah)\s+(search|find|look|cari|mencari)\b/.test(text)) return false
   return /\bsearch|find (another|a different|a new)|different clip|another clip/.test(text)
     || /^(no|nope|not that|tidak|tak|bukan|jangan)\b/.test(text)
-    || /\bcari|\b(klip|video) (lain|baharu|baru)\b|\byang lain\b/.test(text)
+    || /\b(cari|carian|mencari)\b|\b(klip|video) (lain|baharu|baru)\b|\byang lain\b/.test(text)
 }
 
-/** ENG-1236 — whether the operator's answers chose the earlier video (an answer that does not turn it down). PURE. */
+/**
+ * ENG-2473 — whether a NEW message is a plain yes to "use the video you pasted earlier?": it starts
+ * with a yes, or says to use it, and does not turn it down. A new request is not a yes. PURE.
+ */
+export function affirmsEarlierVideo(message: string): boolean {
+  const text = message.toLowerCase().trim()
+  if (!text || declinesEarlierVideo(text)) return false
+  return /^(ya|yes|yep|yeah|yup|ok|okay|sure|boleh|betul|setuju|baik)\b/.test(text)
+    || /\b(use|guna|gunakan|pakai)\b/.test(text)
+}
+
+/**
+ * ENG-1236 — whether the operator's answers chose the earlier video: at least one answer, and none of
+ * them turns it down (review of #2928: "Tidak, cari klip lain" beside "6 slides" is a no). PURE.
+ */
 export function choseEarlierVideo(content: unknown): boolean {
-  const answers = (content as { answers?: unknown } | null)?.answers
-  return Array.isArray(answers) && answers.some((entry) => {
-    const answer = typeof (entry as { answer?: unknown })?.answer === 'string' ? (entry as { answer: string }).answer : ''
-    return answer.trim() !== '' && !declinesEarlierVideo(answer)
-  })
+  const raw = (content as { answers?: unknown } | null)?.answers
+  const answers = (Array.isArray(raw) ? raw : [])
+    .map((entry) => (typeof (entry as { answer?: unknown })?.answer === 'string' ? (entry as { answer: string }).answer : ''))
+    .filter((answer) => answer.trim() !== '')
+  return answers.length > 0 && !answers.some(declinesEarlierVideo)
 }
 
 /**

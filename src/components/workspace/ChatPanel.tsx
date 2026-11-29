@@ -366,6 +366,8 @@ export const ACTIVE_TASK_POLL_MS = 15_000
  */
 export const ACTIVE_TASK_FAST_POLL_MS = 3_000
 export const ACTIVE_TASK_GONE_POLLS = 2
+/** ENG-2474 — how long a "Getting the questions ready…" hold is polled at the fast cadence. */
+export const QUESTION_SET_FAST_POLL_WINDOW_MS = 60_000
 
 const WORKING_TASK_STATUSES = new Set(['queued', 'dispatching', 'running'])
 
@@ -1711,9 +1713,13 @@ export function ChatPanel() {
     let cancelled = false
     let misses = 0
     let seenTaskId: string | null = null
+    // ENG-2474 (review of #2928) — one read at a time: a poll on the tab's return must not race the
+    // tick's, or one moment's "no task" would count as both of the two misses.
+    let inFlight = false
     const poll = async () => {
-      if (cancelled) return
+      if (cancelled || inFlight) return
       if (!streamingRef.current && !activeTaskRef.current) return
+      inFlight = true
       try {
         const response = await fetch(
           `/api/agent/${workspace.id}/conversations/${conversationId}/active-task`,
@@ -1772,6 +1778,8 @@ export function ChatPanel() {
         settleDeadTurn(DEAD_TURN_NOTICE)
       } catch {
         // Next tick retries.
+      } finally {
+        inFlight = false
       }
     }
     // ENG-848 — the interval ticks at the FAST cadence and a tick polls only once the cadence the
@@ -1781,15 +1789,21 @@ export function ChatPanel() {
     // timers to one a minute, and five counted ticks then meant five minutes before a question set
     // could land. A tab coming back into view asks at once.
     let lastPollAt = Date.now()
+    // The fast cadence of a question hold is for the seconds until its set is written. A hold that
+    // outlasts that (an expired or unreadable set) goes back to the slow cadence.
+    let hold: { key: string; since: number } | null = null
     const pollNow = () => {
       lastPollAt = Date.now()
       void poll()
     }
     const timer = setInterval(() => {
-      const due = activeTaskPollDelayMs(
-        activeTaskRef.current,
-        typeof document !== 'undefined' && document.visibilityState === 'hidden',
-      )
+      const task = activeTaskRef.current
+      const holdKey = task && awaitingQuestionSet(task) ? `${task.taskId}:${task.waitSequence}` : null
+      if (holdKey !== hold?.key) hold = holdKey ? { key: holdKey, since: Date.now() } : null
+      const holdIsOld = hold !== null && Date.now() - hold.since > QUESTION_SET_FAST_POLL_WINDOW_MS
+      const due = holdIsOld
+        ? ACTIVE_TASK_POLL_MS
+        : activeTaskPollDelayMs(task, typeof document !== 'undefined' && document.visibilityState === 'hidden')
       // The tick's own jitter is allowed for, so a FAST cadence still polls on every tick.
       if (Date.now() - lastPollAt < due - ACTIVE_TASK_FAST_POLL_MS / 2) return
       pollNow()

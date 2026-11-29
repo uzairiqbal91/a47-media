@@ -36,6 +36,7 @@ import {
   ChatPanel,
   ACTIVE_TASK_FAST_POLL_MS,
   ACTIVE_TASK_POLL_MS,
+  QUESTION_SET_FAST_POLL_WINDOW_MS,
   activeTaskPollDelayMs,
   awaitingQuestionSet,
 } from '../ChatPanel'
@@ -108,6 +109,16 @@ describe('ENG-2474 R1 — the hold is polled like work in progress', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(ACTIVE_TASK_FAST_POLL_MS + 50) })
     expect(await screen.findByText(QUESTION)).toBeInTheDocument()
     expect(screen.queryByText('Getting the questions ready…')).not.toBeInTheDocument()
+  })
+
+  it('a hold that outlasts its window (an expired set) goes back to the slow cadence', async () => {
+    activeTask = () => ({ task: parked(false) })
+    await openConversation()
+    expect(await screen.findByText('Getting the questions ready…')).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(QUESTION_SET_FAST_POLL_WINDOW_MS + ACTIVE_TASK_POLL_MS) })
+    const before = activeTaskCalls
+    await act(async () => { await vi.advanceTimersByTimeAsync(ACTIVE_TASK_FAST_POLL_MS * 3 + 50) })
+    expect(activeTaskCalls - before).toBeLessThanOrEqual(1)
   })
 
   it('PURE: only an ask_operator park with no set yet is fast', () => {
