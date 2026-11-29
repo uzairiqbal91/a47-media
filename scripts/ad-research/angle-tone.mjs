@@ -70,17 +70,29 @@ const client = (ref, key) => createClient(`https://${ref}.supabase.co`, key, { a
 const db = client(REFS[target], targetKey);
 const ledgerDb = client(REFS.staging, stagingKey);
 
-const { data: all, error: readErr } = await db
-  .from("ad_library_items")
-  .select("id, source, category, advertiser, searched_for, link, media_type, text, cta, length_seconds, storage_paths, labels, musicMeta:raw->musicMeta")
-  .order("pulled_at", { ascending: false });
-if (readErr) throw new Error(`read ad_library_items: ${readErr.message}`);
+/** Every row of a query, a page at a time: PostgREST stops at 1,000 rows a request. */
+async function readAll(what, query) {
+  const PAGE = 1000;
+  const rows = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await query().range(from, from + PAGE - 1);
+    if (error) throw new Error(`read ${what}: ${error.message}`);
+    rows.push(...data);
+    if (data.length < PAGE) return rows;
+  }
+}
 
-const { data: spentRows, error: ledgerErr } = await ledgerDb
-  .from("workspace_cost_ledger")
-  .select("cost_usd, units")
-  .eq("operation", OPERATION);
-if (ledgerErr) throw new Error(`read workspace_cost_ledger: ${ledgerErr.message}`);
+const all = await readAll("ad_library_items", () =>
+  db
+    .from("ad_library_items")
+    .select("id, source, category, advertiser, searched_for, link, media_type, text, cta, length_seconds, storage_paths, labels, musicMeta:raw->musicMeta")
+    .order("pulled_at", { ascending: false })
+    .order("id"),
+);
+
+const spentRows = await readAll("workspace_cost_ledger", () =>
+  ledgerDb.from("workspace_cost_ledger").select("cost_usd, units").eq("operation", OPERATION).order("id"),
+);
 const spentBefore = spentRows
   .filter((r) => (r.units?.target ?? "staging") === target)
   .reduce((n, r) => n + Number(r.cost_usd ?? 0), 0);
@@ -102,6 +114,8 @@ console.log(
 if (dryRun) process.exit(0);
 
 let spent = 0;
+// Estimates of the calls still running, so four workers can't all start on the last dollar.
+let inFlight = 0;
 async function ledger(externalId, costUsd, units) {
   const { error } = await ledgerDb.from("workspace_cost_ledger").insert({
     client_workspace_id: null,
@@ -167,13 +181,17 @@ await Promise.all(
   Array.from({ length: Math.min(4, todo.length) }, async () => {
     while (!stopped && next < todo.length) {
       const row = todo[next++];
-      if (spentBefore + spent + estimateOf(row) > maxUsd) {
+      const est = estimateOf(row);
+      if (spentBefore + spent + inFlight + est > maxUsd) {
         stopped = true;
         console.log(`  Stopped: $${(spentBefore + spent).toFixed(3)} spent, the next row would pass the $${maxUsd} cap.`);
         return;
       }
+      inFlight += est;
       try {
-        const { result, analysedFrom, cost } = await labelRow(row);
+        const { result, analysedFrom, cost } = await labelRow(row).finally(() => {
+          inFlight -= est;
+        });
         await saveLabels(row.id, result, { analysedFrom, model: MODEL_ID, at: new Date().toISOString() });
         done += 1;
         console.log(

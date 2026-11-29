@@ -617,7 +617,7 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
       { startSec: 0, endSec: 3, job: 'hook', camera: 'Eye level, close.', action: 'The finished result first, held up to the camera, {product} in frame beside it.', onScreen: '{hook}', cutdown: true },
       { startSec: 3, endSec: 6, job: 'demo', camera: 'Top-down, close.', action: 'Step one: hands use {product}, start to finish, slow enough to copy.', onScreen: 'Step one', cutdown: true },
       { startSec: 6, endSec: 9, job: 'demo', camera: 'Top-down, then a tight insert.', action: 'Step two: hands do the next thing, and the insert shows the detail that matters.', onScreen: 'Step two' },
-      { startSec: 9, endSec: 12, job: 'proof', camera: 'Top-down, close.', action: 'The last step: hands finish it, and the result from the opening is made again.', onScreen: '{claim|Step three}' },
+      { startSec: 9, endSec: 12, job: 'proof', camera: 'Top-down, close.', action: 'The last step: hands finish it, and the result from the opening is made again.', onScreen: 'Step three' },
       { startSec: 12, endSec: 15, job: 'cta', camera: 'Eye level, a slow push-in.', action: 'The finished result beside {product}, held still.', onScreen: '{offer}. {cta}', cutdown: true },
     ],
   },

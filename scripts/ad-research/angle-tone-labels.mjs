@@ -81,6 +81,8 @@ export function angleTonePrompt(row, { analysedFrom = "video" } = {}) {
 }
 
 const clamp01 = (v) => {
+  // null, "" and booleans would become 0 or 1: a missing confidence is refused, not guessed.
+  if (v == null || typeof v === "boolean" || (typeof v === "string" && !v.trim())) return null;
   const n = Number(v);
   return Number.isFinite(n) ? Math.round(Math.max(0, Math.min(1, n)) * 100) / 100 : null;
 };

@@ -64,6 +64,9 @@ describe('normaliseAngleTone', () => {
     expect(() => normaliseAngleTone({ ...reply, angle: 'haul' })).toThrow(/not one of the list/)
     expect(() => normaliseAngleTone({ ...reply, tone: 'edgy' })).toThrow(/not one of the list/)
     expect(() => normaliseAngleTone({ ...reply, toneConfidence: 'high' })).toThrow(/confidence/)
+    for (const missing of [null, undefined, '', true]) {
+      expect(() => normaliseAngleTone({ ...reply, angleConfidence: missing }), String(missing)).toThrow(/confidence/)
+    }
     expect(() => normaliseAngleTone({ ...reply, angleWhy: '  ' })).toThrow(/why/)
     expect(() => normaliseAngleTone(null)).toThrow(/no JSON/)
   })

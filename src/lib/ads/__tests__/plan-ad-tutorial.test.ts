@@ -36,9 +36,15 @@ describe('tutorial', () => {
     expect(video({ ...brief, durationSec: 20 }).beats.at(-1)?.endSec).toBe(20)
   })
 
-  it('takes a claim from the brief on the last step, and never writes one', () => {
-    const plan = video({ ...brief, claim: 'Made with arabica beans' })
-    expect(plan.captions.map((caption) => caption.text)).toContain('Made with arabica beans')
+  it('opens on the brief’s claim once, keeps every step caption, and never writes a claim', () => {
+    const plan = video({ ...brief, claim: 'Made with arabica beans', offer: 'Free shipping this week', cta: 'Shop now' })
+    expect(plan.captions.map((caption) => caption.text)).toEqual([
+      'Made with arabica beans',
+      'Step one',
+      'Step two',
+      'Step three',
+      'Free shipping this week. Shop now',
+    ])
     expect(plan.prompt).not.toMatch(/\{\w+(\|[^}]*)?\}/)
   })
 

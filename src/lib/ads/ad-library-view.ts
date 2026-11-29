@@ -71,10 +71,6 @@ export const AD_PAID_METRICS_NOTE: Record<string, string> = {
     'Views and click counts aren’t public for TikTok Creative Center ads, and TikTok gives no days running or versions for them. Shown instead: likes and the CTR TikTok publishes.',
 }
 
-export function isPaidSource(source: string): boolean {
-  return source in AD_PAID_METRICS_NOTE
-}
-
 export interface AdLibraryParams {
   type: AdType | null
   category: string | null
