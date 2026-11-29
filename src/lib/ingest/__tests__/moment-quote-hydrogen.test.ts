@@ -33,11 +33,12 @@ describe('pickMoment on Hydrogen (ENG-2476)', () => {
     expect(modelsOf(call)).toEqual([GEMINI_VIDEO_CUT_MODEL])
   })
 
-  it('keeps the transcript language: the prompt is unchanged and the quote comes back as said', async () => {
+  it('keeps the prompt that asks for the words as said, and keeps the thinking low on Hydrogen', async () => {
     const call = vi.fn(async () => reply(moment))
     const got = await pickMoment(LINES, STORY, { timeoutMs: 60_000, call: call as never })
     expect(got?.quote).toContain('menaikkan gaji minimum')
     expect(String((call.mock.calls[0] as unknown[])[0])).toContain('in its own language')
+    expect(((call.mock.calls[0] as unknown[])[2] as { reasoning?: unknown }).reasoning).toEqual({ effort: 'low' })
   })
 
   it('Hydrogen that cannot be served: asked of Argon once', async () => {
@@ -65,7 +66,7 @@ describe('pickMoment on Hydrogen (ENG-2476)', () => {
 
   it('no Argon ask without the time to finish it', async () => {
     const call = vi.fn().mockRejectedValue(dead)
-    expect(await pickMoment(LINES, STORY, { timeoutMs: 5_000, call: call as never })).toBeNull()
+    expect(await pickMoment(LINES, STORY, { timeoutMs: 20_000, call: call as never })).toBeNull()
     expect(modelsOf(call)).toEqual([GEMINI_VIDEO_CUT_MODEL])
   })
 })
@@ -90,6 +91,22 @@ describe('YouTube quote bank on Hydrogen (ENG-2476)', () => {
     warn.mockRestore()
     expect(modelsOf(call)).toEqual([GEMINI_VIDEO_CUT_MODEL, GEMINI_VIDEO_MODEL])
     expect(got.bank).toHaveLength(1)
+  })
+
+  it('once one part finds Hydrogen not served, the other parts go straight to Argon', async () => {
+    const long: TranscriptLine[] = Array.from({ length: 2400 }, (_, n) => ({ start: n * 6, end: n * 6 + 6, text: `baris ${n} kerajaan akan menaikkan gaji minimum kepada dua ribu ringgit` }))
+    const read = vi.fn(async () => ({ ok: true as const, lines: long }))
+    let first = true
+    const call = vi.fn(async (_s: string, _u: string, o: { model: string }) => {
+      if (o.model === GEMINI_VIDEO_CUT_MODEL && first) { first = false; throw dead }
+      if (o.model === GEMINI_VIDEO_CUT_MODEL) await new Promise((r) => setTimeout(r, 5))
+      return reply({ quotes: [] })
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await buildYouTubeQuoteBank('https://youtu.be/x', { ...opts, readTranscript: read as never, call: call as never })
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+    expect(modelsOf(call)).toContain(GEMINI_VIDEO_MODEL)
   })
 
   it('Argon failing too, or any other failure: an empty bank, never a loop', async () => {

@@ -164,9 +164,12 @@ export async function buildYouTubeQuoteBank(
     const parts = transcriptParts(read.lines)
     const perPart = Math.max(4, Math.ceil(QUOTE_BANK_MAX / parts.length) + 2)
     const call = options.call ?? callOpenRouterWithFinishReason
-    // ENG-2476 — read on Hydrogen (as the cuts, ENG-2464/2467). A part whose ask finds Hydrogen not
-    // served (no provider, as Neon on our organisation) is asked of Argon once, when there is time.
-    const askPart = async (part: readonly TranscriptLine[], i: number, model: string): Promise<unknown | null> => {
+    // ENG-2476 — read on Hydrogen (as the cuts, ENG-2464/2467). Should OpenRouter stop serving it (no
+    // provider, as Neon on our organisation), every ask from then on goes to Argon, and a part whose
+    // ask met it is asked of Argon once, when there is time.
+    let current = GEMINI_VIDEO_CUT_MODEL
+    const askPart = async (part: readonly TranscriptLine[], i: number): Promise<unknown | null> => {
+      const model = current
       try {
         const completion = await call(
           quoteBankSystem(perPart),
@@ -180,12 +183,12 @@ export async function buildYouTubeQuoteBank(
         return completion.finishReason === 'stop' ? parseAIResponse(completion.content) : null
       } catch (error) {
         if (model === GEMINI_VIDEO_MODEL || !isDeadModelPinError(error instanceof Error ? error.message : String(error))) return null
-        if (left() < 15_000) return null
-        console.warn(`[youtube-quote-bank] ${model} has no provider; asking ${GEMINI_VIDEO_MODEL} instead`)
-        return askPart(part, i, GEMINI_VIDEO_MODEL)
+        if (current !== GEMINI_VIDEO_MODEL) console.warn(`[youtube-quote-bank] ${model} has no provider; asking ${GEMINI_VIDEO_MODEL} instead`)
+        current = GEMINI_VIDEO_MODEL
+        return left() < 30_000 ? null : askPart(part, i)
       }
     }
-    const replies = await Promise.all(parts.map((part, i) => askPart(part, i, GEMINI_VIDEO_CUT_MODEL)))
+    const replies = await Promise.all(parts.map((part, i) => askPart(part, i)))
     const bank = readQuoteBank(replies, read.lines)
     return bank.length > 0 ? { bank } : { bank: [], reason: 'no quote held against the captions' }
   } catch (error) {

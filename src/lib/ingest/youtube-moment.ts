@@ -751,7 +751,10 @@ export async function pickMoment(lines: readonly TranscriptLine[], story: string
   for (;;) {
     try {
       const completion = await (options.call ?? callOpenRouterWithFinishReason)(ask.system, ask.user, {
-        model, temperature: 0, maxTokens: 1_500, responseFormat: { type: 'json_object' }, timeout: Math.max(10_000, Math.min(45_000, until - Date.now())), maxRetries: 1, tag: options.tag ?? 'styled.youtube-moment',
+        model, temperature: 0, maxTokens: 1_500, responseFormat: { type: 'json_object' },
+        // Hydrogen thinks by default: kept low, as every other Hydrogen ask, so 1,500 tokens hold the answer.
+        ...(model === GEMINI_VIDEO_CUT_MODEL ? { reasoning: { effort: 'low' as const } } : {}),
+        timeout: Math.max(10_000, Math.min(45_000, until - Date.now())), maxRetries: 1, tag: options.tag ?? 'styled.youtube-moment',
       })
       if (options.sink?.workspaceId) await recordOpenRouterCost(options.sink.service as SupabaseClient, { workspaceId: options.sink.workspaceId, actorUserId: options.sink.actorUserId, operation: options.operation ?? YOUTUBE_MOMENT_OPERATION, completion }).catch(() => undefined)
       return completion.finishReason === 'stop' ? readMoment(parseAIResponse(completion.content), lines) : null
@@ -764,8 +767,8 @@ export async function pickMoment(lines: readonly TranscriptLine[], story: string
   }
 }
 
-/** ENG-2476 — the time a re-ask of Argon needs, after Hydrogen could not be served. */
-const MOMENT_FALLBACK_NEEDS_MS = 15_000
+/** ENG-2476 — the time a re-ask of Argon needs, after Hydrogen could not be served (it had up to 45 s). */
+const MOMENT_FALLBACK_NEEDS_MS = 30_000
 
 /**
  * ENG-1878 — why no moment was found, and how much of a long transcript was read for it (the parts
