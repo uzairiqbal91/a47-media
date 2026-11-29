@@ -7,6 +7,7 @@ import {
   missedSlotNote,
   noteSlotWaiting,
   slotNoteAfterClaim,
+  CRON_CLAIM_GRACE_MS,
   waitingSlotNote,
 } from '@/lib/automation/slot-note'
 
@@ -70,8 +71,13 @@ describe('slot notes (ENG-2438)', () => {
   it('turns a waiting note into "started late" when that slot is claimed', () => {
     expect(slotNoteAfterClaim({ ...row, last_run_note: WAITING }, at('2026-11-26T22:31:50Z')))
       .toBe("Scheduled run for 06:15 on 27 Nov (Asia/Kuala_Lumpur) started late, at 06:31: the owner's access could not be checked.")
-    // A claim that lands just after the hour still explains itself.
-    expect(slotNoteAfterClaim({ ...row, last_run_note: WAITING }, at('2026-11-26T23:15:03Z'))).toContain('started late, at 07:15')
+    // The cron's claim that lands just after the hour still explains itself.
+    expect(slotNoteAfterClaim({ ...row, last_run_note: WAITING }, at('2026-11-26T23:15:03Z'), CRON_CLAIM_GRACE_MS)).toContain('started late, at 07:15')
+  })
+
+  it('a Run now after the window is an extra run, not the slot starting late (ENG-2475 review)', () => {
+    expect(slotNoteAfterClaim({ ...row, last_run_note: WAITING }, at('2026-11-26T23:18:00Z'))).toBeNull()
+    expect(slotNoteAfterClaim({ ...row, last_run_note: WAITING }, at('2026-11-26T23:15:03Z'))).toBeNull()
   })
 
   it("clears yesterday's waiting note on a Run now the next morning, before that day's slot (ENG-2475)", () => {

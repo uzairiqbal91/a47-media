@@ -21,7 +21,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getDueAutomations } from '@/lib/automation/scheduler'
-import { noteSlotWaiting, settleSlotNoteOnClaim } from '@/lib/automation/slot-note'
+import { CRON_CLAIM_GRACE_MS, noteSlotWaiting, settleSlotNoteOnClaim } from '@/lib/automation/slot-note'
 import { runWorkspaceAgentTurn, DEFAULT_AGENT_TURN_CAPS } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
@@ -202,7 +202,7 @@ export async function GET(request: NextRequest) {
         continue
       }
       // ENG-2438: a slot that waited says it started late, and why. Later skip notes overwrite this.
-      await settleSlotNoteOnClaim(client, automation, claimedAt)
+      await settleSlotNoteOnClaim(client, automation, claimedAt, CRON_CLAIM_GRACE_MS)
 
       if (ownerRefused) {
         console.warn(`[AutomationExecute] Pausing automation ${automation.id}: its owner is review-only`)

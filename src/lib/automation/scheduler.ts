@@ -141,12 +141,23 @@ type SlotState = ScheduleFields & {
  * began or in the hour before it (ENG-2475). A row created, edited, paused or resumed after the slot
  * waits for the next one, so resuming at 07:05 does not start the 06:15 run (an ad or story would
  * charge for it).
+ *
+ * A run in the hour before counts only if it came after the row's last change: an hourly run at 05:30
+ * before a switch to daily 06:15, or today's 06:15 run before the time was moved to 07:00, belongs to
+ * the old schedule and must not silently take the new slot. A claim counts even if its run then fails,
+ * as the cron's own claim does: a run that may have started something is never followed by a second
+ * paid run on its own (the failure says why on the card).
  */
 function slotStillOpen(automation: SlotState, slot: Date): boolean {
+  const slotAt = slot.getTime()
   const lastRun = automation.last_run_at ? Date.parse(automation.last_run_at) : NaN
-  if (Number.isFinite(lastRun) && lastRun >= slot.getTime() - RUN_BEFORE_SLOT_COUNTS_MS) return false
   const changedAt = Date.parse(automation.updated_at || automation.created_at || '')
-  if (Number.isFinite(changedAt) && changedAt >= slot.getTime()) return false
+  if (Number.isFinite(lastRun)) {
+    if (lastRun >= slotAt) return false
+    const ranForThisSchedule = !Number.isFinite(changedAt) || lastRun >= changedAt
+    if (lastRun >= slotAt - RUN_BEFORE_SLOT_COUNTS_MS && ranForThisSchedule) return false
+  }
+  if (Number.isFinite(changedAt) && changedAt >= slotAt) return false
   return true
 }
 
