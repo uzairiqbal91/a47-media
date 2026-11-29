@@ -396,6 +396,7 @@ export async function GET(request: NextRequest) {
           instruction,
           serviceClient: client,
           automationId: automation.id,
+          startedBy: { via: 'schedule' },
           evergreenBeat: isEvergreenBeat(automation.selection_criteria),
           variety: isVariety(automation.selection_criteria),
         })

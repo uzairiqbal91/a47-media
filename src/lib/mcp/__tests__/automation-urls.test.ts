@@ -141,6 +141,8 @@ describe('automation tool links', () => {
       expect(textOf(reply)).toContain(pageUrl)
     }
     expect(textOf(ran)).toContain(`https://stg.a47media.com/dashboard/library?item=${GEN}`)
+    // ENG-2451: the run is kept as started from MCP, by this caller.
+    expect(prepareAutomationRun).toHaveBeenCalledWith(expect.objectContaining({ userId: actor.publisherId, startedVia: 'mcp' }))
     expect(textOf(result)).toContain('result_url')
   })
 
