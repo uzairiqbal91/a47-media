@@ -752,7 +752,7 @@ describe('/mission-control/ads/review (ENG-1891)', () => {
       mocks.videos.value = [testVideo()]
       const result = await saveAdReview({ status: 'idle' }, form({ videoId: VIDEO_ID, verdict: 'keep', stopScrolling: 'yes', comment: 'Love the pour' }))
       await flushAfter()
-      expect(result).toEqual({ status: 'saved', note: 'This ad is now a good example for this brand. Its next ad plans and Enhance see it for 30 days.' })
+      expect(result).toEqual({ status: 'saved', note: 'This ad is now a good example for this brand’s video ad plans and Enhance, for 30 days (the newest 5 are used).' })
       expect(mocks.recordRejectionLearning).not.toHaveBeenCalled()
     })
 

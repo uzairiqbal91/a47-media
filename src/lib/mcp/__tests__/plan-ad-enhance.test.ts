@@ -316,12 +316,13 @@ describe('enhancePlanForPublisher', () => {
       expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', lessonIds: [] } })
     })
 
-    it('ENG-2099: gives the enhancer that brand’s good examples after its lessons, never another brand’s, and returns their ids', async () => {
+    it('ENG-2099: gives a staff caller’s enhancer that brand’s good examples after its lessons, never another brand’s, and returns their ids', async () => {
+      mocks.actor.mockResolvedValue({ ok: true, via: 'staff' })
       const call = vi.fn(async () => GOOD)
       const outcome = await confirm('user-1', call, 'ws-brand')
       expect(mocks.examples).toHaveBeenCalledWith(expect.anything(), 'ws-brand')
       const prompt = userPromptOf(call)
-      expect(prompt.indexOf('What worked in this brand')).toBeGreaterThan(prompt.indexOf('Client corrections'))
+      expect(prompt.indexOf('Good examples: what worked in this brand')).toBeGreaterThan(prompt.indexOf('Client corrections'))
       expect(prompt).toContain('- A motion ad. Reviewer: The slow pour sells it.')
       // The hook is another ad's words: never given to Enhance.
       expect(prompt).not.toContain('Your morning, poured cold')
@@ -329,15 +330,18 @@ describe('enhancePlanForPublisher', () => {
       expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', exampleIds: ['r-a'] } })
     })
 
-    it('ENG-2099: reads no examples without a brand workspace, and a failed read enhances without them', async () => {
+    it('ENG-2099: reads no examples without a brand workspace or for an owner who is not staff, and a failed read enhances without them', async () => {
       const call = vi.fn(async () => GOOD)
       const own = await confirm('user-1', call)
+      const owner = await confirm('user-1', call, 'ws-brand')
       expect(mocks.examples).not.toHaveBeenCalled()
-      expect(own.ok && own.enhanced.exampleIds).toBeUndefined()
+      expect(own.ok && own.enhanced.exampleIds).toEqual([])
+      expect(owner.ok && owner.enhanced.exampleIds).toEqual([])
+      mocks.actor.mockResolvedValue({ ok: true, via: 'staff' })
       mocks.examples.mockRejectedValueOnce(new Error('down'))
       const call2 = vi.fn(async () => GOOD)
       const outcome = await confirm('user-1', call2, 'ws-brand')
-      expect(userPromptOf(call2)).not.toContain('What worked in this brand')
+      expect(userPromptOf(call2)).not.toContain('Good examples:')
       expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', lessonIds: ['l-zoom', 'l-hands'] } })
     })
 

@@ -5,7 +5,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { planAd, type AdImagePlan, type AdPlan } from '@/lib/ads/plan-ad'
 import type { WorkspaceLesson } from '@/lib/learning/types'
 import type { AdGoodExample } from '@/lib/ads/ad-good-examples'
-import { applyAdLessonsToPlan, PLAN_AD_EXAMPLES_NOTE, PLAN_AD_LESSONS_NOTE, planWithAdLessons } from '../plan-ad-lessons'
+import {
+  applyAdExamplesToPlan,
+  applyAdLessonsToPlan,
+  PLAN_AD_EXAMPLES_NOTE,
+  PLAN_AD_LESSONS_NOTE,
+  planWithAdLessons,
+  withNoteBeforeLessons,
+} from '../plan-ad-lessons'
 
 const service = {} as SupabaseClient
 
@@ -140,8 +147,10 @@ describe('good examples (ENG-2099)', () => {
   }
   const loadExamples = vi.fn(async (_client: SupabaseClient, workspaceId: string) => byBrand[workspaceId] ?? [])
 
+  const staff = vi.fn(async () => ({ ok: true, via: 'staff' }) as never)
+
   it('lists the brand’s examples after its lessons, and returns their ids', async () => {
-    const out = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: owner, loadLessons: loadOk, loadExamples })
+    const out = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: staff, loadLessons: loadOk, loadExamples })
     expect(loadExamples).toHaveBeenCalledWith(service, 'ws-brand')
     const notes = out.notes
     expect(notes.indexOf(PLAN_AD_LESSONS_NOTE)).toBeGreaterThan(-1)
@@ -150,6 +159,27 @@ describe('good examples (ENG-2099)', () => {
     expect(notes).toContain('- motion template, hook: Your morning, poured cold. Reviewer: The pour sells it.')
     expect('exampleIds' in out && out.exampleIds).toEqual(['r-a'])
     expect('lessonIds' in out && out.lessonIds).toEqual(['l-hook', 'l-emoji'])
+  })
+
+  it('a brand owner who is not staff sees the examples without the staff reviewer’s words', async () => {
+    const out = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: owner, loadLessons: loadOk, loadExamples })
+    expect(out.notes).toContain('- motion template, hook: Your morning, poured cold.')
+    expect(out.notes.join('\n')).not.toMatch(/Reviewer:|pour sells it/)
+  })
+
+  it('the brand’s caption bans apply to the example’s words', async () => {
+    const loud = vi.fn(async () => [example('r-loud', 'Cold brew that hits different! ☕')])
+    const out = await planWithAdLessons(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: staff, loadLessons: loadOk, loadExamples: loud })
+    const line = out.notes.find((note) => note.startsWith('- motion template'))
+    expect(line).toBe('- motion template, hook: Cold brew that hits different. Reviewer: The pour sells it.')
+  })
+
+  it('a note added afterwards goes before the lessons and examples', () => {
+    const plan = applyAdExamplesToPlan(applyAdLessonsToPlan(videoPlan(), { texts: ['Open on the product.'], ids: ['l'], bans: [] }), [example('r-a', 'Hi')])
+    const out = withNoteBeforeLessons(plan, 'PHOTO NOTE')
+    expect(out.notes.indexOf('PHOTO NOTE')).toBe(out.notes.indexOf(PLAN_AD_LESSONS_NOTE) - 1)
+    const bare = withNoteBeforeLessons(videoPlan(), 'PHOTO NOTE')
+    expect(bare.notes.at(-1)).toBe('PHOTO NOTE')
   })
 
   it('no brand sees another brand’s examples', async () => {

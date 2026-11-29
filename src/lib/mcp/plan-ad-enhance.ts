@@ -95,7 +95,7 @@ async function workspaceVideoLessons(service: SupabaseClient, workspaceId: strin
   }
 }
 
-/** ENG-2099 — the brand's good examples for Enhance, after its lessons. A failed read gives none. */
+/** ENG-2099 — the brand's good examples for Enhance, after its lessons (staff callers only). A failed read gives none. */
 async function workspaceGoodExamples(service: SupabaseClient, workspaceId: string) {
   const examples = await loadAdGoodExamples(service, workspaceId).catch(() => [])
   return { texts: examples.map(goodExampleForEnhance), ids: examples.map((example) => example.id) }
@@ -173,15 +173,19 @@ export async function enhancePlanForPublisher(
       lost,
       brandLook: null,
       lessonIds: [],
+      exampleIds: [],
       usage: { quotedCents: PLAN_AD_ENHANCE_QUOTE_CENTS, chargedCents, note },
     },
   })
 
+  // ENG-2099 — good examples carry staff reviewers' words (Ad review is staff only), so only staff get them.
+  let staffCaller = false
   if (requestedWorkspaceId) {
     const actor = await resolveWorkspaceActor(requestedWorkspaceId, publisherId, (await createServiceClient()) as SupabaseClient)
     if (!actor.ok || (actor.via !== 'owner' && actor.via !== 'staff')) {
       return { ok: false, message: PLAN_AD_WORKSPACE_REFUSAL }
     }
+    staffCaller = actor.via === 'staff'
   }
 
   if (previewVendorsMustMock()) return planOnly(['enhancing is off on preview deployments'], 0, 'Nothing was charged.')
@@ -264,7 +268,7 @@ export async function enhancePlanForPublisher(
       const brandWorkspaceId = requestedWorkspaceId ?? (await findPersonalWorkspaceId(service, publisherId).catch(() => null))
       const brand = brandWorkspaceId ? await loadAdReviewBrand(service, brandWorkspaceId).catch(() => null) : null
       const lessons = requestedWorkspaceId ? await workspaceVideoLessons(service, requestedWorkspaceId) : undefined
-      const examples = requestedWorkspaceId ? await workspaceGoodExamples(service, requestedWorkspaceId) : undefined
+      const examples = requestedWorkspaceId && staffCaller ? await workspaceGoodExamples(service, requestedWorkspaceId) : undefined
       return enhanceAdPrompt(
         { prompt: plan.prompt, durationSec: plan.durationSec, generateAudio: plan.startVideo.generateAudio, product: product.trim(), brand, lessons, examples },
         call,

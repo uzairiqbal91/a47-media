@@ -148,12 +148,22 @@ const DOUBLE_QUOTES = /["“”„‟«»]/g
 const plain = (text: string) => text.replace(DOUBLE_QUOTES, "'").replace(/\s+/g, ' ').trim()
 const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`)
 
-/** One example as a `plan_ad` note line: the template, the hook and what the reviewer said. */
-export function goodExampleForPlan(example: AdGoodExample): string {
+/**
+ * One example as a `plan_ad` note line: the template, the hook and, for a staff caller, what the
+ * reviewer said. Ad review is staff only, so a brand owner who is not staff never sees the comment.
+ * `clean` applies the brand's caption bans (emoji, hashtags, exclamation marks) to the words shown.
+ */
+export function goodExampleForPlan(
+  example: AdGoodExample,
+  options: { withComment?: boolean; clean?: (text: string) => string } = {},
+): string {
+  const clean = options.clean ?? ((text: string) => text)
+  const hook = clean(plain(example.hook))
+  const comment = options.withComment === false ? '' : clean(plain(example.comment))
   const parts = [
     example.template ? `${example.template} template` : 'An ad',
-    example.hook ? `, hook: ${sentence(plain(example.hook))}` : '.',
-    example.comment ? ` Reviewer: ${sentence(plain(example.comment))}` : '',
+    hook ? `, hook: ${sentence(hook)}` : '.',
+    comment ? ` Reviewer: ${sentence(comment)}` : '',
   ]
   return boundLessonText(parts.join(''), EXAMPLE_TEXT_MAX)
 }

@@ -17,7 +17,7 @@ export type SaveAdReviewState =
 const LESSON_QUEUED_NOTE = 'This comment will also become a lesson for this brand.'
 const LESSON_FAILED_NOTE = 'Its comment could not be turned into a lesson.'
 /** ENG-2099 — a Keep with a yes is a good example for the brand. It makes no lesson. */
-const GOOD_EXAMPLE_NOTE = 'This ad is now a good example for this brand. Its next ad plans and Enhance see it for 30 days.'
+const GOOD_EXAMPLE_NOTE = 'This ad is now a good example for this brand’s video ad plans and Enhance, for 30 days (the newest 5 are used).'
 
 /** What the lesson distiller is shown of the rejected video. */
 function adVideoPiece(video: { brand_category: string; template: string; hook: string }) {

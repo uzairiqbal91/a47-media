@@ -86,14 +86,33 @@ export function applyAdLessonsToPlan(
   }
 }
 
-/** Pure: the plan with the brand's good examples listed after everything else in its notes. */
-export function applyAdExamplesToPlan<P extends AdPlan>(plan: P, examples: readonly AdGoodExample[]): P & { exampleIds?: string[] } {
+/**
+ * Pure: the plan with the brand's good examples listed after its lessons. The reviewer's comment is
+ * shown to staff only (`withComment`), and the brand's caption bans apply to the example's words.
+ */
+export function applyAdExamplesToPlan<P extends AdPlan>(
+  plan: P,
+  examples: readonly AdGoodExample[],
+  options: { withComment: boolean; bans?: readonly LessonBan[] } = { withComment: true },
+): P & { exampleIds?: string[] } {
   if (examples.length === 0) return plan
+  const bans = options.bans ?? []
+  const clean = (text: string) => stripBans(text, bans)
   return {
     ...plan,
-    notes: [...plan.notes, PLAN_AD_EXAMPLES_NOTE, ...examples.map((example) => `- ${goodExampleForPlan(example)}`)],
+    notes: [...plan.notes, PLAN_AD_EXAMPLES_NOTE, ...examples.map((example) => `- ${goodExampleForPlan(example, { withComment: options.withComment, clean })}`)],
     exampleIds: examples.map((example) => example.id),
   }
+}
+
+/**
+ * A note added after the lessons were applied (the route's product-photo note) goes BEFORE the
+ * lessons and examples, so it never reads as one of them.
+ */
+export function withNoteBeforeLessons<P extends { notes: string[] }>(plan: P, note: string): P {
+  const at = plan.notes.findIndex((line) => line === PLAN_AD_LESSONS_NOTE || line === PLAN_AD_EXAMPLES_NOTE)
+  if (at === -1) return { ...plan, notes: [...plan.notes, note] }
+  return { ...plan, notes: [...plan.notes.slice(0, at), note, ...plan.notes.slice(at)] }
 }
 
 export interface PlanAdLessonsDeps {
@@ -126,8 +145,10 @@ export async function planWithAdLessons(
       (deps.loadExamples ?? loadAdGoodExamples)(service, workspaceId).catch(() => [] as AdGoodExample[]),
     ])
     if (!load.ok) console.error('[plan_ad] ad lessons read failed, planning without them:', { workspaceId, error: load.error })
-    const lessoned = load.ok ? applyAdLessonsToPlan(plan, adPlanLessonsFor(load.lessons), deps.replan) : plan
-    return applyAdExamplesToPlan(lessoned, examples)
+    const picked = load.ok ? adPlanLessonsFor(load.lessons) : null
+    const lessoned = picked ? applyAdLessonsToPlan(plan, picked, deps.replan) : plan
+    // Ad review is staff only: a brand owner who is not staff sees the examples without the reviewer's words.
+    return applyAdExamplesToPlan(lessoned, examples, { withComment: actor.via === 'staff', bans: picked?.bans ?? [] })
   } catch (error) {
     console.error('[plan_ad] ad lessons threw, planning without them:', error instanceof Error ? error.message : 'unknown')
     return plan

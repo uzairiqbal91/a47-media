@@ -92,7 +92,7 @@ import { findBrandProductPhoto, planWithBrandProductPhoto } from '@/lib/mcp/bran
 import { startImageForBrand } from '@/lib/mcp/start-brand-image'
 import { BRAND_IMAGE_LINE, imageBrandFields } from '@/lib/mcp/brand-images'
 import { enhancePlanForPublisher, PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
-import { planWithAdLessons } from '@/lib/mcp/plan-ad-lessons'
+import { planWithAdLessons, withNoteBeforeLessons } from '@/lib/mcp/plan-ad-lessons'
 import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-personal-brand'
 import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 import { pickBrandWhenNoneNamed } from '@/lib/mcp/pick-brand'
@@ -401,7 +401,8 @@ const handler = createMcpHandler(
               },
             })
           : result.plan
-        const noted = photo.note ? { ...lessoned, notes: [...lessoned.notes, photo.note] } : lessoned
+        // ENG-2099: the photo note goes before the lessons and good examples, so it never reads as one of them.
+        const noted = photo.note ? withNoteBeforeLessons(lessoned, photo.note) : lessoned
         const plan = pickedBrand ? { ...noted, notes: [`For ${pickedBrand}.`, ...noted.notes] } : noted
         if (plan.medium === 'image') {
           if (wantStills) return { isError: true as const, content: [{ type: 'text' as const, text: STILLS_REEL_ONLY }] }
