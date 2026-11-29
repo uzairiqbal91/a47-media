@@ -218,7 +218,7 @@ describe('ChatPanel durable workflow integration', () => {
     })))
     // ENG-507 — the hidden live region repeats the reply for screen readers; read the visible transcript.
     expect(await within(screen.getByTestId('chat-transcript')).findByText(/Durable hello/)).toBeInTheDocument()
-    // … and the live region reads the finished reply out exactly once.
+    // … and the one live region reads the finished reply out once (a repeat would add the no-break space).
     const announcements = await screen.findAllByText(/^Agent replied:/)
     expect(announcements).toHaveLength(1)
     expect(announcements[0]).toHaveAttribute('aria-live', 'polite')

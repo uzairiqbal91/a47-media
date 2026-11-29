@@ -255,6 +255,9 @@ describe('workspace shell — sizes to the VISIBLE viewport (ENG-439 U1 / R23)',
     // opposite of the overflow R23 exists to remove.
     expect(source).toMatch(WORKSPACE_PAGE_COLUMN)
     expect(source).not.toMatch(/className="[^"]*--mobile-tab-bar-h/)
+    // ENG-507 — and no second `<main>` inside the shell's: the shell's own holds the tabs, the chat and
+    // this column. A JSX tag starts its line; the comments that name `<main>` do not.
+    expect(source).not.toMatch(/^\s*<main\b/m)
   })
 
   it('does not let the shell reserve the bar a second time (ENG-1486)', () => {
