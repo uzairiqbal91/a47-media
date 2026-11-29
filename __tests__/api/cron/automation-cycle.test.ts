@@ -294,6 +294,8 @@ describe('automation cron cycle', () => {
       due.rows = [postRow()]
       await send()
       expect(runWorkspaceAgentTurn).toHaveBeenCalledOnce()
+      // ENG-2451: a cron run is kept as scheduled.
+      expect(runWorkspaceAgentTurn).toHaveBeenCalledWith(expect.objectContaining({ startedBy: { via: 'schedule' } }))
       expect(pauseRefusedAutomation).not.toHaveBeenCalled()
     })
 

@@ -9,6 +9,7 @@ import { currentRunNote, isSlotNote, missedSlotNote, settleSlotNoteOnClaim, type
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { ownerMayRun } from '@/lib/automation/owner-may-run'
 import { runWorkspaceAgentTurn, type AgentTurnOutcome } from '@/lib/automation/agent-runner'
+import { readStartedBy, startedByLabel } from '@/lib/automation/started-by'
 import { readDraftIdForAgentTask } from '@/lib/automation/finish-notify'
 import {
   automationPageUrl,
@@ -1003,6 +1004,8 @@ export async function prepareAutomationRun(input: {
   workspaceId?: string
   /** Required on every manual ad run. A matching stored price is not a yes. */
   confirmSpend?: boolean
+  /** ENG-2451: how this run was started, kept on its task. The website's button is Run now. */
+  startedVia?: 'run_now' | 'mcp'
 }): Promise<PreparedAutomationRun> {
   const auth = await authorizeAutomationById(input.automationId, input.userId, { requireOnboarded: true })
   if (!auth.ok) return { ok: false, response: auth.response }
@@ -1286,6 +1289,7 @@ export async function prepareAutomationRun(input: {
           instruction,
           serviceClient,
           automationId,
+          startedBy: { via: input.startedVia ?? 'run_now', userId: input.userId },
           ...(runOnA47ConfirmedBy ? { runOnA47ConfirmedBy } : {}),
           evergreenBeat: isEvergreenBeat(criteria),
           variety: isVariety(criteria),
@@ -1313,6 +1317,8 @@ export type AutomationRunView = AutomationSummary & {
     status: string
     error_code: string | null
     draft_id: string | null
+    /** ENG-2451: "Scheduled", "Run now by …" or "MCP run_automation by …". Absent on runs before it was kept. */
+    started_by?: string
   } | null
   /** ENG-2094: set when a post run finished without saving a draft, so "completed" is never read as success. */
   note?: string
@@ -1385,7 +1391,7 @@ export async function readAutomationResult(input: {
 
   const { data: task } = await auth.client
     .from('agent_tasks')
-    .select('id, status, last_error_code, created_at, output')
+    .select('id, status, last_error_code, created_at, output, started_by:input->startedBy')
     .eq('workspace_id', input.workspaceId)
     .eq('trigger_type', 'automation')
     .eq('input->>automationId', input.automationId)
@@ -1393,7 +1399,9 @@ export async function readAutomationResult(input: {
     .limit(1)
     .maybeSingle()
 
-  const taskRow = task as { id?: string; status?: string; last_error_code?: string | null; created_at?: string; output?: unknown } | null
+  const taskRow = task as { id?: string; status?: string; last_error_code?: string | null; created_at?: string; output?: unknown; started_by?: unknown } | null
+  const startedBy = readStartedBy(taskRow?.started_by)
+  const startedByText = startedBy ? await startedByLabel(auth.client, startedBy) : null
   // ENG-2094: a failed draft lookup is not "no draft"; only an answered lookup may say none was saved.
   const draftRead = taskRow?.id ? await readDraftIdForAgentTask(auth.client, taskRow.id) : { ok: true as const, draftId: null }
   const draftId = draftRead.ok ? draftRead.draftId : null
@@ -1425,6 +1433,7 @@ export async function readAutomationResult(input: {
           status: typeof taskRow.status === 'string' ? taskRow.status : '',
           error_code: typeof taskRow.last_error_code === 'string' ? taskRow.last_error_code : noDraft ? NO_DRAFT_ERROR_CODE : null,
           draft_id: draftId,
+          ...(startedByText ? { started_by: startedByText } : {}),
         }
       : null,
   }

@@ -172,6 +172,32 @@ describe('runWorkspaceAgentTurn', () => {
     ]))
   })
 
+  it('ENG-2451: stores how the run was started with the automation id', async () => {
+    for (const startedBy of [{ via: 'schedule' as const }, { via: 'run_now' as const, userId: OWNER }, { via: 'mcp' as const, userId: REQUEST }]) {
+      actorOk()
+      const c = client()
+      await runWorkspaceAgentTurn({
+        workspaceId: WS,
+        ownerUserId: OWNER,
+        instruction: 'write a roundup',
+        serviceClient: c.value,
+        automationId: '99999999-9999-4999-8999-999999999999',
+        startedBy,
+        dispatchTask: vi.fn().mockResolvedValue({ taskId: TASK, started: true, won: true }),
+      })
+      expect(c.updates).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          input: {
+            instruction: 'write a roundup',
+            timezone: 'Asia/Dubai',
+            automationId: '99999999-9999-4999-8999-999999999999',
+            startedBy,
+          },
+        }),
+      ]))
+    }
+  })
+
   it('does not replace the task input when the read fails or comes back empty', async () => {
     for (const read of [
       { data: null, error: { message: 'pooler down' } },
