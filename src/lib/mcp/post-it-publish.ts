@@ -50,11 +50,16 @@ async function publishOutput(input: {
   // refused post never flips the piece to approved even for a moment. Off: the stamp-first order below.
   const approveAfterChecks = postItApprovesAfterChecks()
   let stamped = false
+  // Only a piece still waiting can get our approval; one already approved (by anyone) is never ours to undo.
+  const waitingBefore = approveAfterChecks ? await isWaiting(input.service, input.post.id) : false
   if (!approveAfterChecks) {
     const pictures = await picturesWait(input.service, input.post.id)
     if (pictures) return settleVendorPost({ submitted: 'refused', refusal: pictures })
     stamped = await stampApproved(input.service, input.post.id, input.actorUserId)
   }
+  // ENG-2489 — a thrown error after the publisher wrote our approval would leave the piece approved with
+  // nothing posted. On a throw, put back an approval of ours (the revert only touches a row still approved
+  // by this person) and rethrow.
   const result = await publishContentOutputHeadless(input.service, {
     contentOutputId: input.post.id,
     workspaceId: input.workspaceId,
@@ -70,6 +75,9 @@ async function publishOutput(input: {
     // Every other piece posts the caption the preview read with the publisher's own reader.
     // ENG-2325 — refused when that is no longer the caption it would post.
     ...(input.post.captionFromAd ? { captionOverride: input.post.caption } : { expectedCaption: input.post.caption }),
+  }).catch(async (error: unknown) => {
+    if (stamped || waitingBefore) await revertApproval(input.service, input.post.id, input.actorUserId)
+    throw error
   })
   if (!result.ok && result.submitted !== 'unknown' && result.refusal.code !== 'already_in_flight') {
     if (stamped || result.approvalStamped) await revertApproval(input.service, input.post.id, input.actorUserId)
@@ -190,6 +198,13 @@ async function picturesWait(service: SupabaseClient, postId: string): Promise<st
   const { data, error } = await service.from('content_outputs').select('hero_image').eq('id', postId).maybeSingle()
   if (error) throw new Error(error.message)
   return articlePicturesRefusal((data as { hero_image?: unknown } | null)?.hero_image, 'publish')
+}
+
+async function isWaiting(service: SupabaseClient, postId: string): Promise<boolean> {
+  const { data, error } = await service.from('content_outputs').select('review_status').eq('id', postId).maybeSingle()
+  if (error) throw new Error(error.message)
+  const status = (data as { review_status?: string | null } | null)?.review_status
+  return status === 'draft' || status === 'pending_review'
 }
 
 async function stampApproved(service: SupabaseClient, postId: string, actorUserId: string): Promise<boolean> {

@@ -94,6 +94,24 @@ describe('switch on: the publisher approves after its checks', () => {
     }
   })
 
+  it('puts our approval back when the publisher throws after writing it, and rethrows', async () => {
+    const store = db()
+    headless.mockImplementationOnce(async () => {
+      Object.assign(store.tables.content_outputs![0]!, { review_status: 'approved', reviewed_by: STAFF })
+      throw new Error('connection reset')
+    })
+    await expect(run(store.client)).rejects.toThrow('connection reset')
+    expect(store.tables.content_outputs![0]).toMatchObject({ review_status: 'pending_review', reviewed_by: null })
+  })
+
+  it('never undoes an approval the same person gave before post_it, even when the publisher throws', async () => {
+    const store = db('approved')
+    Object.assign(store.tables.content_outputs![0]!, { reviewed_by: STAFF })
+    headless.mockRejectedValueOnce(new Error('connection reset'))
+    await expect(run(store.client)).rejects.toThrow('connection reset')
+    expect(store.tables.content_outputs![0]).toMatchObject({ review_status: 'approved', reviewed_by: STAFF })
+  })
+
   it('leaves alone an approval the publisher did not write', async () => {
     const store = db('approved')
     Object.assign(store.tables.content_outputs![0]!, { reviewed_by: STAFF })
