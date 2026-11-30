@@ -108,28 +108,6 @@ export async function executeWordPressPublish(
       return NextResponse.json({ error: 'This output has no text content to publish.' }, { status: 400 })
     }
 
-    // Source-verification gate (U7 / #provenance / AE9): keyed off the server-managed `content_class`
-    // (with the NULL grandfather), NOT research_derived + source-array length. A `factual` piece must
-    // carry attachable sources or it is refused BEFORE the claim check / any WordPress call;
-    // `factual_unverified` and a post-migration NULL are blocked outright. A fabricated "Sources:" line
-    // in the body cannot satisfy the gate — the check is on the class + persisted sources, not text.
-    const gateReason = sourcesGateReason(details)
-    if (gateReason) {
-      // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes this response.
-      await recordPublishRefusal(service, {
-        surface: 'wordpress',
-        gate: 'sources',
-        reason: gateReason,
-        contentOutputId: details.id,
-        workspaceId,
-        contentClass: details.content_class,
-      })
-      return NextResponse.json(
-        { error: `Cannot publish: ${gateReason}.`, code: 'sources_required' },
-        { status: 422 },
-      )
-    }
-
     // Editorial approval gate. This route is workspace-EXCLUSIVE (it refuses NULL
     // client_workspace_id above) and publishes the article body to the CLIENT's own
     // live site, from the same PublishDialog that offers the social buttons — so of
@@ -153,6 +131,30 @@ export async function executeWordPressPublish(
     })
     if (!gates.ok) {
       return NextResponse.json(gates.http?.body ?? { error: gates.refusal.reason }, { status: gates.http?.status ?? 400 })
+    }
+
+    // ENG-2486 — AFTER the free content checks, as in `preparePublish` (ENG-536): a draft is told to
+    // get approved, not to regenerate, and writes no `publish_refusals` row for a gate it never reached.
+    // Source-verification gate (U7 / #provenance / AE9): keyed off the server-managed `content_class`
+    // (with the NULL grandfather), NOT research_derived + source-array length. A `factual` piece must
+    // carry attachable sources or it is refused BEFORE the claim check / any WordPress call;
+    // `factual_unverified` and a post-migration NULL are blocked outright. A fabricated "Sources:" line
+    // in the body cannot satisfy the gate — the check is on the class + persisted sources, not text.
+    const gateReason = sourcesGateReason(details)
+    if (gateReason) {
+      // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes this response.
+      await recordPublishRefusal(service, {
+        surface: 'wordpress',
+        gate: 'sources',
+        reason: gateReason,
+        contentOutputId: details.id,
+        workspaceId,
+        contentClass: details.content_class,
+      })
+      return NextResponse.json(
+        { error: `Cannot publish: ${gateReason}.`, code: 'sources_required' },
+        { status: 422 },
+      )
     }
 
     // Publish-time claim check (U8 / AE7): this route ships the FULL article body to a live blog, so

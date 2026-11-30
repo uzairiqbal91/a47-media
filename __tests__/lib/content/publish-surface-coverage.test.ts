@@ -681,8 +681,8 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) {
-        if (entry.name !== '__tests__') out.push(...walkLibrary(full))
-      } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+        if (!['__tests__', '__mocks__', '__fixtures__'].includes(entry.name)) out.push(...walkLibrary(full))
+      } else if (/\.tsx?$/.test(entry.name) && !/\.(test|spec)\.tsx?$/.test(entry.name)) {
         out.push(full)
       }
     }

@@ -273,6 +273,27 @@ describe('POST /api/social/wordpress/publish — ENG-2486 the shared content che
     expect(checkClaims).not.toHaveBeenCalled()
   })
 
+  it('tells an unapproved draft with no sources to get approved first, and records no sources refusal', async () => {
+    serve({ ...OUTPUT, content_class: 'factual', research_derived: true, sources: [] })
+    vi.mocked(blockedByApprovalGate).mockResolvedValueOnce({ blocked: 'approve first', exemptedAsRegulated: false })
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).code).toBe('not_approved')
+    expect(recordPublishRefusal).not.toHaveBeenCalled()
+  })
+
+  it('still refuses an approved factual piece with no sources (422), recording it', async () => {
+    serve({ ...OUTPUT, content_class: 'factual', research_derived: true, sources: [] })
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(422)
+    expect((await res.json()).code).toBe('sources_required')
+    expect(recordPublishRefusal).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ gate: 'sources' }))
+  })
+
   it('records a claim-check refusal, as the social publishers do', async () => {
     const { client } = serve(OUTPUT)
     vi.mocked(checkClaims).mockResolvedValueOnce({ ok: false, reason: 'misattributes the quote', overridable: false } as never)
