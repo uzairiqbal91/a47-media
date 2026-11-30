@@ -251,8 +251,8 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
   if (!row) notFound()
   const latestReview = reviews[0] ?? null
   const approval = approvalOf(latestReview, breakdown?.updatedAt ?? null)
-  const whatToKeep = asStrings(deep?.breakdown.whatToKeep)
-  const brief = breakdown ? approvedBrief(breakdown.recipe, latestReview, breakdown.updatedAt, whatToKeep) : null
+  const deepKeep = deep ? { whatToKeep: asStrings(deep.breakdown.whatToKeep), updatedAt: deep.updatedAt } : null
+  const brief = breakdown ? approvedBrief(breakdown.recipe, latestReview, breakdown.updatedAt, deepKeep) : null
   const frameUrls = breakdown ? await signRecipeFrames(service, breakdown.recipe) : new Map<string, string>()
 
   // Medians come from the whole library, so the detail shows the same score as the list.

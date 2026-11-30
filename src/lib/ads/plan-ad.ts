@@ -8,6 +8,7 @@
  * the template's beat timings, as long as they keep the same rules. Without `shots` nothing changes.
  */
 
+import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import {
   AD_CUTDOWN_UNDER,
   AD_DURATION_DEFAULT,
@@ -170,23 +171,35 @@ export function cleanAdMusic(value: string | null | undefined): string {
 /** ENG-2484: the most "keep" lines a plan takes, and the longest one. */
 export const AD_KEEP_MAX_LINES = 5
 export const AD_KEEP_MAX_CHARS = 200
+/** The prompt's limit (start_video, the enhancer and the plan tests all hold to it). Keep lines fit in what is left. */
+const AD_PROMPT_MAX_CHARS = AI_VIDEO_MODELS[AD_VIDEO_MODEL].maxPromptChars
 /**
- * ENG-2484: a timing or a count of words, seconds or slides in a "keep" line ("at 8.5–9.0 seconds",
+ * ENG-2484: a timing or a count of words, seconds or slides in a "keep" line ("at 8.5s–9s", "at 0:08",
  * "2-second cut", "1–4 word captions", "slide 2"). They describe the competitor ad's structure, not a
  * claim, and the plan sets its own times, so they are taken out before the claim check.
  * scripts/ad-research/breakdown-recipe.mjs keeps the same pattern (KEEP_TIMING); a test checks they match.
  */
-export const AD_KEEP_TIMING = /\s*\b(?:at|by|around|within|in)?\s*(?:the\s+)?\d+(?:\.\d+)?(?:\s*(?:[-–]|to)\s*\d+(?:\.\d+)?)?\s*-?\s*(?:s|secs?|seconds?|words?|slides?|shots?|steps?)\b|\b(?:slide|shot|step)\s+\d+\b/gi
+export const AD_KEEP_TIMING = /\s*\b(?:at|by|around|within|in|from|after|for)?\s*\d+(?:\.\d+)?\s*(?:s|secs?|seconds?)?\s*(?:[-–—]|to)\s*\d+(?:\.\d+)?\s*-?\s*(?:s|secs?|seconds?|words?|slides?)\b|\s*\b(?:at|by|around|within|in|from|after|for)?\s*\d+(?:\.\d+)?\s*-?\s*(?:s|secs?|seconds?|words?|slides?)\b|\s*\b(?:at|by|around|from|after)?\s*\d{1,2}:\d{2}\b|\b(?:slide|shot|step)\s+\d+\b/gi
+/** A line about on-screen text: the plan asks Seedance for none and burns its own captions in after. */
+const KEEP_ABOUT_TEXT = /\b(?:captions?|subtitles?|on-screen text|text overlays?|overlays?|fonts?|headlines?|badges?|pills?|logos?|stickers?|emojis?|title cards?|end cards?)\b/i
+/** A line asking for one unbroken shot: every plan has its own timeline of shots. */
+const KEEP_ABOUT_ONE_TAKE = /\b(?:single|continuous|uncut|unbroken)\b(?:\s+[\w-]+){0,3}\s+(?:take|shot)\b|\bone[- ]take\b|\bno cuts\b/i
+/** A line that puts a person on screen. */
+const KEEP_ABOUT_PEOPLE = /\b(?:person|people|faces?|creators?|speakers?|presenters?|talking|hosts?|models?|woman|man|girl|guy|influencers?|selfie|to camera)\b/i
+
+export type AdKeepLeft = { line: string; why: string }
 
 /**
- * ENG-2484: the "keep" lines as they go into the prompt, and the ones left out. Each is one plain phrase
- * (quotes, `@` and brackets go, as for music); a line that still has a number or a claim word after its
- * timings are taken out is left out, since nothing in the brief stands behind it.
+ * ENG-2484: the "keep" lines as they go into the prompt, and the ones left out with why. Each is one plain
+ * phrase (quotes, `@` and brackets go, as for music, and timings are taken out). A line is left out when it
+ * still has a number or a claim word, when it is about on-screen text (the plan adds that after the render),
+ * when it asks for one unbroken shot (the plan has its own cuts), or when it puts a person on screen in a
+ * plan with no people or only hands. At most {@link AD_KEEP_MAX_LINES} are kept, counted after that.
  */
-export function adKeepLines(keep: readonly string[] | undefined): { lines: string[]; left: string[] } {
+export function adKeepLines(keep: readonly string[] | undefined, cast?: AdCast): { lines: string[]; left: AdKeepLeft[] } {
   const lines: string[] = []
-  const left: string[] = []
-  for (const raw of (keep ?? []).slice(0, AD_KEEP_MAX_LINES)) {
+  const left: AdKeepLeft[] = []
+  for (const raw of keep ?? []) {
     const text = (raw ?? '')
       .replace(/\p{Cc}/gu, ' ')
       .replace(/['"‘’“”„‟«»‹›`]/g, '')
@@ -194,24 +207,49 @@ export function adKeepLines(keep: readonly string[] | undefined): { lines: strin
       .replace(/[()[\]{}]/g, '')
       .replace(AD_KEEP_TIMING, '')
       .replace(/\s+/g, ' ')
-      .replace(/\s+([.,;:!?])/g, '$1')
+      .replace(/\s+([.,;:!?–—])/g, '$1')
       .trim()
-      .replace(/[\s.,;:!?-]+$/, '')
+      .replace(/[\s.,;:!?–—-]+$/, '')
       .slice(0, AD_KEEP_MAX_CHARS)
     if (!text) continue
-    if (SHOT_CLAIM.test(text)) left.push(text)
-    else lines.push(text.charAt(0).toLowerCase() + text.slice(1))
+    const why = SHOT_CLAIM.test(text)
+      ? 'it has a number or a claim word'
+      : KEEP_ABOUT_TEXT.test(text)
+        ? 'it is about on-screen text, which the plan adds after the render'
+        : KEEP_ABOUT_ONE_TAKE.test(text)
+          ? 'it asks for one unbroken shot, and the plan has its own cuts'
+          : (cast === 'none' || cast === 'hands only') && KEEP_ABOUT_PEOPLE.test(text)
+            ? `it puts a person on screen, and this plan shows ${cast === 'none' ? 'no people' : 'only hands'}`
+            : null
+    if (why) left.push({ line: text, why })
+    else if (lines.length < AD_KEEP_MAX_LINES) lines.push(text.charAt(0).toLowerCase() + text.slice(1))
   }
   return { lines, left }
 }
 
-/** ENG-2484: the prompt's "keep" sentence and its notes, or '' when the brief has none. */
-function keepDirection(brief: AdBrief, notes: string[]): string {
-  const { lines, left } = adKeepLines(brief.keep)
-  for (const line of left) notes.push(`"${line}" was not kept from the reference ad: it has a number or claim word the brief doesn't give.`)
-  if (!lines.length) return ''
-  notes.push(`Kept from the reference ad: ${lines.join('; ')}.`)
-  return `Keep from the reference ad: ${lines.join('; ')}.`
+/** Marks where the "keep" sentence goes in a prompt's parts, so it is fitted to the room left. */
+const KEEP_SLOT = '\u0000keep\u0000'
+
+/**
+ * ENG-2484: the prompt with its "keep" sentence put in at {@link KEEP_SLOT}, as many lines as fit under
+ * the prompt limit. Notes say what was kept and what was left out, and why.
+ */
+function withKeep(parts: string[], brief: AdBrief, cast: AdCast | undefined, notes: string[]): string {
+  const base = parts.filter((part) => part && part !== KEEP_SLOT).join(' ')
+  const { lines, left } = adKeepLines(brief.keep, cast)
+  for (const { line, why } of left) notes.push(`"${line}" was not kept from the reference ad: ${why}.`)
+  const fitted: string[] = []
+  for (const line of lines) {
+    const sentence = `Keep from the reference ad: ${[...fitted, line].join('; ')}.`
+    if (base.length + 1 + sentence.length > AD_PROMPT_MAX_CHARS) {
+      notes.push(`"${line}" was not kept from the reference ad: the prompt has no room left for it.`)
+      continue
+    }
+    fitted.push(line)
+  }
+  if (fitted.length) notes.push(`Kept from the reference ad: ${fitted.join('; ')}.`)
+  const keepSentence = fitted.length ? `Keep from the reference ad: ${fitted.join('; ')}.` : ''
+  return parts.map((part) => (part === KEEP_SLOT ? keepSentence : part)).filter(Boolean).join(' ')
 }
 
 /**
@@ -1301,17 +1339,17 @@ function planImageAd(brief: AdBrief, template: AdTemplate, style: AdStyle, alias
   const captions = (template.still?.captions ?? [])
     .map((caption) => ({ slot: caption.slot, text: fill(caption.text, values) }))
     .filter((caption) => caption.text)
-  const prompt = [
+  const prompt = withKeep([
     `Portrait ${AD_RATIO} still image. ${template.name} ad for ${product}.`,
     `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
     settingLine(brief, style),
     ...castLines(template, '', brief),
     sentence(fill(template.still?.action, values)),
     template.rule ?? '',
-    keepDirection(brief, notes),
+    KEEP_SLOT,
     'No text, captions or logos other than the product’s own. No floating product.',
     'No claims, numbers, prices, ratings or reviews anywhere in the image.',
-  ].filter(Boolean).join(' ')
+  ], brief, template.cast, notes)
   return {
     ok: true,
     plan: {
@@ -1779,7 +1817,7 @@ function planReel(
     }
   }
 
-  const prompt = [
+  const prompt = withKeep([
     `Vertical ${AD_RATIO}, exactly ${durationSec} seconds. ${template.name} Reel for ${product}.`,
     `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
     settingLine(brief, style),
@@ -1787,13 +1825,13 @@ function planReel(
     template.rule ? '' : 'Something changes every 2 to 3 seconds: a new shot, a zoom or a sound.',
     ...timeline,
     template.rule ?? '',
-    keepDirection(brief, notes),
+    KEEP_SLOT,
     adSoundLine(spoken, music.line),
     `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
     brief.packaging === 'none' ? AD_REEL_NO_PACK_MIRROR_RULE : AD_REEL_LABEL_RULE,
     AD_REEL_CONTINUITY_RULE,
     spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
-  ].filter(Boolean).join(' ')
+  ], brief, template.cast, notes)
 
   return {
     ok: true,
@@ -2055,7 +2093,7 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
     ? plannedBeats.map((beat, index) => `${beat.startSec}-${beat.endSec}s: ${ownWindows[index] ?? ''}${beat.line ? ` They say: "${beat.line}"` : ''}`)
     : paced.timeline
 
-  const prompt = [
+  const prompt = withKeep([
     `Vertical ${AD_RATIO}, exactly ${durationSec} seconds. ${template.name} ad for ${product}.`,
     `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
     settingLine(brief, style),
@@ -2063,12 +2101,12 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
     jumpCuts ? 'Quick jump cuts: a hard cut at every shot change below, no slow transitions.' : '',
     ...plannedTimeline,
     template.rule ?? '',
-    keepDirection(brief, notes),
+    KEEP_SLOT,
     speaks ? AD_PROMPT_CONTINUOUS_SPEECH : '',
     adSoundLine(spoken, music.line),
     `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
     spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
-  ].filter(Boolean).join(' ')
+  ], brief, template.cast, notes)
 
   return {
     ok: true,

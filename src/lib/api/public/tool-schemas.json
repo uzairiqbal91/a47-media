@@ -674,12 +674,11 @@
           "maxLength": 300
         },
         "keep": {
-          "maxItems": 5,
+          "maxItems": 12,
           "type": "array",
           "items": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 200
+            "maxLength": 400
           }
         },
         "enhance": {
