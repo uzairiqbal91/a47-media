@@ -121,13 +121,26 @@ export async function readJsonBody(req: NextRequest): Promise<unknown> {
   }
 }
 
-/** Cookie gate responses carry `code` when they have one. Bearer answers use only `{ error }`. */
+/**
+ * A cookie route's refusal, for a Bearer caller: `error` is the refusal's code (or a status fallback).
+ * ENG-2491 — `message` keeps the person-readable reason, and `overridable` whether a person may overrule a
+ * claim-check verdict. `body_hash` is never passed on: a Bearer caller cannot acknowledge an override, and
+ * an agent may not acknowledge its own.
+ */
 export async function v1ErrorFromCookie(res: Response): Promise<NextResponse> {
   const body: unknown = await res.json().catch(() => null)
   const rec = body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
   const coded = typeof rec.code === 'string' && rec.code.length > 0 ? rec.code : null
   const error = coded ?? fallbackError(res.status)
-  return NextResponse.json({ error }, { status: res.status })
+  const message = typeof rec.error === 'string' && rec.error.length > 0 && rec.error !== error ? rec.error : null
+  return NextResponse.json(
+    {
+      error,
+      ...(message ? { message } : {}),
+      ...(typeof rec.overridable === 'boolean' ? { overridable: rec.overridable } : {}),
+    },
+    { status: res.status },
+  )
 }
 
 function fallbackError(status: number): string {

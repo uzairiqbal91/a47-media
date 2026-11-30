@@ -750,8 +750,10 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 
   function contentGatesSource(): string {
     const src = fs.readFileSync(path.join(process.cwd(), 'src/lib/social/publish-headless.ts'), 'utf8')
-    const start = src.indexOf('export async function checkContentGates(')
-    const end = src.indexOf('\nexport ', start + 1)
+    // ENG-2491 — the checks live in `evaluateContentGates`, which `checkContentGates` and
+    // `listContentGateBlockers` both read; the slice runs through to the end of `checkContentGates`.
+    const start = src.indexOf('async function evaluateContentGates(')
+    const end = src.indexOf('\nexport ', src.indexOf('export async function checkContentGates('))
     expect(start).toBeGreaterThan(-1)
     return src.slice(start, end)
   }

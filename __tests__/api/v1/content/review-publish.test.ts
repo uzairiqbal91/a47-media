@@ -32,7 +32,9 @@ vi.mock('@/lib/compliance/publish-guard', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/compliance/publish-guard')>()
   return { ...actual, assertPublishAllowed: vi.fn() }
 })
-vi.mock('@/lib/social/publish-headless', () => ({
+vi.mock('@/lib/social/publish-headless', async (importOriginal) => ({
+  // ENG-2491 — eligibility reads the real shared content checks; only the publish itself is stubbed.
+  ...(await importOriginal<typeof import('@/lib/social/publish-headless')>()),
   publishContentOutputHeadless: vi.fn(),
 }))
 vi.mock('@/lib/compliance/gate', async (importOriginal) => {
@@ -279,6 +281,47 @@ describe('Bearer review and publish', () => {
     expect(body.live_publish).toBe('blocked')
     expect(body.blockers).toContain('not_approved')
     expect(body.review_status).toBe('draft')
+  })
+
+  it('ENG-2491 — reports an AI likeness of a real person as a blocker, as the publish refuses an API key', async () => {
+    setTables({
+      content_outputs: {
+        data: output({
+          review_status: 'approved',
+          carousel_copy: {
+            slides: [{ headline: 'a' }, { headline: 'b' }],
+            render_metadata: {
+              renderer: 'ai_reference',
+              qa_snapshot: { status: 'needs_review', renderedCount: 2, expectedCount: 2, reasonCodes: ['ai_person_likeness'], safeSummary: 'x' },
+            },
+          },
+        }),
+        error: null,
+      },
+      compliance_workspace_config: { data: null, error: null },
+      daily_plan_items: { data: null, error: null },
+    })
+    const res = await call(getEligibility, 'GET', 'http://localhost/api/v1/content/x/publish')
+    const body = await res.json()
+    expect(body.live_publish).toBe('blocked')
+    expect(body.blockers).toEqual(['painted_person_needs_review'])
+  })
+
+  it('ENG-2491 — lists every content blocker at once, in the publish order, with the old names', async () => {
+    setTables({
+      content_outputs: {
+        data: output({
+          review_status: 'draft',
+          hero_image: { status: 'generating' },
+          carousel_copy: { slides: [{ headline: 'a' }], render_metadata: { renderer: 'html' } },
+        }),
+        error: null,
+      },
+      compliance_workspace_config: { data: null, error: null },
+      daily_plan_items: { data: null, error: null },
+    })
+    const res = await call(getEligibility, 'GET', 'http://localhost/api/v1/content/x/publish')
+    expect((await res.json()).blockers).toEqual(['not_approved', 'pictures_pending', 'carousel_qa_required'])
   })
 
   it('keeps the workbench publish a dry-run', async () => {

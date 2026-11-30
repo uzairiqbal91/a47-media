@@ -552,22 +552,20 @@ export type ContentGateResult =
   | { ok: true; exemptedAsRegulated: boolean }
   | PublishHeadlessFailure
 
-/**
- * ENG-2486 — the free, server-state content checks every publisher runs, in this order: editorial
- * approval, a cancelled plan item, an article's pictures still being made, and the carousel QA gate.
- * Shared by `preparePublish` and the WordPress route so the two can no longer disagree.
- *
- * Run it before any paid check (the claim judge) and before the compliance chokepoint, whose
- * `beginPublishing` would strand a refused regulated piece in `publishing`. Every input is read
- * from the persisted row, never from the request. `exemptedAsRegulated` must be checked against the
- * compliance guard's `clearance.regulated` after `assertPublishAllowed`: when they diverge, neither
- * gate approved the piece.
- */
-export async function checkContentGates(
+/** The checks behind {@link checkContentGates} and {@link listContentGateBlockers}: one list, two readers. */
+async function evaluateContentGates(
   service: SupabaseClient,
   output: ContentOutputDetails,
   options: ContentGateOptions,
-): Promise<ContentGateResult> {
+  /** false: stop at the first refusal (a publish). true: collect every one (ENG-2491, the v1 read). */
+  all: boolean,
+): Promise<{ failures: PublishHeadlessFailure[]; exemptedAsRegulated: boolean }> {
+  const failures: PublishHeadlessFailure[] = []
+  /** Records a refusal; true when the caller should stop here. */
+  const fail = (failure: PublishHeadlessFailure): boolean => {
+    failures.push(failure)
+    return !all
+  }
   // ─── The editorial approval gate ───
   // Client-workspace content only, keyed on server state.
   //
@@ -580,32 +578,31 @@ export async function checkContentGates(
   // carousel QA → sources → claim check — which is also the answer to "why do the two publish
   // surfaces disagree", i.e. they no longer do.
   const approval = await blockedByApprovalGate(output, (wsId) => isRegulatedWorkspace(service, wsId))
+  const done = () => ({ failures, exemptedAsRegulated: approval.exemptedAsRegulated })
   if (approval.blocked) {
-    return refuse('approval_gate', 'approval', approval.blocked, {
+    if (fail(refuse('approval_gate', 'approval', approval.blocked, {
       status: 400,
       body: { error: approval.blocked, code: 'not_approved' },
-    })
+    }))) return done()
   }
 
   // ENG-635 — Today stop (or any cancelled plan row) must refuse a still-plan-stamped approval.
   // Beside the gate, not inside it: workspace-id / regulated rules stay untouched.
   const cancelled = await blockedByCancelledPlanItem(service, output.id)
   if (cancelled) {
-    return refuse('approval_gate', 'approval', cancelled, {
+    if (fail(refuse('approval_gate', 'approval', cancelled, {
       status: 400,
       body: { error: cancelled, code: 'cancelled_plan' },
-    })
+    }))) return done()
   }
 
   // ─── ENG-859 — an article's pictures are made after it is saved ───
   // Publishing now would ship it without the cover and in-body pictures that are about to land.
   const picturesWait = articlePicturesRefusal(output.hero_image, 'publish')
-  if (picturesWait) {
-    return refuse('pictures_pending', 'pictures', picturesWait, {
-      status: 409,
-      body: { error: picturesWait, code: ARTICLE_PICTURES_PENDING_CODE },
-    })
-  }
+  if (picturesWait && fail(refuse('pictures_pending', 'pictures', picturesWait, {
+    status: 409,
+    body: { error: picturesWait, code: ARTICLE_PICTURES_PENDING_CODE },
+  }))) return done()
 
   // ─── The ENG-197 carousel QA gate ───
   // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. The content-feed
@@ -618,14 +615,16 @@ export async function checkContentGates(
       const message = !qa
         ? 'Render and verify every carousel slide before publishing.'
         : 'This carousel has copy or render failures that must be fixed before publishing.'
-      return refuse('qa_gate', 'carousel_qa', message, {
+      if (fail(refuse('qa_gate', 'carousel_qa', message, {
         status: 422,
         body: {
           error: message,
           code: !qa ? 'carousel_qa_required' : 'carousel_qa_blocked',
           reasons: qa?.reasonCodes ?? ['qa_snapshot_unavailable'],
         },
-      })
+      }))) return done()
+      // Collecting every refusal: the slide checks below need a usable QA snapshot.
+      return done()
     }
 
     // ─── ENG-2231 — an API key never posts an AI likeness of a real person, nor (ENG-2385) a portrait on an event slide ───
@@ -638,10 +637,10 @@ export async function checkContentGates(
           : personCheck === NAMED_PERSON_PAGE_PORTRAIT ? HELD_REASONS.pagePortraitNeedsCheck : HELD_REASONS.paintedPersonNeedsReview
       const shows = PERSON_CHECK_SHOWS[personCheck]
       const message = `This post shows ${shows}. A person must check it and post it from A47.`
-      return refuse(held, 'carousel_qa', message, {
+      if (fail(refuse(held, 'carousel_qa', message, {
         status: 409,
         body: { error: message, code: held, reasons: qa.reasonCodes },
-      })
+      }))) return done()
     }
 
     // ─── An unattended routine publish holds a carousel whose slide check wants a person ───
@@ -658,15 +657,52 @@ export async function checkContentGates(
       )
       // ENG-1712 — a person who looked at the slides and approved the piece has done the review.
       if (review && !(await approvedByPerson(service, output.id))) {
-        return refuse(review.hold, 'carousel_qa', review.message, {
+        if (fail(refuse(review.hold, 'carousel_qa', review.message, {
           status: 409,
           body: { error: review.message, code: review.hold, reasons: qa.reasonCodes },
-        })
+        }))) return done()
       }
     }
   }
 
-  return { ok: true, exemptedAsRegulated: approval.exemptedAsRegulated }
+  return done()
+}
+
+/**
+ * ENG-2486 — the free, server-state content checks every publisher runs, in this order: editorial
+ * approval, a cancelled plan item, an article's pictures still being made, and the carousel QA gate.
+ * Shared by `preparePublish` and the WordPress route so the two can no longer disagree.
+ *
+ * Run it before any paid check (the claim judge) and before the compliance chokepoint, whose
+ * `beginPublishing` would strand a refused regulated piece in `publishing`. Every input is read
+ * from the persisted row, never from the request. `exemptedAsRegulated` must be checked against the
+ * compliance guard's `clearance.regulated` after `assertPublishAllowed`: when they diverge, neither
+ * gate approved the piece.
+ */
+export async function checkContentGates(
+  service: SupabaseClient,
+  output: ContentOutputDetails,
+  options: ContentGateOptions,
+): Promise<ContentGateResult> {
+  const { failures, exemptedAsRegulated } = await evaluateContentGates(service, output, options, false)
+  return failures[0] ?? { ok: true, exemptedAsRegulated }
+}
+
+/**
+ * ENG-2491 — every content check this piece fails, as the code each refusal carries (`not_approved`,
+ * `cancelled_plan`, `pictures_pending`, `carousel_qa_required`, …), from the SAME checks a publish runs.
+ * For a read that reports blockers rather than refusing. Free: no paid call.
+ */
+export async function listContentGateBlockers(
+  service: SupabaseClient,
+  output: ContentOutputDetails,
+  options: ContentGateOptions,
+): Promise<string[]> {
+  const { failures } = await evaluateContentGates(service, output, options, true)
+  return failures.map((failure) => {
+    const code = failure.http?.body.code
+    return typeof code === 'string' ? code : failure.refusal.code
+  })
 }
 
 export async function preparePublish(
