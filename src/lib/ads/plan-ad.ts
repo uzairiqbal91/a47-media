@@ -184,6 +184,8 @@ export const AD_KEEP_TIMING = /\s*\b(?:at|by|around|within|in|from|after|for)?\s
 const KEEP_ABOUT_TEXT = /\b(?:captions?|subtitles?|on-screen text|text overlays?|overlays?|fonts?|headlines?|badges?|pills?|logos?|stickers?|emojis?|title cards?|end cards?)\b/i
 /** A line asking for one unbroken shot: every plan has its own timeline of shots. */
 const KEEP_ABOUT_ONE_TAKE = /\b(?:single|continuous|uncut|unbroken)\b(?:\s+[\w-]+){0,3}\s+(?:take|shot)\b|\bone[- ]take\b|\bno cuts\b/i
+/** A line about the sound: the brand's own music settings (and the brief's music) decide it, never a competitor ad. */
+const KEEP_ABOUT_SOUND = /\b(?:music(?:al)?|music-free|songs?|soundtracks?|audio|beats?|voice-?overs?|sounds?|silent|silence|vocals?|lyrics?)\b/i
 /** A line that puts a person on screen. */
 const KEEP_ABOUT_PEOPLE = /\b(?:person|people|faces?|creators?|speakers?|presenters?|talking|hosts?|models?|woman|man|girl|guy|influencers?|selfie|to camera)\b/i
 
@@ -193,7 +195,8 @@ export type AdKeepLeft = { line: string; why: string }
  * ENG-2484: the "keep" lines as they go into the prompt, and the ones left out with why. Each is one plain
  * phrase (quotes, `@` and brackets go, as for music, and timings are taken out). A line is left out when it
  * still has a number or a claim word, when it is about on-screen text (the plan adds that after the render),
- * when it asks for one unbroken shot (the plan has its own cuts), or when it puts a person on screen in a
+ * when it asks for one unbroken shot (the plan has its own cuts), when it is about the sound (the brand's
+ * music settings decide that), or when it puts a person on screen in a
  * plan with no people or only hands. At most {@link AD_KEEP_MAX_LINES} are kept, counted after that.
  */
 export function adKeepLines(keep: readonly string[] | undefined, cast?: AdCast): { lines: string[]; left: AdKeepLeft[] } {
@@ -218,6 +221,8 @@ export function adKeepLines(keep: readonly string[] | undefined, cast?: AdCast):
         ? 'it is about on-screen text, which the plan adds after the render'
         : KEEP_ABOUT_ONE_TAKE.test(text)
           ? 'it asks for one unbroken shot, and the plan has its own cuts'
+          : KEEP_ABOUT_SOUND.test(text)
+            ? "it is about the sound, which the brand's music settings decide"
           : (cast === 'none' || cast === 'hands only') && KEEP_ABOUT_PEOPLE.test(text)
             ? `it puts a person on screen, and this plan shows ${cast === 'none' ? 'no people' : 'only hands'}`
             : null

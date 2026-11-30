@@ -39,6 +39,12 @@ describe('adKeepLines', () => {
     ])
   })
 
+  it('leaves out lines about sound: the brand\'s music settings decide it (ENG-2484 follow-up)', () => {
+    const { lines, left } = adKeepLines(['Use raw, music-free audio with tight jump cuts between sentences.', 'Hold the product close to the lens.'])
+    expect(lines).toEqual(['hold the product close to the lens'])
+    expect(left).toEqual([{ line: 'Use raw, music-free audio with tight jump cuts between sentences', why: "it is about the sound, which the brand's music settings decide" }])
+  })
+
   it('keeps a person line when the plan has people, and counts the 5-line cap after filtering', () => {
     expect(adKeepLines([KEEP[6]], 'one person').lines).toHaveLength(1)
     const many = ['#1 a', '#1 b', 'one', 'two', 'three', 'four', 'five', 'six']
