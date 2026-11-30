@@ -81,7 +81,11 @@ vi.mock('@/lib/social/postforme-client', () => ({
   createPost: vi.fn(),
   isTokenExpiredError: vi.fn(() => false),
 }))
-vi.mock('@/lib/social/prepare-media', () => ({ prepareMediaForPostForMe: vi.fn() }))
+vi.mock('@/lib/social/prepare-media', async (io) => ({
+  // ENG-2492 — the early picture-ownership check reads the real folder parser; only signing is stubbed.
+  ...(await io<typeof import('@/lib/social/prepare-media')>()),
+  prepareMediaForPostForMe: vi.fn(),
+}))
 vi.mock('@/lib/compliance/publish-state', () => ({ beginPublishing: vi.fn(), rollupFromPosts: vi.fn() }))
 // The publish-time claim check (U8) is a NEW judge on the body-publish path. Mock it so the branch is
 // deterministic (no real judge/network); it defaults to ok so the existing source-gate tests are
@@ -750,8 +754,10 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 
   function contentGatesSource(): string {
     const src = fs.readFileSync(path.join(process.cwd(), 'src/lib/social/publish-headless.ts'), 'utf8')
-    const start = src.indexOf('export async function checkContentGates(')
-    const end = src.indexOf('\nexport ', start + 1)
+    // ENG-2491 — the checks live in `evaluateContentGates`, which `checkContentGates` and
+    // `listContentGateBlockers` both read; the slice runs through to the end of `checkContentGates`.
+    const start = src.indexOf('async function evaluateContentGates(')
+    const end = src.indexOf('\nexport ', src.indexOf('export async function checkContentGates('))
     expect(start).toBeGreaterThan(-1)
     return src.slice(start, end)
   }

@@ -136,6 +136,21 @@ describe('AE9 — a publish-gate refusal leaves exactly one queryable row', () =
     })
   })
 
+  it('ENG-2490 — a draft is turned away before any refusal row and before the paid judge runs', async () => {
+    const result = await publish({ ...FACTUAL_WITH_SOURCES, review_status: 'draft' })
+
+    expect(result).toMatchObject({ success: false, error: 'Content must be approved before publishing' })
+    expect(checkClaimsMock).not.toHaveBeenCalled()
+    expect(refusalRows()).toEqual([])
+  })
+
+  it('ENG-2490 — a draft with no sources is told to get approved, and writes no sources row', async () => {
+    const result = await publish({ ...FACTUAL_NO_SOURCES, review_status: 'pending_review' })
+
+    expect(result.error).toBe('Content must be approved before publishing')
+    expect(refusalRows()).toEqual([])
+  })
+
   it('a publish that clears both gates writes nothing', async () => {
     // The stub client cannot carry the publish all the way to a queued post, so this call still
     // ends unhappily — but it ends PAST both gates, and the log is about gates. A row here would

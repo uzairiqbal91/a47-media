@@ -23,7 +23,7 @@
  * double. `extractPfmError` and `isTokenExpiredError` stay REAL: the indeterminate/failed split at
  * the submission seam is decided by them, and a stub would decide it for us.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // ENG-2382: the connection check has its own tests; here it is ok unless a test says otherwise.
 vi.mock('@/lib/social/connection-ownership', async (io) => ({
@@ -136,6 +136,10 @@ interface ClientOptions {
   contentOutputReadError?: boolean
   /** ENG-2489 — `false`: the approval compare-and-swap matches no row (someone changed the piece first). */
   approvalCasWins?: boolean
+  /** ENG-2492 — `runs.publisher_id` of the piece's own run, and the rows the picture-owner read returns. */
+  runPublisherId?: string
+  runRows?: Array<{ id: string; publisher_id: string }>
+  runsReadError?: boolean
 }
 
 /**
@@ -155,7 +159,7 @@ function makeClient(options: ClientOptions = {}) {
   function rowFor(table: string): unknown {
     switch (table) {
       case 'runs':
-        return { format_specs: { format, spec_name: specName } }
+        return { format_specs: { format, spec_name: specName }, ...(options.runPublisherId ? { publisher_id: options.runPublisherId } : {}) }
       case 'social_connections':
         return typeof options.connection === 'string' ? null : options.connection ?? null
       case 'content_output_posts':
@@ -210,8 +214,12 @@ function makeClient(options: ClientOptions = {}) {
             ? { data: null, error: { message: 'connection reset' } }
             : { data: rowFor(table), error: null }
       // Awaited directly (the `.update(...).eq(...)` writes and the notification insert).
-      builder.then = (resolve: (value: { data: null; error: null }) => unknown) =>
-        Promise.resolve(resolve({ data: null, error: null }))
+      builder.then = (resolve: (value: { data: unknown; error: unknown }) => unknown) =>
+        Promise.resolve(resolve(
+          table === 'runs' && options.runsReadError
+            ? { data: null, error: { message: 'connection reset' } }
+            : { data: table === 'runs' ? options.runRows ?? null : null, error: null },
+        ))
       return builder
     },
     async rpc(name: string, args: Record<string, unknown>) {
@@ -256,6 +264,61 @@ beforeEach(() => {
 })
 
 // ─── The write ─────────────────────────────────────────────────────────────────────────────────
+
+describe('ENG-2492 — a piece\'s pictures are its own before anything is claimed', () => {
+  const OWN_RUN = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const OTHER_RUN = 'bbbbbbbb-0000-4000-8000-000000000002'
+  const picture = (run: string) => `https://p.supabase.co/storage/v1/object/public/A47/Graphic/${run}/1.png`
+
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://p.supabase.co')
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('a piece whose picture is in its own run posts as before', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, generated_image_urls: [picture(OWN_RUN)] } as never)
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' }, runPublisherId: OWNER, runRows: [{ id: OWN_RUN, publisher_id: OWNER }] })
+    expect((await preparePublish(client as never, input({ reason: { kind: 'operator' } }))).ok).toBe(true)
+  })
+
+  it('a picture of another person\'s run is refused with its own reason, before compliance and the claim', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, generated_image_urls: [picture(OTHER_RUN)] } as never)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' }, runPublisherId: OWNER, runRows: [{ id: OTHER_RUN, publisher_id: 'someone-else' }] })
+    const prepared = await preparePublish(client as never, input({ reason: { kind: 'operator' } }))
+    expect(prepared).toMatchObject({
+      ok: false,
+      refusal: { code: 'media_not_own', gate: 'media' },
+      http: { status: 422, body: { error: 'A picture on this content is not its own, so it was not posted.', code: 'media_not_own' } },
+    })
+    expect(rpcCalls).toEqual([])
+    expect(assertPublishAllowed).not.toHaveBeenCalled()
+    expect(createPost).not.toHaveBeenCalled()
+  })
+
+  it('a routine piece held for its caption stays held: the picture check comes after the caption gates', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      generated_image_urls: [picture(OTHER_RUN)],
+      carousel_copy: { caption: 'Meet [stem names] today.', slides: [] },
+    } as never)
+    const { client } = makeClient({
+      connection: { postforme_account_id: 'acct-1' },
+      runPublisherId: OWNER,
+      runsReadError: true,
+      contentOutput: { review_status: 'approved', carousel_copy: { caption: 'Meet [stem names] today.', slides: [] } },
+    })
+    const prepared = await preparePublish(client as never, input())
+    expect(prepared).toMatchObject({ ok: false, refusal: { code: 'caption_has_blank' } })
+  })
+
+  it('an owner read that fails is a try-again (503), never a pass', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, generated_image_urls: [picture(OWN_RUN)] } as never)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' }, runPublisherId: OWNER, runsReadError: true })
+    const prepared = await preparePublish(client as never, input({ reason: { kind: 'operator' } }))
+    expect(prepared).toMatchObject({ ok: false, refusal: { code: 'media_unverified' }, http: { status: 503 } })
+    expect(rpcCalls).toEqual([])
+  })
+})
 
 describe('ENG-2489 — post_it approves only once the checks have passed (approveAs)', () => {
   const DRAFT = { ...GRAPHIC_OUTPUT, review_status: 'draft' }

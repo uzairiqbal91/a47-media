@@ -139,7 +139,7 @@ import { noPhotoSlidesResultFields } from '@/lib/content/carousel-no-photo-slide
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
-import { checkClaims } from '@/lib/content/claim-check'
+import { checkClaimsOnce, createClaimCheckCache } from '@/lib/content/claim-check-cache'
 // ENG-536 — the ONE server-side publisher. Node-only (it signs Supabase Storage URLs), which is safe
 // here because `agent-tools.ts` is itself reached only by dynamic import from the workflow runtime;
 // it must never appear in `tool-registrations.ts`' static graph.
@@ -3287,6 +3287,25 @@ async function executePublishContent(
     return { success: false, error: 'Content output not found in this workspace' }
   }
 
+  // ENG-2490 — the free, server-state checks first (ENG-536's order): a draft or a refused regulated piece
+  // is turned away before the sources gate writes a refusal row and before the PAID claim judge runs.
+  // Route regulated content through the SAME publish chokepoint as the HTTP routes (U6/KTD7): a
+  // valid independent approval, an unchanged approved artifact, and a fresh ruleset are required.
+  // This stops the agent flipping review_status='published' on regulated content that never passed
+  // the gate (the legacy review_status check that follows is NOT sufficient for regulated workspaces).
+  if (await isRegulatedWorkspace(serviceClient, scoped.workspaceId)) {
+    try {
+      await assertPublishAllowed(serviceClient, contentOutputId, userId)
+    } catch (e) {
+      const mapped = publishBlockedToHttp(e)
+      return { success: false, error: mapped ? `Compliance gate blocked publish: ${mapped.body.error}` : (e as Error).message }
+    }
+  }
+
+  if (contentOutput.review_status !== 'approved' && contentOutput.review_status !== 'published') {
+    return { success: false, error: 'Content must be approved before publishing' }
+  }
+
   // Research-source provenance gate (#provenance): a research-derived piece may not publish without
   // its sources persisted — the per-platform caption append/fit happens in /api/social/post, but
   // the agent tool refuses early with an actionable message rather than queueing an uncitable post.
@@ -3309,9 +3328,11 @@ async function executePublishContent(
   // (e.g. crediting a claim to the wrong outlet — AE7) is refused before it ships. Class-skip + kill
   // switch live inside checkClaims; it no-ops for non-text bodies (resolveArticleBody → null) and any
   // non-`factual` class. Uses ONLY the persisted excerpts — no re-fetch (KTD15). Fails closed (KTD7).
+  // ENG-2490 — one verdict for the whole request: every platform's `preparePublish` below reuses it.
+  const claimCache = createClaimCheckCache()
   const resolvedBody = resolveArticleBody((contentOutput as { content?: unknown }).content)
   if (resolvedBody) {
-    const claim = await checkClaims({
+    const claim = await checkClaimsOnce(claimCache, {
       body: resolvedBody.body,
       sources: contentOutput.sources,
       contentClass: contentOutput.content_class,
@@ -3351,23 +3372,6 @@ async function executePublishContent(
       })
       return { success: false, error: base + routeToHuman }
     }
-  }
-
-  // Route regulated content through the SAME publish chokepoint as the HTTP routes (U6/KTD7): a
-  // valid independent approval, an unchanged approved artifact, and a fresh ruleset are required.
-  // This stops the agent flipping review_status='published' on regulated content that never passed
-  // the gate (the legacy review_status check below is NOT sufficient for regulated workspaces).
-  if (await isRegulatedWorkspace(serviceClient, scoped.workspaceId)) {
-    try {
-      await assertPublishAllowed(serviceClient, contentOutputId, userId)
-    } catch (e) {
-      const mapped = publishBlockedToHttp(e)
-      return { success: false, error: mapped ? `Compliance gate blocked publish: ${mapped.body.error}` : (e as Error).message }
-    }
-  }
-
-  if (contentOutput.review_status !== 'approved' && contentOutput.review_status !== 'published') {
-    return { success: false, error: 'Content must be approved before publishing' }
   }
 
   // ─── Publish, through the ONE server-side publisher (ENG-536) ───
@@ -3410,6 +3414,7 @@ async function executePublishContent(
         platform: platform as SocialPlatform,
         actorUserId,
         publisherUserId: userId,
+        claimCache,
         reason: {
           kind: 'agent_tool',
           taskId: context?.agentTaskId ?? 'unknown',

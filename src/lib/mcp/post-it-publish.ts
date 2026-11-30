@@ -84,7 +84,8 @@ async function publishOutput(input: {
     return settleVendorPost({
       submitted: 'refused',
       refusal: result.refusal.reason,
-      releasesPreview: result.refusal.code === 'media_error',
+      // ENG-2492 — the two picture refusals named before the send are the media error they used to be.
+      releasesPreview: ['media_error', 'media_not_own', 'media_unverified'].includes(result.refusal.code),
     })
   }
   if (!result.ok && result.submitted === 'unknown') {
