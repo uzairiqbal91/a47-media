@@ -10,6 +10,7 @@ import {
   lyricInPage,
   mergeSearch,
   normaliseDeepBreakdown,
+  brandKeys,
   searchQuestions,
   wordStats,
 } from '../deep-breakdown-schema.mjs'
@@ -175,5 +176,20 @@ describe('wordStats', () => {
     const words = ['These', 'are', 'Allbirds', 'and', 'you', 'will', 'love', 'your', 'new', 'Allbirds.'].map((text, i) => ({ text, start: i * 0.4, end: i * 0.4 + 0.3 }))
     expect(wordStats(words, 'Allbirds')).toEqual({ words: 10, wordsPerMinute: 154, youCount: 2, brandSaidAloud: { count: 2, firstSec: 0.8 } })
     expect(wordStats([], 'Allbirds')).toBeNull()
+  })
+})
+
+describe('brand said aloud matches whole names only', () => {
+  const said = (brand: string, text: string) => wordStats(text.split(' ').map((t, i) => ({ text: t, start: i, end: i + 0.5 })), brand)?.brandSaidAloud
+  it('never matches filler or parts of other words', () => {
+    expect(said('The Ordinary', 'the serum these days there')).toEqual({ count: 0, firstSec: null })
+    expect(said('e.l.f.', 'love yourself and itself')).toBeNull()
+    expect(said('allbirds.official', 'my Allbirds are great')).toEqual({ count: 1, firstSec: 1 })
+    expect(said('Black Rifle Coffee Company', 'black rifle coffee is strong, Black Rifle! black tea')).toEqual({ count: 2, firstSec: 0 })
+    expect(brandKeys('The Ordinary')).toEqual({ joined: 'ordinary', words: ['ordinary'] })
+  })
+
+  it('reads the hook pattern however it is punctuated', () => {
+    for (const ourPattern of ['H8: Mid-action', '(H8)', 'H8-Mid-action']) expect(normaliseDeepBreakdown({ hook: { ourPattern } }).hook.ourPattern).toBe('H8')
   })
 })

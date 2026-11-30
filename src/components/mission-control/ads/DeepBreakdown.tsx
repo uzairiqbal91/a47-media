@@ -103,6 +103,8 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
   const remake = asObj(b.remake)
   const measured = asObj(b.measured)
   const said = asObj(measured.brandSaidAloud)
+  // A v2 row with no speech-to-text (an image ad, or Whisper failed) says so rather than hiding the rows.
+  const noSpeechNote = b.measured == null && b.basics ? 'Not measured (no speech-to-text for this ad).' : null
 
   return (
     <div className="space-y-6" data-testid="deep-breakdown">
@@ -128,7 +130,7 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
             ['Spoken', [asText(hook.spoken), joined(hook.spokenTechniques)].filter(Boolean).join(' — ') || null],
             ['Text', [asText(hook.text), joined(hook.textTechniques)].filter(Boolean).join(' — ') || null],
             ['Sound', asText(hook.sound)],
-            ['Our hook pattern', asText(hook.ourPattern) ? `${hook.ourPattern} ${PATTERNS[String(hook.ourPattern)] ?? ''}`.trim() : null],
+            ['Our hook pattern', hook.ourPattern === 'none' ? PATTERNS.none : asText(hook.ourPattern) ? `${hook.ourPattern} ${PATTERNS[String(hook.ourPattern)] ?? ''}`.trim() : null],
           ]}
         />
       </Group>
@@ -277,7 +279,7 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
             ['Feels like', asText(brand.feel)],
             ['Brand first seen', asNum(structure.brandFirstSec) != null ? sec(structure.brandFirstSec) : null],
             ['Brand moments', asList(brand.moments).map((m) => `${sec(m.atSec)} ${asText(m.what) ?? ''}`.trim()).join('; ') || null],
-            ['Brand said aloud', asNum(said.count) != null ? `${said.count} time${said.count === 1 ? '' : 's'}${asNum(said.firstSec) != null ? `, first at ${sec(said.firstSec)}` : ''}` : null],
+            ['Brand said aloud', asNum(said.count) != null ? `${said.count} time${said.count === 1 ? '' : 's'}${asNum(said.firstSec) != null ? `, first at ${sec(said.firstSec)}` : ''}` : noSpeechNote],
           ]}
         />
       </Group>
@@ -285,7 +287,7 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
       <Group title="What was said">
         <Facts
           items={[
-            ['Speaking speed', asNum(measured.wordsPerMinute) != null ? `${measured.wordsPerMinute} words a minute` : null],
+            ['Speaking speed', asNum(measured.wordsPerMinute) != null ? `${measured.wordsPerMinute} words a minute` : noSpeechNote],
             ['Says "you"', asNum(measured.youCount) != null ? `${measured.youCount} time${measured.youCount === 1 ? '' : 's'}` : null],
             ['On-screen text', [asText(words.onScreenText), asText(words.onScreenTextSays)].filter(Boolean).join(': ') || null],
             ['Comment bait', asText(words.commentBait)],

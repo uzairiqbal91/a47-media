@@ -238,7 +238,8 @@ export function normaliseDeepBreakdown(raw) {
     })(),
     hook: (() => {
       const x = obj(r.hook);
-      const pattern = typeof x.ourPattern === "string" ? oneOf(x.ourPattern.trim().split(/\s/)[0], HOOK_PATTERN_IDS) : null;
+      const id = typeof x.ourPattern === "string" ? x.ourPattern.match(/^\W*(H[1-9]|none)\b/i)?.[1] : null;
+      const pattern = id ? oneOf(id, HOOK_PATTERN_IDS) : null;
       return {
         visual: str(x.visual, 300), visualTechniques: manyOf(x.visualTechniques, VISUAL_HOOK_TECHNIQUES),
         spoken: str(x.spoken, 300), spokenTechniques: manyOf(x.spokenTechniques, SPOKEN_HOOK_TECHNIQUES),
@@ -394,19 +395,50 @@ export function lyricInPage(pageText, line) {
 export function wordStats(words, brand) {
   const list = (words ?? []).filter((w) => w && w.text && Number.isFinite(w.start));
   if (list.length === 0) return null;
-  const clean = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}']+/gu, "");
+  const clean = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
   const first = list[0].start;
   const last = list.reduce((m, w) => Math.max(m, Number.isFinite(w.end) ? w.end : w.start), first);
   const minutes = (last - first) / 60;
-  const you = list.filter((w) => /^(you|your|you're|youre|yours|yourself)$/.test(clean(w.text))).length;
-  const key = clean(String(brand ?? "").replace(/^@/, "").split(/\s+/)[0] ?? "");
-  const said = key.length >= 3 ? list.filter((w) => clean(w.text).includes(key)) : [];
+  const spoken = list.map((w) => clean(w.text));
+  const you = spoken.filter((t) => /^(you|your|youre|yours|yourself)$/.test(t)).length;
+  const keys = brandKeys(brand);
+  let said = [];
+  if (keys.joined) {
+    // A brand said as one word ("Allbirds") or as its words in a row ("Black Rifle Coffee"), whole words only.
+    for (let i = 0; i < spoken.length; i++) {
+      for (let n = 1; n <= 4 && i + n <= spoken.length; n++) {
+        const run = spoken.slice(i, i + n).join("");
+        if (run === keys.joined || (n === 1 && keys.words.includes(run))) {
+          said.push(list[i]);
+          i += n - 1;
+          break;
+        }
+      }
+    }
+  }
   return {
     words: list.length,
     wordsPerMinute: minutes > 0.05 ? Math.round(list.length / minutes) : null,
     youCount: you,
-    brandSaidAloud: { count: said.length, firstSec: said.length ? Math.round(said[0].start * 10) / 10 : null },
+    brandSaidAloud: keys.joined ? { count: said.length, firstSec: said.length ? Math.round(said[0].start * 10) / 10 : null } : null,
   };
+}
+
+const BRAND_FILLER = new Set(["the", "and", "co", "company", "inc", "official", "store", "shop", "brand", "usa", "us", "uk", "global", "hq", "tiktok", "coffee", "beauty", "skincare"]);
+
+/**
+ * How a brand is matched in speech: its name with every space and mark taken out ("Black Rifle Coffee
+ * Company" → "blackrifle" once filler words are out), or a one-word name on its own ("allbirds").
+ * A handle's suffix (".official", "_us") goes. Under 4 letters, the brand isn't matched at all.
+ */
+export function brandKeys(brand) {
+  const name = String(brand ?? "").replace(/^@/, "").replace(/[._-](official|us|uk|global|hq|shop|store)$/i, "").toLowerCase();
+  const parts = name.split(/[\s._-]+/).map((p) => p.replace(/[^\p{L}\p{N}]+/gu, "")).filter(Boolean);
+  const core = parts.filter((p) => !BRAND_FILLER.has(p));
+  const joined = (core.length ? core : parts).join("");
+  if (joined.length < 4) return { joined: null, words: [] };
+  // One distinctive word stands alone ("Allbirds"); a name of several ("Black Rifle") is only matched whole.
+  return { joined, words: core.length === 1 ? core : [] };
 }
 
 /** The small tags kept in `ad_library_items.labels.deep` for the library's filters. */
