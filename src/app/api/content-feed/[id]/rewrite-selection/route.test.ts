@@ -52,6 +52,16 @@ vi.mock('@/lib/ai', () => ({
   },
 }))
 
+// ENG-2488 — the per-user rewrite limit. `null` = allowed; a Response = the 429 the limiter built.
+let rateLimitAnswer: Response | null = null
+const rateLimitCalls: string[] = []
+vi.mock('@/lib/ai/enhance-rate-limit', () => ({
+  enforceRewriteRateLimit: async (userId: string) => {
+    rateLimitCalls.push(userId)
+    return rateLimitAnswer
+  },
+}))
+
 // Partial mock: the real `factDiff` runs everywhere except the one test that needs it to throw.
 vi.mock('@/lib/content/fact-diff', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/content/fact-diff')>()
@@ -78,6 +88,8 @@ beforeEach(() => {
   llmCalls.length = 0
   llmResult = 'A punchier sentence.'
   factDiffThrows = false
+  rateLimitAnswer = null
+  rateLimitCalls.length = 0
 })
 
 describe('POST content-feed/[id]/rewrite-selection (U6)', () => {
@@ -102,6 +114,29 @@ describe('POST content-feed/[id]/rewrite-selection (U6)', () => {
     } finally {
       vi.unstubAllEnvs()
     }
+  })
+
+  it('ENG-2488 — 429 from the per-user rewrite limit, and no model call', async () => {
+    rateLimitAnswer = Response.json({ error: 'You are rewriting very quickly. Please wait 30 seconds and try again.' }, { status: 429 })
+    const res = await POST(req(validBody), ctx)
+    expect(res.status).toBe(429)
+    expect((await res.json()).error).toMatch(/rewriting very quickly/)
+    expect(rateLimitCalls).toEqual(['user-1'])
+    expect(llmCalls).toHaveLength(0)
+  })
+
+  it('ENG-2488 — the limit is counted only after the workspace check passes', async () => {
+    actorOk = false
+    await POST(req(validBody), ctx)
+    expect(rateLimitCalls).toHaveLength(0)
+    expect(llmCalls).toHaveLength(0)
+  })
+
+  it('ENG-2488 — an allowed rewrite is counted once and its model spend is metered to the workspace', async () => {
+    const res = await POST(req(validBody), ctx)
+    expect(res.status).toBe(200)
+    expect(rateLimitCalls).toEqual(['user-1'])
+    expect(llmCalls[0].opts).toMatchObject({ workspaceId: 'ws-1' })
   })
 
   it('401 when unauthenticated — and no model call', async () => {

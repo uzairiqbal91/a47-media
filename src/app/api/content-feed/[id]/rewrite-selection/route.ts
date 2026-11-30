@@ -5,6 +5,7 @@ import { callOpenRouter } from '@/lib/ai'
 import { factDiff } from '@/lib/content/fact-diff'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { durableDisplayLinks } from '@/lib/storage/sign-display-links'
+import { enforceRewriteRateLimit } from '@/lib/ai/enhance-rate-limit'
 
 export const maxDuration = 60
 
@@ -134,6 +135,14 @@ export async function POST(
     return NextResponse.json({ error: acknowledgement.error }, { status: 400 })
   }
 
+  // ENG-2488 — the rewrite is an uncharged model call, so it is capped per person. Counted only after
+  // the workspace check (a refused caller uses none of their allowance) and before the model runs.
+  // The database limiter fails open: a limiter outage allows the rewrite. A rewrite the model then
+  // fails (502) still counts; at 20 a minute a person retrying through a provider outage is the
+  // accepted cost of not refunding counts.
+  const limited = await enforceRewriteRateLimit(user.id)
+  if (limited) return limited
+
   // Authz passed — only now may the model run. Default model is anthropic/claude-sonnet-4.5.
   const system = [
     'You rewrite one selected passage from a publisher\'s article.',
@@ -148,7 +157,7 @@ export async function POST(
     // default is a 180s timeout × 3 retries, which Vercel would kill mid-flight, surfacing to the
     // user as an opaque function timeout instead of the popover's handled 502 + Retry. A single
     // ~45s attempt leaves headroom for response serialization inside the budget.
-    const rewritten = await callOpenRouter(system, userPrompt, { maxTokens: 2048, temperature: 0.5, timeout: 45_000, maxRetries: 1, tag: 'writer.rewrite-selection' })
+    const rewritten = await callOpenRouter(system, userPrompt, { maxTokens: 2048, temperature: 0.5, timeout: 45_000, maxRetries: 1, tag: 'writer.rewrite-selection', workspaceId: co.client_workspace_id as string })
     const text = (rewritten ?? '').trim()
     if (!text) return NextResponse.json({ error: 'Rewrite came back empty — try again' }, { status: 502 })
     return factGatedResponse(id, selectionText, text, acknowledgement.present)
