@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const ID_A = '0f3c1a52-2b6e-4f1e-9a51-6f1f0c9b1d2a'
@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   isStaff: { value: true as boolean | null, error: null as null | { message: string } },
   rows: { value: [] as Record<string, unknown>[] },
   breakdowns: { value: [] as Record<string, unknown>[], error: null as null | { message: string } },
+  sounds: { value: [] as Record<string, unknown>[] },
+  ledger: { value: [] as Record<string, unknown>[] },
   createSignedUrls: vi.fn(),
   writes: vi.fn(),
   serviceCreated: vi.fn(),
@@ -28,9 +30,13 @@ function query(table: string) {
   const result = () =>
     table === 'ad_library_items'
       ? { data: mocks.rows.value, error: null }
-      : { data: mocks.breakdowns.error ? null : mocks.breakdowns.value, error: mocks.breakdowns.error }
+      : table === 'ad_library_sounds'
+        ? { data: mocks.sounds.value, error: null }
+        : table === 'workspace_cost_ledger'
+          ? { data: mocks.ledger.value, error: null }
+          : { data: mocks.breakdowns.error ? null : mocks.breakdowns.value, error: mocks.breakdowns.error }
   const q: Record<string, unknown> = {}
-  for (const m of ['select', 'order', 'limit', 'eq']) q[m] = () => q
+  for (const m of ['select', 'order', 'limit', 'eq', 'is', 'in', 'gte', 'not']) q[m] = () => q
   for (const m of ['insert', 'update', 'upsert', 'delete']) q[m] = (...args: unknown[]) => mocks.writes(table, m, args)
   q.maybeSingle = async () => {
     const r = result()
@@ -96,6 +102,8 @@ describe('/mission-control/ads (ENG-1883)', () => {
     mocks.isStaff.error = null
     mocks.breakdowns.value = []
     mocks.breakdowns.error = null
+    mocks.sounds.value = []
+    mocks.ledger.value = []
     mocks.rows.value = [
       row({ id: ID_A, plays: 900_000 }),
       row({ id: ID_B, advertiser: 'starbucks', plays: 50_000, storage_paths: [], unreadable_reason: 'File over 50 MB' }),
@@ -210,6 +218,39 @@ describe('/mission-control/ads (ENG-1883)', () => {
     expect(screen.getByText('Promo or offer · 0.70 — Announces a sale.')).toBeInTheDocument()
     expect(screen.getByText('Hype · 0.65 — Fast cuts.')).toBeInTheDocument()
     expect(screen.getByTestId('paid-metrics-note')).toHaveTextContent('Views, likes and clicks aren’t public')
+  })
+
+  it('shows each TikTok row’s sound, filters by it, and shows the Sound section (ENG-2480)', async () => {
+    const day = 86_400_000
+    const checked = new Date(Date.now() - day).toISOString()
+    mocks.rows.value = [
+      row({ id: ID_A, musicId: '7569170629427513360', musicName: 'Restless', musicAuthor: 'untitled', musicOriginal: 'false' }),
+      row({ id: ID_B, advertiser: 'starbucks', musicId: '7700636952709565198', musicName: 'original sound', musicAuthor: 'Starbucks', musicOriginal: 'true' }),
+    ]
+    mocks.sounds.value = [
+      { music_id: '7569170629427513360', video_count: 19_700, checked_at: checked, video_count_prev: 12_000, checked_at_prev: new Date(Date.now() - 8 * day).toISOString() },
+    ]
+    render(await AdsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId(`ad-sound-${ID_A}`)).toHaveTextContent('Sound: Restless by untitled · licensed music · 19.7K videos · Trending')
+    expect(screen.getByTestId(`ad-sound-${ID_B}`)).toHaveTextContent('Sound: Original sound by Starbucks')
+    expect(screen.getByRole('combobox', { name: 'Sound' })).toBeInTheDocument()
+    expect(screen.queryByTestId('ad-sound-paused')).toBeNull()
+
+    render(await AdsPage({ searchParams: Promise.resolve({ sound: 'trending' }) }))
+    expect(screen.getByText('1 of 2 rows')).toBeInTheDocument()
+
+    cleanup()
+    render(await AdDetailPage({ params: Promise.resolve({ adId: ID_A }) }))
+    expect(screen.getByRole('link', { name: /Restless by untitled/ })).toHaveAttribute('href', 'https://www.tiktok.com/music/Restless-7569170629427513360')
+    expect(screen.getByText(/^19\.7K videos \(checked/)).toBeInTheDocument()
+    expect(screen.getByText('+7.7K videos in 7 days (+64%)')).toBeInTheDocument()
+    expect(screen.getByTestId('ad-sound-help')).toHaveTextContent('checked weekly')
+  })
+
+  it('says the weekly sound check is paused when the month reached $50 (ENG-2480)', async () => {
+    mocks.ledger.value = [{ cost_usd: 49.95 }]
+    render(await AdsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('ad-sound-paused')).toHaveTextContent('paused: monthly limit reached')
   })
 
   it('shows only one type when the Type filter is set', async () => {

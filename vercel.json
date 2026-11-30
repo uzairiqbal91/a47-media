@@ -152,6 +152,10 @@
       "schedule": "*/10 * * * *"
     },
     {
+      "path": "/api/cron/ad-sound-check",
+      "schedule": "15 3 * * *"
+    },
+    {
       "path": "/api/cron/apify-cost-reconcile",
       "schedule": "*/10 * * * *"
     },

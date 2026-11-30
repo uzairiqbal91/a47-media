@@ -189,3 +189,27 @@ describe('searchAdLibrary', () => {
     expect(SEARCH_AD_LIBRARY_BUCKET).toBe('ad-library')
   })
 })
+
+describe('search_ad_library sound (ENG-2480)', () => {
+  it('returns each hit’s TikTok sound and filters by trending', async () => {
+    const service = {} as SupabaseClient
+    const day = 86_400_000
+    const tiktok: AdLibraryRow[] = [
+      { ...base, id: 'ad-trend', source: 'tiktok_competitor_profile', music: { musicId: '111111', name: 'Restless', author: 'untitled', original: false } },
+      { ...base, id: 'ad-own', source: 'tiktok_competitor_profile', music: { musicId: '222222', name: 'original sound', author: 'Nike', original: true } },
+    ]
+    const stats = new Map([
+      ['111111', { videoCount: 19_700, checkedAt: new Date(Date.now() - day).toISOString(), videoCountPrev: 12_000, checkedAtPrev: new Date(Date.now() - 8 * day).toISOString() }],
+    ])
+    const outcome = await searchAdLibrary(
+      { role: 'staff' },
+      { sound: 'trending' },
+      { service, load: async () => tiktok, sign: async () => new Map(), loadSounds: async () => ({ stats, heard: new Map() }) },
+    )
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) return
+    expect(outcome.hits.map((h) => h.id)).toEqual(['ad-trend'])
+    expect(outcome.hits[0].sound).toEqual({ name: 'Restless', author: 'untitled', original: false, videos: 19_700, trending: true })
+    expect(outcome.text).toContain('Sound: Restless by untitled · licensed music · 19.7K videos · Trending.')
+  })
+})

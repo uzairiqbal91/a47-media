@@ -51,6 +51,7 @@ const KEY: Array<[string, string]> = [
   [AD_TYPE_LABELS.trend_post, AD_TAG_HELP.trend_post],
   ['Not an ad', AD_TAG_HELP.not_ad],
   ['Famous / character', AD_TAG_HELP.famous],
+  ['Trending sound', AD_TAG_HELP.trending_sound],
 ]
 
 /** A small key that explains every tag in plain words. */
