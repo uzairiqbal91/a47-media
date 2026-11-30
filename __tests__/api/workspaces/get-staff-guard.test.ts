@@ -139,13 +139,15 @@ describe('GET /api/workspaces/[id] — database errors stay server-side (ENG-248
     getUser.mockResolvedValue({ data: { user: { id: STAFF_USER_ID } } })
     rpc.mockResolvedValue({ data: true, error: null })
     detailTerminal.mockResolvedValueOnce({ data: null, error: { code: '42P01', message: LEAK } })
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
     const res = await GET_DETAIL(new NextRequest(`http://localhost/api/workspaces/${WORKSPACE_ID}`), DETAIL_PARAMS)
     expect(res.status).toBe(500)
     const body = await res.json()
     expect(JSON.stringify(body)).not.toContain('workspace_kind_check')
     expect(body.error).toMatch(/Could not load this workspace/)
+    expect(errorSpy).toHaveBeenCalled()
+    errorSpy.mockRestore()
   })
 
   it('a failed detail read answers 500 with a plain sentence, not the database message', async () => {
@@ -154,13 +156,15 @@ describe('GET /api/workspaces/[id] — database errors stay server-side (ENG-248
     detailTerminal
       .mockResolvedValueOnce({ data: { id: WORKSPACE_ID }, error: null })
       .mockResolvedValueOnce({ data: null, error: { code: '42P01', message: LEAK } })
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
     const res = await GET_DETAIL(new NextRequest(`http://localhost/api/workspaces/${WORKSPACE_ID}`), DETAIL_PARAMS)
     expect(res.status).toBe(500)
     const body = await res.json()
     expect(JSON.stringify(body)).not.toContain('workspace_kind_check')
     expect(body.error).toMatch(/Could not load this workspace/)
+    expect(errorSpy).toHaveBeenCalled()
+    errorSpy.mockRestore()
   })
 
   it('a missing workspace still answers 404', async () => {
