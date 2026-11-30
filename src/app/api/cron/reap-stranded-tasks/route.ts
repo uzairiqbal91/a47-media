@@ -585,7 +585,7 @@ export async function GET(request: NextRequest) {
   const voiceCutoff = new Date(Date.now() - STRANDED_VOICE_AFTER_MS).toISOString()
   const { data: strandedVoice, error: voiceReadError } = await client
     .from('ai_voice_generations')
-    .select('id, publisher_id, status, credits_charged, credits_refunded')
+    .select('id, publisher_id, credits_charged, credits_refunded')
     .in('status', ['pending', 'processing'])
     .lt('created_at', voiceCutoff)
     .order('created_at', { ascending: true })
@@ -609,7 +609,9 @@ export async function GET(request: NextRequest) {
       : await settleMediaJob(
         client,
         'voice',
-        { id: row.id, publisherId: row.publisher_id, amount: charged, status: row.status ?? null },
+        // No status passed: the settle re-reads the row, so one the route finalized since this
+        // batch was selected reads `completed` and is never refunded (ENG-2487).
+        { id: row.id, publisherId: row.publisher_id, amount: charged },
         { kind: 'failed', reason: 'timeout' },
       ) === 'refunded'
 
@@ -660,7 +662,7 @@ export async function GET(request: NextRequest) {
   const imageCutoff = new Date(Date.now() - STRANDED_IMAGE_AFTER_MS).toISOString()
   const { data: strandedImages, error: imageReadError } = await client
     .from('ai_image_generations')
-    .select('id, publisher_id, status, credits_refunded, quality, model')
+    .select('id, publisher_id, credits_refunded, quality, model')
     .in('status', ['pending', 'processing'])
     .lt('created_at', imageCutoff)
     .order('created_at', { ascending: true })
@@ -702,7 +704,7 @@ export async function GET(request: NextRequest) {
           id: row.id,
           publisherId: row.publisher_id,
           amount: imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
-          status: row.status ?? null,
+          // No status: re-read, as the voice sweep above.
         },
         { kind: 'failed', reason: 'timeout' },
       ) === 'refunded'

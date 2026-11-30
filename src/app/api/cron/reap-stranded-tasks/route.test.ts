@@ -521,6 +521,12 @@ function makeClient() {
       /** The row this chain resolves to, for the single-row reads the graphics path makes. */
       const singleRow = (): Record<string, unknown> | null => {
         const runIdFilter = sweep.filters.find((f) => f.column === 'run_id')
+        // ENG-2487 — the settle's own status read, answered from the row's MODELLED state now.
+        if (!sweep.update && (sweep.table === 'ai_voice_generations' || sweep.table === 'ai_image_generations')) {
+          const id = String(sweep.filters.find((f) => f.op === 'eq' && f.column === 'id')?.value)
+          const states = sweep.table === 'ai_voice_generations' ? strandedVoiceStates : strandedImageStates
+          return id in states ? { status: states[id] } : null
+        }
         if (sweep.table === 'content_outputs') {
           if (sweep.update) {
             outputWrites.push({
@@ -1557,6 +1563,14 @@ describe('AI Voice stranded-generation sweep', () => {
     expect(mockRefundVoice).toHaveBeenCalledWith(expect.anything(), 'gen-1', 'pub-1', 7, 'timeout')
     expect(voiceWrites[0].update).toMatchObject({ status: 'failed', error_code: 'timeout' })
     expect((await res.json()).reaped.voiceRefunded).toBe(1)
+  })
+
+  it('ENG-2487 — never refunds a reading the route finished after this batch was selected', async () => {
+    strandedVoice = [voiceRow()]
+    strandedVoiceStates = { 'gen-1': 'completed' }
+    await run()
+
+    expect(mockRefundVoice).not.toHaveBeenCalled()
   })
 
   it('does not refund a reading a person already cancelled', async () => {

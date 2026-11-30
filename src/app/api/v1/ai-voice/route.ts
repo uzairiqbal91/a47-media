@@ -549,11 +549,28 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
        * being made is left to this request's failure path, so it is refunded HERE (`settleFailed`
        * is idempotent per generation). "Returned" is said only when the row records it.
        */
+      const readRow = async () => (await serviceClient.from('ai_voice_generations')
+        .select('status, credits_refunded')
+        .eq('id', row.id)
+        .maybeSingle()).data as { status?: string | null; credits_refunded?: boolean | null } | null
+      /**
+       * ENG-2487 — what the finalize write set, once it was sent. If its reply is lost but the write
+       * landed, the row reads `completed`: that reading is delivered, so the catch answers it as one.
+       */
+      let finalizePatch: Record<string, unknown> | null = null
+      /** A failed signed URL never undoes a finished reading: the library re-signs it on the next load. */
+      const signFor = async (storagePath: string): Promise<string | null> => {
+        try {
+          const { data: signed } = await serviceClient.storage
+            .from(AI_VOICE_BUCKET)
+            .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS)
+          return signed?.signedUrl ?? null
+        } catch (signError) {
+          console.error(`[ai-voice] signed URL mint failed for ${storagePath}:`, signError)
+          return null
+        }
+      }
       const cancelledAnswer = async (): Promise<NextResponse | null> => {
-        const readRow = async () => (await serviceClient.from('ai_voice_generations')
-          .select('status, credits_refunded')
-          .eq('id', row.id)
-          .maybeSingle()).data as { status?: string | null; credits_refunded?: boolean | null } | null
         const current = await readRow()
         if (current?.status !== 'cancelled') return null
         const refunded = current.credits_refunded === true
@@ -600,14 +617,15 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
 
         const durationSec = synthesis.durationSec
           ?? Math.round((synthesis.audio.byteLength / MP3_BYTES_PER_SECOND) * 10) / 10
+        finalizePatch = {
+          status: 'completed',
+          storage_path: storagePath,
+          duration_sec: durationSec > 0 ? durationSec : null,
+          completed_at: new Date().toISOString(),
+        }
         const { data: completed, error: completeError } = await serviceClient
           .from('ai_voice_generations')
-          .update({
-            status: 'completed',
-            storage_path: storagePath,
-            duration_sec: durationSec > 0 ? durationSec : null,
-            completed_at: new Date().toISOString(),
-          })
+          .update(finalizePatch)
           .eq('id', row.id)
           // CAS, mirroring the cron's mark-failed: never overwrite a terminal status
           // another writer already set. Without it a sweep that just failed-and-
@@ -631,18 +649,17 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
          * is paid for; the worst honest outcome is a row the library re-signs on the
          * next load.
          */
-        let signedUrl: string | null = null
-        try {
-          const { data: signed } = await serviceClient.storage
-            .from(AI_VOICE_BUCKET)
-            .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS)
-          signedUrl = signed?.signedUrl ?? null
-        } catch (signError) {
-          console.error(`[ai-voice] signed URL mint failed for ${storagePath}:`, signError)
-        }
-
-        return NextResponse.json({ generation: publicGeneration(completed as Record<string, unknown>), audioUrl: signedUrl })
+        return NextResponse.json({ generation: publicGeneration(completed as Record<string, unknown>), audioUrl: await signFor(storagePath) })
       } catch (error) {
+        // ENG-2487 — the finalize landed and only its reply was lost: the reading is delivered. Keep
+        // the audio and the charge, and answer it as finished (never delete it, never refund it).
+        if (finalizePatch && uploadedPath && (await readRow())?.status === 'completed') {
+          console.error(`[ai-voice] finalize reply lost for ${row.id}, but the row reads completed: delivered`)
+          return NextResponse.json({
+            generation: publicGeneration({ ...(row as Record<string, unknown>), ...finalizePatch }),
+            audioUrl: await signFor(uploadedPath),
+          })
+        }
         const errorCode = classifyError(error)
         const safeError = userFacingError(error, errorCode)
         if (error instanceof StudioVoiceSynthesisError && error.code === 'INVALID_AUDIO') {
@@ -689,14 +706,17 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
         const cancelled = await cancelledAnswer()
         if (cancelled) return cancelled
 
-        // ENG-2487 — settled, not refunded blindly: a row that reads `completed` (the finalize
-        // landed, only its reply was lost) is a delivered reading, so it is escalated, never refunded.
-        const refunded = await settleMediaJob(
+        // ENG-2487 — settled, not refunded blindly: a row that reads `completed` is a delivered
+        // reading, so it is escalated, never refunded. "Returned" is said when this call returned
+        // it, or the row records an earlier refund (the stranded sweep's, which answers -1 here).
+        const settled = await settleMediaJob(
           serviceClient,
           'voice',
           { id: row.id, publisherId, amount: row.credits_charged ?? creditCost },
           { kind: 'failed', reason: errorCode },
-        ) === 'refunded'
+        )
+        const refunded = settled === 'refunded'
+          || (settled === 'not_refunded' && (await readRow())?.credits_refunded === true)
 
         const refundNote = refunded
           ? 'Your usage has been returned.'

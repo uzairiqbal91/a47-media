@@ -868,14 +868,26 @@ describe('POST /api/ai-voice', () => {
     expect(mockRemove).toHaveBeenCalledWith([`user-1/${STOCK.generationId}.mp3`])
   })
 
-  it('ENG-2487 — a finalize whose reply was lost but landed (the row reads completed) is never refunded', async () => {
+  it('ENG-2487 — a finalize whose reply was lost but landed (the row reads completed) is delivered: kept, not deleted, not refunded', async () => {
     completeOverride = { data: null, error: { message: 'connection reset' } }
     statusLookupResult = { data: { status: 'completed', credits_refunded: false }, error: null }
-    const body = await (await POST(req(STOCK))).json()
-    // A delivered reading is never refunded: it is escalated for a person to check instead.
+    const res = await POST(req(STOCK))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.generation).toMatchObject({ status: 'completed' })
+    expect(body.audioUrl).toBe('https://signed.example/a.mp3')
     expect(mockRefund).not.toHaveBeenCalled()
-    expect(body.refunded).toBe(false)
-    expect(body.error).not.toMatch(/has been returned/i)
+    expect(mockRemove).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }))
+  })
+
+  it('ENG-2487 — a failure whose usage the stranded sweep already returned says it was returned', async () => {
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
+    statusLookupResult = { data: { status: 'failed', credits_refunded: true }, error: null }
+    mockRefund.mockResolvedValue(false) // the -1 sentinel: already refunded
+    const body = await (await POST(req(STOCK))).json()
+    expect(body.refunded).toBe(true)
+    expect(body.error).toMatch(/has been returned/i)
   })
 
   // --- refund honesty -------------------------------------------------------
