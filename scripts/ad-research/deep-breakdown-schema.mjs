@@ -43,7 +43,7 @@ Rules:
   - "flags": any of ${LINE_FLAGS.join(", ")}.
 - Never name a song or artist from memory. If you clearly hear sung words, copy one exact sung line into "sound.lyricLine"; otherwise null.
 - "culturalRefs": memes, trend formats ("pov:", "please don't be ugly"), pop culture, slang, holidays and seasons. For each, say what it means and why it works here, and set "needsWebCheck": true when the meaning depends on a recent trend you may not know well.
-- "whatToKeep": the parts a remake must keep to work (the format, a beat-synced reveal, the mood…), as short lines. Never invent product claims.
+- "whatToKeep": the parts a remake must keep to work (the format, a beat-synced reveal, the mood…), as short lines another brand could follow. Never name the advertiser, its brand, product or slogan, and never invent product claims.
 
 JSON shape:
 {
