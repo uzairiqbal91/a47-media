@@ -16,11 +16,23 @@ import * as path from 'node:path'
 /** Functions that make a paid model call when invoked. */
 const MODEL_CALL = /^(callOpenRouter\w*|callGemini\w*|generateGptImage|generateSingleImage)$/
 
-/** A route that names one of these charges usage or rate-limits the caller. */
-const COST_GUARD = /deduct_credits|usage_take|refund_usage_difference|checkRateLimit\(|checkDbRateLimit\(|enforceEnhanceRateLimit\(|enforceRewriteRateLimit\(|consumeRateLimit\(/
+/**
+ * A route that names one of these (outside comments) charges usage or rate-limits the caller across
+ * every server copy. The in-memory `checkRateLimit` is NOT one: it counts per server copy, so it does
+ * not cap spend; a route guarded only by it is listed below.
+ */
+const COST_GUARD = /deduct_credits|usage_take|refund_usage_difference|checkDbRateLimit\(|enforceEnhanceRateLimit\(|enforceRewriteRateLimit\(/
 
 /** Route files allowed to call a model with neither, and why. Keep this short. */
-const LISTED: Record<string, string> = {}
+const LISTED: Record<string, string> = {
+  'src/app/api/ai-videos/ugc-brief/route.ts':
+    'Limited only per server copy (in-memory checkRateLimit, 8 a minute). Weaker than a database limit; known, not yet moved.',
+}
+
+/** The source without comments, so a guard named only in a comment does not count. */
+function code(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+}
 
 const API_ROOT = path.join(process.cwd(), 'src', 'app')
 
@@ -34,10 +46,16 @@ function routeFiles(dir: string): string[] {
   return out
 }
 
-/** Names imported from `@/lib/ai` or `@/lib/ai/<module>` that make a model call. */
+/**
+ * Model-calling names imported from `@/lib/ai` or any module under it, including a namespace import
+ * of a module that makes model calls. Helpers that call a model inside another lib module (for example
+ * a topic-search helper) are not seen: this is a tripwire for the direct shape only.
+ */
 export function modelCallsImported(source: string): string[] {
   const names: string[] = []
-  const imports = /import\s*\{([^}]*)\}\s*from\s*['"]@\/lib\/ai(?:\/[\w-]+)?['"]/g
+  const namespaces = /import\s*\*\s*as\s+\w+\s+from\s*['"]@\/lib\/ai(?:\/(openrouter|gemini-image|gpt-image|seedream))?['"]/g
+  for (const match of source.matchAll(namespaces)) names.push(`* from ${match[1] ?? 'ai'}`)
+  const imports = /import\s*\{([^}]*)\}\s*from\s*['"]@\/lib\/ai(?:\/[\w-]+)*['"]/g
   for (const match of source.matchAll(imports)) {
     for (const raw of match[1].split(',')) {
       const name = raw.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]
@@ -58,7 +76,7 @@ describe('every route that calls a model directly charges or rate-limits (ENG-24
 
   it.each(routes.map((r) => [r.file, r.source] as const))('%s charges, rate-limits, or is listed', (file, source) => {
     if (LISTED[file]) return
-    expect(COST_GUARD.test(source), `${file} calls a model with no charge and no rate limit`).toBe(true)
+    expect(COST_GUARD.test(code(source)), `${file} calls a model with no charge and no cross-server rate limit`).toBe(true)
   })
 
   it('every listed route still exists and still calls a model', () => {
@@ -72,6 +90,10 @@ describe('every route that calls a model directly charges or rate-limits (ENG-24
     expect(modelCallsImported(unguarded)).toEqual(['callOpenRouter'])
     expect(COST_GUARD.test(unguarded)).toBe(false)
     expect(modelCallsImported("import { type X, callOpenRouterVision as see } from '@/lib/ai/openrouter'")).toEqual(['callOpenRouterVision'])
+    expect(modelCallsImported("import * as or from '@/lib/ai/openrouter'")).toEqual(['* from openrouter'])
+    // A guard named only in a comment, or the per-server in-memory limiter, does not count.
+    expect(COST_GUARD.test(code('// checkDbRateLimit(key)\nawait callOpenRouter()'))).toBe(false)
+    expect(COST_GUARD.test(code('checkRateLimit(key, 8, 60_000)'))).toBe(false)
   })
 })
 
@@ -82,7 +104,9 @@ describe('every route that calls a model directly charges or rate-limits (ENG-24
 describe('pinned: uncharged model calls bounded another way (ENG-2488)', () => {
   const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'utf8')
 
-  it('brand-kit upload scoring (one Gemini Flash vision call) runs once per picture, deduplicated by sha1 per kit', () => {
+  // Bounded per DISTINCT picture only, not per person: a script promoting many different pictures is
+  // not capped. Small (one Flash call each), known, not yet limited. The pin keeps the dedupe in place.
+  it('brand-kit upload scoring (one Gemini Flash vision call) runs once per distinct picture, deduplicated by sha1 per kit', () => {
     const route = read('src/app/api/w/[workspaceId]/brand-kit/assets/promote/route.ts')
     expect(route).toContain('scoreUploadedBrandAsset(')
     expect(route).toContain(".eq('sha1', sha1)")

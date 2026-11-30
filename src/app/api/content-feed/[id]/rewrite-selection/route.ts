@@ -137,7 +137,9 @@ export async function POST(
 
   // ENG-2488 — the rewrite is an uncharged model call, so it is capped per person. Counted only after
   // the workspace check (a refused caller uses none of their allowance) and before the model runs.
-  // The database limiter fails open: a limiter outage allows the rewrite.
+  // The database limiter fails open: a limiter outage allows the rewrite. A rewrite the model then
+  // fails (502) still counts; at 20 a minute a person retrying through a provider outage is the
+  // accepted cost of not refunding counts.
   const limited = await enforceRewriteRateLimit(user.id)
   if (limited) return limited
 

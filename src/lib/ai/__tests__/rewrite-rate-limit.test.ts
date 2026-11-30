@@ -41,6 +41,6 @@ describe('enforceRewriteRateLimit (ENG-2488)', () => {
   it('a full day window says when the person can rewrite again', async () => {
     answer = { allowed: false, retryAfterSec: 7_200, window: { windowSeconds: 86_400, max: REWRITE_PER_DAY } }
     const res = await enforceRewriteRateLimit('user-1')
-    expect((await res!.json()).error).toBe(`You've reached today's limit of ${REWRITE_PER_DAY} AI rewrites. You can rewrite again in about 2 hour(s).`)
+    expect((await res!.json()).error).toBe(`You've reached the limit of ${REWRITE_PER_DAY} AI rewrites in 24 hours. You can rewrite again in about 2 hour(s).`)
   })
 })

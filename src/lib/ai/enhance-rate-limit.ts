@@ -45,7 +45,7 @@ export async function enforceRewriteRateLimit(userId: string): Promise<NextRespo
   const result = await checkDbRateLimit(`ai-rewrite:${userId}`, REWRITE_WINDOWS)
   if (result.allowed) return null
   const message = result.window.windowSeconds >= 86_400
-    ? `You've reached today's limit of ${REWRITE_PER_DAY} AI rewrites. You can rewrite again in about ${Math.ceil(result.retryAfterSec / 3600)} hour(s).`
+    ? `You've reached the limit of ${REWRITE_PER_DAY} AI rewrites in 24 hours. You can rewrite again in about ${Math.ceil(result.retryAfterSec / 3600)} hour(s).`
     : `You're rewriting very quickly. Please wait ${result.retryAfterSec} seconds and try again.`
   return rateLimitedResponse(result.retryAfterSec, message)
 }
