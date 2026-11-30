@@ -35,8 +35,7 @@ import { dispatchAudioSceneGeneration } from '@/lib/ai/audio-scene-dispatch'
 import { settleFailedAudioSceneGeneration } from '@/lib/ai/process-audio-scene'
 import { dispatchMusicGeneration } from '@/lib/ai/music-dispatch'
 import { markMusicIndeterminate, settleFailedMusicGeneration } from '@/lib/ai/process-music'
-import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
-import { refundImageCredits } from '@/lib/credits/refund-image-credits'
+import { settleMediaJob } from '@/lib/media-job/settle-media-job'
 import { imageCreditsPerImage, imageModelIdFromStored } from '@/lib/ai/ai-image-models'
 import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
 import { queryQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
@@ -607,7 +606,14 @@ export async function GET(request: NextRequest) {
     const nothingToRefund = row.credits_refunded || charged <= 0
     const refunded = nothingToRefund
       ? false
-      : await refundVoiceCredits(client, row.id, row.publisher_id, charged, 'timeout')
+      : await settleMediaJob(
+        client,
+        'voice',
+        // No status passed: the settle re-reads the row, so one the route finalized since this
+        // batch was selected reads `completed` and is never refunded (ENG-2487).
+        { id: row.id, publisherId: row.publisher_id, amount: charged },
+        { kind: 'failed', reason: 'timeout' },
+      ) === 'refunded'
 
     const { error: markError } = await client
       .from('ai_voice_generations')
@@ -691,13 +697,17 @@ export async function GET(request: NextRequest) {
     const nothingToRefund = row.credits_refunded === true || seedreamEditIds?.has(row.id) === true
     const refunded = nothingToRefund
       ? false
-      : await refundImageCredits(
+      : await settleMediaJob(
         client,
-        row.id,
-        row.publisher_id,
-        imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
-        'timeout',
-      )
+        'image',
+        {
+          id: row.id,
+          publisherId: row.publisher_id,
+          amount: imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
+          // No status: re-read, as the voice sweep above.
+        },
+        { kind: 'failed', reason: 'timeout' },
+      ) === 'refunded'
 
     const { error: markError } = await client
       .from('ai_image_generations')
@@ -773,13 +783,17 @@ export async function GET(request: NextRequest) {
   }
 
   for (const row of refundable) {
-    const refunded = await refundImageCredits(
+    const refunded = await settleMediaJob(
       client,
-      row.id,
-      row.publisher_id,
-      imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
-      'failed, not refunded',
-    )
+      'image',
+      {
+        id: row.id,
+        publisherId: row.publisher_id,
+        amount: imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
+        status: row.status,
+      },
+      { kind: 'failed', reason: 'failed, not refunded' },
+    ) === 'refunded'
     if (refunded) imagesRefunded++
     else imagesRefundFailed++
   }
@@ -1039,7 +1053,7 @@ export async function GET(request: NextRequest) {
       // Not routine: the user is still out of pocket and a refund alert was raised.
       voiceRefundFailed,
       imagesRefunded,
-      // Same: still out of pocket, alert already raised by refundImageCredits.
+      // Same: still out of pocket, alert already raised by the refund (settleMediaJob → refundImageCredits).
       imagesRefundFailed,
       cloneProviderAttemptsAlerted,
       cloneRegistrationsFailed,
