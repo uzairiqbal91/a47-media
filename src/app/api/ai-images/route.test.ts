@@ -477,14 +477,15 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(rpcNames()).not.toContain('refund_image_credits')
   })
 
-  it('ENG-1644 — a failed-write whose reply was lost (the row reads failed) is refunded with the batch', async () => {
+  it('ENG-1644 — a failed-write whose reply was lost (the row reads failed) is refunded once, on its own row (ENG-2487)', async () => {
     mocks.generateGptImage.mockRejectedValue(new Error('Provider unavailable'))
     mocks.updateAnswers.push({ data: { id: 'generation-1' }, error: null }, { data: null, error: { message: 'connection reset' } })
     mocks.generationQuery.maybeSingle.mockResolvedValueOnce({ data: { status: 'failed' }, error: null })
     const response = await postBody({ prompt: 'A detailed landscape poster', count: 1, reference_image_urls: [], autoPlan: autoPlan() })
 
     expect(await response.json()).toEqual({ images: [{ id: 'generation-1', status: 'failed', error_message: 'Provider unavailable' }] })
-    expect(rpcNames()).toContain('refund_credits')
+    expect(rpcNames().filter((name) => name === 'refund_image_credits')).toHaveLength(1)
+    expect(rpcNames()).not.toContain('refund_credits')
   })
 
   it('ENG-1644 — a picture cancelled while it was being made is refunded once, per picture', async () => {
@@ -564,7 +565,9 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(response.status).toBe(200)
     const calls = mocks.serviceClient.rpc.mock.calls as unknown as [string, Record<string, unknown>][]
     expect(calls).toContainEqual(['deduct_credits', expect.objectContaining({ p_amount: 102 })])
-    expect(calls).toContainEqual(['refund_credits', expect.objectContaining({ p_amount: 102 })])
+    // ENG-2487 — refunded on its own row: a failed GPT picture never settled, so the whole hold comes back.
+    expect(calls).toContainEqual(['refund_image_credits', expect.objectContaining({ p_amount: 102 })])
+    expect(calls.map(call => call[0])).not.toContain('refund_credits')
     expect(calls.map(call => call[0])).not.toContain('refund_usage_difference')
   })
 
