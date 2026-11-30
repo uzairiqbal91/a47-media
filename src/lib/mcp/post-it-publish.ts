@@ -46,9 +46,15 @@ async function publishOutput(input: {
   actorUserId: string
   machineActor: boolean
 }): Promise<PostItSettle> {
-  const pictures = await picturesWait(input.service, input.post.id)
-  if (pictures) return settleVendorPost({ submitted: 'refused', refusal: pictures })
-  const stamped = await stampApproved(input.service, input.post.id, input.actorUserId)
+  // ENG-2489 — with the switch on, the publisher writes this approval only after its checks pass, so a
+  // refused post never flips the piece to approved even for a moment. Off: the stamp-first order below.
+  const approveAfterChecks = postItApprovesAfterChecks()
+  let stamped = false
+  if (!approveAfterChecks) {
+    const pictures = await picturesWait(input.service, input.post.id)
+    if (pictures) return settleVendorPost({ submitted: 'refused', refusal: pictures })
+    stamped = await stampApproved(input.service, input.post.id, input.actorUserId)
+  }
   const result = await publishContentOutputHeadless(input.service, {
     contentOutputId: input.post.id,
     workspaceId: input.workspaceId,
@@ -57,6 +63,7 @@ async function publishOutput(input: {
     publisherUserId: input.actorUserId,
     postNow: true,
     reason: { kind: 'operator' },
+    ...(approveAfterChecks ? { approveAs: input.actorUserId } : {}),
     // ENG-2414 — the publisher's own refusal for a piece held for a person check, read from the stored slides.
     ...(input.machineActor ? { machineActor: true } : {}),
     // ENG-2213 — a piece that mirrors an ad has no caption of its own: post the ad's, as previewed.
@@ -65,7 +72,7 @@ async function publishOutput(input: {
     ...(input.post.captionFromAd ? { captionOverride: input.post.caption } : { expectedCaption: input.post.caption }),
   })
   if (!result.ok && result.submitted !== 'unknown' && result.refusal.code !== 'already_in_flight') {
-    if (stamped) await revertApproval(input.service, input.post.id, input.actorUserId)
+    if (stamped || result.approvalStamped) await revertApproval(input.service, input.post.id, input.actorUserId)
     return settleVendorPost({
       submitted: 'refused',
       refusal: result.refusal.reason,
@@ -172,6 +179,11 @@ async function adPostHandedOver(service: SupabaseClient, attemptId: string): Pro
     .eq('attempt_id', attemptId)
     .maybeSingle()
   return !error && Boolean((data as { provider_post_id?: string | null } | null)?.provider_post_id)
+}
+
+/** ENG-2489 — on only when set to exactly `true`. Unset or anything else keeps the stamp-first order. */
+export function postItApprovesAfterChecks(): boolean {
+  return process.env.POST_IT_APPROVE_AFTER_CHECKS === 'true'
 }
 
 async function picturesWait(service: SupabaseClient, postId: string): Promise<string | null> {

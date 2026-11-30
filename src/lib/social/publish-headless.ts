@@ -251,6 +251,8 @@ export interface PublishHeadlessSuccess {
   /** The PROVIDER's post id — what the webhook and the poll cron correlate on. */
   externalId: string
   sourcesOmitted: boolean
+  /** ENG-2489 — this call wrote the `approveAs` approval. The caller undoes it on a refusal. */
+  approvalStamped?: boolean
 }
 
 export interface PublishHeadlessFailure {
@@ -272,6 +274,8 @@ export interface PublishHeadlessFailure {
    * of it that can drift.
    */
   actorFailure?: Exclude<WorkspaceActorResult, { ok: true }>
+  /** ENG-2489 — this call wrote the `approveAs` approval before refusing. The caller undoes it. */
+  approvalStamped?: boolean
 }
 
 export type PublishHeadlessResult = PublishHeadlessSuccess | PublishHeadlessFailure
@@ -323,6 +327,13 @@ export interface PublishHeadlessInput {
    * piece carrying an AI likeness of a real person is refused: a person posts it from A47 after looking at it.
    */
   machineActor?: boolean
+  /**
+   * ENG-2489 — post_it: this person's post IS the approval of a draft or waiting piece. The checks run as
+   * if it were approved, and the approval is written only once every check before the compliance
+   * chokepoint has passed (a compare-and-swap from draft / pending_review, so a reject in between wins).
+   * `approvalStamped` on the result says it was written, so the caller can undo it on a later refusal.
+   */
+  approveAs?: string
   reason: PublishReason
 }
 
@@ -391,6 +402,8 @@ export interface PreparedPublish {
   postRowId: string | null
   /** `runs.publisher_id` for this output. Studio files must live under this folder. */
   publisherId: string | null
+  /** ENG-2489 — the `approveAs` approval was written by this call. */
+  approvalStamped?: boolean
 }
 
 export type PreparePublishResult = PreparedPublish | PublishHeadlessFailure
@@ -868,7 +881,11 @@ export async function preparePublish(
   // ─── The free content checks: approval, cancelled plan, pictures, carousel QA (ENG-2486) ───
   // Shared with the WordPress route through `checkContentGates`. Here, before any paid check and
   // before the compliance chokepoint, for the reasons given on that function.
-  const gates = await checkContentGates(service, output, {
+  // ENG-2489 — post_it's post is the approval of a draft or waiting piece: checked as approved, written later.
+  const approveAs = input.approveAs && ['draft', 'pending_review'].includes(output.review_status ?? '')
+    ? input.approveAs
+    : null
+  const gates = await checkContentGates(service, approveAs ? { ...output, review_status: 'approved' } : output, {
     machineActor: input.machineActor === true,
     routine: input.reason.kind === 'daily_routine' ? { isGraphic: formatSpec?.spec_name === GRAPHIC_SPEC_NAME } : null,
   })
@@ -1112,6 +1129,38 @@ export async function preparePublish(
     }
   }
 
+  // ─── ENG-2489 — write post_it's approval, now that every check above has passed ───
+  // Before the compliance chokepoint, never after it: a refusal after `beginPublishing` strands a regulated
+  // piece in `publishing`. A compare-and-swap from draft / pending_review, so a person who rejected (or
+  // took back) the piece while the checks ran wins. Someone else's approval in between is still an approval.
+  let approvalStamped = false
+  if (approveAs) {
+    const { data: stamped, error: stampError } = await service
+      .from('content_outputs')
+      .update({ review_status: 'approved', reviewed_by: approveAs, reviewed_at: new Date().toISOString() })
+      .eq('id', contentOutputId)
+      .in('review_status', ['draft', 'pending_review'])
+      .select('id')
+      .maybeSingle()
+    if (stampError) throw new Error(stampError.message)
+    if (stamped) {
+      approvalStamped = true
+    } else {
+      const { data: nowRow, error: nowError } = await service.from('content_outputs').select('review_status').eq('id', contentOutputId).maybeSingle()
+      if (nowError) throw new Error(nowError.message)
+      const nowStatus = (nowRow as { review_status?: string | null } | null)?.review_status ?? null
+      if (nowStatus !== 'approved' && nowStatus !== 'published') {
+        return refuse('approval_gate', 'approval', APPROVAL_CHANGED_MESSAGE, {
+          status: 409,
+          body: { error: APPROVAL_CHANGED_MESSAGE, code: 'approval_changed' },
+        })
+      }
+    }
+  }
+  /** A refusal after the approval was written says so, so the caller can undo it. */
+  const refuseAfterStamp = (failure: PublishHeadlessFailure): PublishHeadlessFailure =>
+    approvalStamped ? { ...failure, approvalStamped: true } : failure
+
   // ─── The compliance chokepoint ───
   // A regulated piece without a valid independent approval, an unchanged artifact and a fresh
   // ruleset is REFUSED here. The unattended caller records it as held; nothing bypasses it.
@@ -1128,10 +1177,10 @@ export async function preparePublish(
     const mapped = publishBlockedToHttp(e)
     if (mapped) {
       // The guard's own reason is preserved verbatim — it names which compliance rule refused.
-      return refuse('compliance_blocked', 'compliance', mapped.body.error, {
+      return refuseAfterStamp(refuse('compliance_blocked', 'compliance', mapped.body.error, {
         status: mapped.status,
         body: mapped.body as unknown as Record<string, unknown>,
-      })
+      }))
     }
     throw e
   }
@@ -1144,10 +1193,10 @@ export async function preparePublish(
       '[publish-headless] Approval gate exempted a piece the compliance guard does not treat as regulated',
       { contentOutputId, workspaceId: gatedWorkspaceId },
     )
-    return refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
+    return refuseAfterStamp(refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
       status: 400,
       body: { error: APPROVAL_REQUIRED_MESSAGE },
-    })
+    }))
   }
 
   // ─── Claim the `uploading` slot ───
@@ -1163,12 +1212,12 @@ export async function preparePublish(
     payload: input.payload ?? undefined,
   })
   if (!claimed) {
-    return refuse(
+    return refuseAfterStamp(refuse(
       'already_in_flight',
       'concurrency',
       'A post is already in progress for this platform',
       { status: 409, body: { error: 'A post is already in progress for this platform' } },
-    )
+    ))
   }
 
   // ENG-1862 — the approval read above was taken before the claim judge (a model call, seconds long).
@@ -1195,17 +1244,17 @@ export async function preparePublish(
     const nowStatus = fresh?.review_status ?? null
     if (!clearance.regulated && nowStatus !== 'approved' && nowStatus !== 'published') {
       await giveUpSlot('Its approval was taken back before it was sent, so nothing was posted.')
-      return refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
+      return refuseAfterStamp(refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
         status: 400,
         body: { error: APPROVAL_REQUIRED_MESSAGE },
-      })
+      }))
     }
     if (savedCarouselCaption !== null && fresh && carouselCopyCaption(fresh.carousel_copy) !== savedCarouselCaption) {
       await giveUpSlot(CAPTION_CHANGED_MESSAGE)
-      return refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
+      return refuseAfterStamp(refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
         status: 409,
         body: { error: CAPTION_CHANGED_MESSAGE, code: 'caption_changed' },
-      })
+      }))
     }
   }
 
@@ -1244,6 +1293,7 @@ export async function preparePublish(
     pfmAccountId: connection.postforme_account_id as string,
     postRowId: (claimedRow as { id?: string } | null)?.id ?? null,
     publisherId: runPublisherId,
+    approvalStamped,
   }
 }
 
@@ -1488,7 +1538,8 @@ export async function publishContentOutputHeadless(
 ): Promise<PublishHeadlessResult> {
   const prepared = await preparePublish(service, input)
   if (!prepared.ok) return prepared
-  return submitPublish(prepared)
+  const result = await submitPublish(prepared)
+  return prepared.approvalStamped ? { ...result, approvalStamped: true } : result
 }
 
 // ─── Helpers ─────────────────────────────────────────────────
@@ -1657,6 +1708,7 @@ export async function resolveMedia(
 }
 
 const CAPTION_CHANGED_MESSAGE = 'The caption changed before this was sent, so nothing was posted. Check the new caption, then post again.'
+const APPROVAL_CHANGED_MESSAGE = 'Its review status changed while this was being posted, so nothing was posted. Check the post, then post again.'
 
 /** `carousel_copy.caption` as stored; '' when there is none. */
 function carouselCopyCaption(copy: unknown): string {
