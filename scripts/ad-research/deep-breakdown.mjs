@@ -42,6 +42,7 @@ import {
   SEARCH_SYSTEM_PROMPT,
   searchQuestions,
   searchUserPrompt,
+  wordStats,
 } from "./deep-breakdown-schema.mjs";
 import { callModel, extractAudio, MODEL_ID, prepare, probeSeconds } from "./detect.mjs";
 import { costOf, extractJson } from "./detect-labels.mjs";
@@ -235,7 +236,8 @@ export async function deepBreakdownOne(db, row, { mode, recipe = null }) {
 
     let raw = null;
     for (let attempt = 0; attempt < 2 && !raw; attempt++) {
-      const res = await callModel(content, { system: DEEP_BREAKDOWN_SYSTEM_PROMPT, maxTokens: 16000 });
+      // v2's answer is about twice v1's; room for a long transcript too.
+      const res = await callModel(content, { system: DEEP_BREAKDOWN_SYSTEM_PROMPT, maxTokens: 32000 });
       await spend("video", { costUsd: res.cost, requestId: res.requestId }, MODEL_ID);
       raw = extractJson(res.text);
     }
@@ -255,6 +257,8 @@ export async function deepBreakdownOne(db, row, { mode, recipe = null }) {
     const saved = {
       ...breakdown,
       whisper: whisperWords ? { words: whisperWords.length } : whisperNote ? { error: whisperNote } : null,
+      // Ken's measured word fields (from the Whisper words): speed, "you" count, brand said aloud.
+      measured: whisperWords?.length ? wordStats(whisperWords, row.advertiser) : null,
       searched: questions.map((q) => q.id),
       ...(searchNote ? { searchNote } : {}),
       source: { adItemId: row.id, link: row.link, analysedFrom: "stored file", files: (row.storage_paths ?? []).length },

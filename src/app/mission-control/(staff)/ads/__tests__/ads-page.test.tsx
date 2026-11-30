@@ -294,6 +294,34 @@ describe('/mission-control/ads (ENG-1883)', () => {
     expect(screen.getByText('1 of 2 rows')).toBeInTheDocument()
   })
 
+  it('shows Ken\'s v2 fields: hook layers, people, message, brand presence, words and remake notes (ENG-2480)', async () => {
+    mocks.deep.value = [
+      {
+        version: 2,
+        cost_usd: 0.07,
+        updated_at: '2026-11-30T10:00:00Z',
+        breakdown: {
+          hook: { strongestLayer: 'visual', visual: 'Foam on his face', visualTechniques: ['mid-action'], ourPattern: 'H8', confidence: 0.8, why: 'Unexpected casting.' },
+          people: { count: 1, roles: ['creator'], energy: 'high', eyeContact: 'talks to camera' },
+          message: { promise: 'Clear skin', riskyClaims: ['Number one on TikTok Shop'] },
+          brand: { feel: 'obvious ad', moments: [{ atSec: 0, what: 'Logo on the bottle' }] },
+          measured: { wordsPerMinute: 180, youCount: 3, brandSaidAloud: { count: 2, firstSec: 1.2 } },
+          remake: { howHard: 'easy', needs: ['one person'], risks: ['results claim'] },
+          culturalRefs: [],
+          transcript: [],
+        },
+      },
+    ]
+    render(await AdDetailPage({ params: Promise.resolve({ adId: ID_A }) }))
+    const deep = within(screen.getByTestId('deep-breakdown'))
+    expect(deep.getByText('visual · 0.80 — Unexpected casting.')).toBeInTheDocument()
+    expect(deep.getByText('H8 Mid-action')).toBeInTheDocument()
+    expect(deep.getByText('Number one on TikTok Shop')).toBeInTheDocument()
+    expect(deep.getByText('2 times, first at 1.2s')).toBeInTheDocument()
+    expect(deep.getByText('180 words a minute')).toBeInTheDocument()
+    expect(deep.getByText('easy — one person')).toBeInTheDocument()
+  })
+
   it('says when an ad has no deep breakdown yet (ENG-2480)', async () => {
     render(await AdDetailPage({ params: Promise.resolve({ adId: ID_A }) }))
     expect(screen.getByTestId('deep-breakdown-none')).toBeInTheDocument()

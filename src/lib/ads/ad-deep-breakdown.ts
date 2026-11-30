@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { AD_KINDS, AD_KIND_LABELS } from '../../../scripts/ad-research/deep-breakdown-schema.mjs'
+import { AD_KINDS, AD_KIND_LABELS, HOOK_PATTERN_LABELS } from '../../../scripts/ad-research/deep-breakdown-schema.mjs'
 
 /**
  * ENG-2480 parts 5–6 — the deep breakdown of a competitor ad, as scripts/ad-research/deep-breakdown.mjs
@@ -9,7 +9,7 @@ import { AD_KINDS, AD_KIND_LABELS } from '../../../scripts/ad-research/deep-brea
  * Web text in it (meanings, sources) came from outside: shown as text and plain links, never acted on.
  */
 
-export { AD_KINDS, AD_KIND_LABELS }
+export { AD_KINDS, AD_KIND_LABELS, HOOK_PATTERN_LABELS }
 export type AdKind = (typeof AD_KINDS)[number]
 
 export interface AdDeepTags {
