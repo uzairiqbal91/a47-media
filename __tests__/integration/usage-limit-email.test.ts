@@ -65,9 +65,11 @@ describe('limit_reached_at', () => {
     expect(await reachedAt(id)).toBeNull()
     await take(id, 60, 'hold-1')
     expect(await reachedAt(id)).not.toBeNull()
-    // 'hold-1' took 40 from the week and 20 from extra; a give-back returns extra first. Giving back
-    // 60 leaves 60 used, 40 left: back above the 37-cent free wall (ENG-2275), so it clears.
-    await giveBack(id, 60, 'hold-1')
+    // A hold settling down, partially: 'hold-1' took 40 from the week and 20 from extra, and a
+    // give-back returns extra first. Giving back 57 of its 60 returns 20 to extra and 37 to the
+    // week: 63 used, exactly 37 left. That is no longer below the 37-cent free wall (ENG-2275),
+    // so the flag clears. 57 is the smallest give-back that does.
+    await giveBack(id, 57, 'hold-1')
     expect(await reachedAt(id)).toBeNull()
   })
 
