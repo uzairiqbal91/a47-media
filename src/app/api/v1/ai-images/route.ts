@@ -47,7 +47,7 @@ import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { IMAGE_SIGNED_TTL_SECONDS, studioDurablePointer, studioSignedResponseUrl, studioUrlForVendorFetch, withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
-import { refundImageCredits } from '@/lib/credits/refund-image-credits'
+import { settleMediaJob } from '@/lib/media-job/settle-media-job'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import {
@@ -544,7 +544,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         .eq('id', id)
         .maybeSingle()
       if ((current as { status?: string } | null)?.status === 'cancelled') {
-        await refundImageCredits(client, id, publisherId, creditsPerImage, 'cancelled')
+        await settleMediaJob(client, 'image', { id, publisherId, amount: creditsPerImage, status: 'cancelled' }, { kind: 'failed', reason: 'cancelled' })
       }
       return { id, status: 'cancelled' as const }
     }
@@ -700,7 +700,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           // settles: `refund_image_credits` flips this row's `credits_refunded`, so the sweep (or a
           // second call) can never refund it again, and a function killed mid-batch has already
           // returned what it could. A failed GPT picture never settled, so all of its hold comes back.
-          await refundImageCredits(client, row.id, publisherId, creditsPerImage, 'failed')
+          await settleMediaJob(client, 'image', { id: row.id, publisherId, amount: creditsPerImage, status: 'failed' }, { kind: 'failed', reason: 'failed' })
           return { id: row.id, status: 'failed' as const, error_message: errorMessage }
         }
       })

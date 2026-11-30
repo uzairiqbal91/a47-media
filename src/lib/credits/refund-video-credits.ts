@@ -1,5 +1,21 @@
-import { SupabaseClient } from '@supabase/supabase-js'
-import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { tableRefund, type TableRefundSpec } from '@/lib/credits/table-refund'
+
+const VIDEO: TableRefundSpec = {
+  name: 'refundVideoCredits',
+  rpc: 'refund_credits',
+  table: 'ai_video_generations',
+  label: 'AI Video',
+  idParam: 'p_video_gen_id',
+  noun: 'job',
+  description: (_id, amount, reason) => `AI Video refund — ${reason} — ${amount} cents`,
+  threwUnit: ' cents',
+  // `refund_credits` writes p_related_id into credit_transactions.related_run_id, which FKs
+  // to `runs`. An AI-video generation is NOT a run, so passing the gen id here violated the
+  // FK and made EVERY video refund silently fail (the { error } was swallowed). Videos
+  // aren't part of the runs pipeline — leave the run link null; idempotency uses p_video_gen_id.
+  extraParams: { p_related_id: null },
+}
 
 /**
  * Refund usage (US cents) for a failed/cancelled AI video generation.
@@ -19,44 +35,5 @@ export async function refundVideoCredits(
   creditCost: number,
   reason: string
 ): Promise<boolean> {
-  if (creditCost <= 0) return false
-
-  try { // rpc-trycatch-ok: best-effort refund — { error } checked below; try guards a network throw
-    const { data: newBalance, error } = await serviceClient.rpc('refund_credits', {
-      p_publisher_id: publisherId,
-      p_amount: creditCost,
-      p_description: `AI Video refund — ${reason} — ${creditCost} cents`,
-      // `refund_credits` writes p_related_id into credit_transactions.related_run_id, which FKs
-      // to `runs`. An AI-video generation is NOT a run, so passing the gen id here violated the
-      // FK and made EVERY video refund silently fail (the { error } below was swallowed). Videos
-      // aren't part of the runs pipeline — leave the run link null; idempotency uses p_video_gen_id.
-      p_related_id: null,
-      p_video_gen_id: jobId,
-    })
-
-    if (error) {
-      // .rpc() resolves { error } on a PG failure (it does not throw) — surface it
-      // instead of silently returning success.
-      console.error(`[refundVideoCredits] refund_credits error for job ${jobId}:`, error)
-      await reportRefundFailure(serviceClient, {
-        dedupeKey: jobId,
-        message: `AI Video refund of ${creditCost} cents failed — ${reason}`,
-        context: { table: 'ai_video_generations', rpc: 'refund_credits', publisherId, amount: creditCost, reason, error: error.message },
-      })
-      return false
-    }
-    if (newBalance === -1) {
-      // Already refunded — idempotent, not an error (and never an alert)
-      return false
-    }
-    return true
-  } catch (error) {
-    console.error(`[refundVideoCredits] Failed to refund ${creditCost} cents for job ${jobId} (threw):`, error)
-    await reportRefundFailure(serviceClient, {
-      dedupeKey: jobId,
-      message: `AI Video refund of ${creditCost} cents threw — ${reason}`,
-      context: { table: 'ai_video_generations', rpc: 'refund_credits', publisherId, amount: creditCost, reason, error: error instanceof Error ? error.message : String(error) },
-    })
-    return false
-  }
+  return tableRefund(VIDEO, serviceClient, jobId, publisherId, creditCost, reason)
 }

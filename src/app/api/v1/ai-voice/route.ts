@@ -39,7 +39,7 @@ import {
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { StudioVoiceSelection } from '@/lib/ai/voice-clones'
 import { voiceCloneConfigFromStoredRow } from '@/lib/ai/tts-provider'
-import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { settleFailed, settleMediaJob } from '@/lib/media-job/settle-media-job'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
@@ -546,7 +546,7 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
       /**
        * ENG-1644 — the answer for a reading someone cancelled, or null when it was not cancelled.
        * The cancel returns the usage only for a reading that never started; one stopped while it was
-       * being made is left to this request's failure path, so it is refunded HERE (`refundVoiceCredits`
+       * being made is left to this request's failure path, so it is refunded HERE (`settleFailed`
        * is idempotent per generation). "Returned" is said only when the row records it.
        */
       const cancelledAnswer = async (): Promise<NextResponse | null> => {
@@ -557,7 +557,7 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
         const current = await readRow()
         if (current?.status !== 'cancelled') return null
         const refunded = current.credits_refunded === true
-          || await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, 'cancelled while being made')
+          || await settleFailed('voice')(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, 'cancelled while being made')
           || (await readRow())?.credits_refunded === true
         return NextResponse.json({
           error: refunded
@@ -677,7 +677,8 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
           await reportProviderQuotaExhausted(serviceClient, 'ilmu', safeError)
         }
 
-        // The RETURN VALUE is load-bearing. `refundVoiceCredits` resolves false for a
+        // The RETURN VALUE is load-bearing. The settle answers `refunded` only when this call
+        // gave the usage back; `refundVoiceCredits` under it resolves false for a
         // failed RPC, a missing credits row, the 100,000-credit balance ceiling, and
         // for the "already refunded" sentinel a concurrent DELETE produces. Telling
         // the user their credits came back in any of those cases is the one lie this
@@ -688,7 +689,14 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
         const cancelled = await cancelledAnswer()
         if (cancelled) return cancelled
 
-        const refunded = await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, errorCode)
+        // ENG-2487 — settled, not refunded blindly: a row that reads `completed` (the finalize
+        // landed, only its reply was lost) is a delivered reading, so it is escalated, never refunded.
+        const refunded = await settleMediaJob(
+          serviceClient,
+          'voice',
+          { id: row.id, publisherId, amount: row.credits_charged ?? creditCost },
+          { kind: 'failed', reason: errorCode },
+        ) === 'refunded'
 
         const refundNote = refunded
           ? 'Your usage has been returned.'

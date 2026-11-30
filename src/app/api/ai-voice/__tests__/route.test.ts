@@ -79,7 +79,8 @@ function tableMock(table: string) {
   }
   const statusLookup = { eq: () => statusLookup, maybeSingle: async () => statusLookupResult }
   return {
-    select: (columns?: string) => columns === 'status, credits_refunded' ? statusLookup : generationLookup,
+    // ENG-2487 — the settle's own status read (`select('status')`) reads the same row.
+    select: (columns?: string) => columns === 'status, credits_refunded' || columns === 'status' ? statusLookup : generationLookup,
     insert: (row: Record<string, unknown>) => {
       inserted.push(row)
       return {
@@ -865,6 +866,16 @@ describe('POST /api/ai-voice', () => {
     expect(mockRefund).toHaveBeenCalledOnce()
     // The audio landed but no row points at it — it must not be left behind.
     expect(mockRemove).toHaveBeenCalledWith([`user-1/${STOCK.generationId}.mp3`])
+  })
+
+  it('ENG-2487 — a finalize whose reply was lost but landed (the row reads completed) is never refunded', async () => {
+    completeOverride = { data: null, error: { message: 'connection reset' } }
+    statusLookupResult = { data: { status: 'completed', credits_refunded: false }, error: null }
+    const body = await (await POST(req(STOCK))).json()
+    // A delivered reading is never refunded: it is escalated for a person to check instead.
+    expect(mockRefund).not.toHaveBeenCalled()
+    expect(body.refunded).toBe(false)
+    expect(body.error).not.toMatch(/has been returned/i)
   })
 
   // --- refund honesty -------------------------------------------------------
