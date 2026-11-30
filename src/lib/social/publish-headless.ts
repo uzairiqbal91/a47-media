@@ -137,7 +137,7 @@ import {
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
-import { checkClaims } from '@/lib/content/claim-check'
+import { checkClaimsOnce, type ClaimCheckCache } from '@/lib/content/claim-check-cache'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 import { isStyledVideoContent, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
@@ -334,6 +334,11 @@ export interface PublishHeadlessInput {
    * `approvalStamped` on the result says it was written, so the caller can undo it on a later refusal.
    */
   approveAs?: string
+  /**
+   * ENG-2490 — the claim verdicts of this whole request (one per piece, whatever the platform). The agent
+   * passes one cache to every platform's call, so the paid judge runs once per post. Server-made only.
+   */
+  claimCache?: ClaimCheckCache
   reason: PublishReason
 }
 
@@ -1021,7 +1026,7 @@ export async function preparePublish(
   // kill switch is the documented lever for an outage.
   const resolvedBody = resolveArticleBody((output as { content?: unknown }).content)
   if (resolvedBody) {
-    const claim = await checkClaims({
+    const claim = await checkClaimsOnce(input.claimCache, {
       body: resolvedBody.body,
       sources: output.sources,
       contentClass: output.content_class,

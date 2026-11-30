@@ -564,7 +564,7 @@ describe('/api/social/post — the gate is not readable from the request body (s
     const approvalGate = src.indexOf('blockedByApprovalGate(')
     const carouselQa = src.indexOf('carouselRequiresQaEvidence(')
     const sourceGate = src.indexOf("code: 'sources_required'")
-    const claimCheck = src.indexOf('await checkClaims(')
+    const claimCheck = src.indexOf('await checkClaimsOnce(') // ENG-2490: the request-cached judge
     const lookup = src.indexOf("from('social_connections')")
     const chokepoint = src.indexOf('await beginPublishing(')
     const rowClaim = src.indexOf('tryClaimPostUpload(')
