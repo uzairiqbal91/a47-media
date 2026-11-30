@@ -91,10 +91,12 @@ export function approvedBrief(
   recipe: Record<string, unknown>,
   latest: RecipeReview | null,
   recipeUpdatedAt: string | null,
+  whatToKeep: string[] = [],
 ): Record<string, unknown> | null {
   if (approvalOf(latest, recipeUpdatedAt) !== 'kept') return null
   try {
-    const plan = planAdBrief(applyLines(recipe, currentLines(recipe, latest)) as never) as { brief: Record<string, unknown> | null }
+    // ENG-2484: a kept recipe also passes its deep breakdown's "what to keep" lines, claim-filtered.
+    const plan = planAdBrief(applyLines(recipe, currentLines(recipe, latest)) as never, { whatToKeep }) as { brief: Record<string, unknown> | null }
     return plan.brief ?? null
   } catch (error) {
     console.error('[ads] rebuilding the approved brief failed:', error instanceof Error ? error.message : error)

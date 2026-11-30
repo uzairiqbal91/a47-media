@@ -167,6 +167,53 @@ export function cleanAdMusic(value: string | null | undefined): string {
   return text ? text.charAt(0).toLowerCase() + text.slice(1) : ''
 }
 
+/** ENG-2484: the most "keep" lines a plan takes, and the longest one. */
+export const AD_KEEP_MAX_LINES = 5
+export const AD_KEEP_MAX_CHARS = 200
+/**
+ * ENG-2484: a timing or a count of words, seconds or slides in a "keep" line ("at 8.5–9.0 seconds",
+ * "2-second cut", "1–4 word captions", "slide 2"). They describe the competitor ad's structure, not a
+ * claim, and the plan sets its own times, so they are taken out before the claim check.
+ * scripts/ad-research/breakdown-recipe.mjs keeps the same pattern (KEEP_TIMING); a test checks they match.
+ */
+export const AD_KEEP_TIMING = /\s*\b(?:at|by|around|within|in)?\s*(?:the\s+)?\d+(?:\.\d+)?(?:\s*(?:[-–]|to)\s*\d+(?:\.\d+)?)?\s*-?\s*(?:s|secs?|seconds?|words?|slides?|shots?|steps?)\b|\b(?:slide|shot|step)\s+\d+\b/gi
+
+/**
+ * ENG-2484: the "keep" lines as they go into the prompt, and the ones left out. Each is one plain phrase
+ * (quotes, `@` and brackets go, as for music); a line that still has a number or a claim word after its
+ * timings are taken out is left out, since nothing in the brief stands behind it.
+ */
+export function adKeepLines(keep: readonly string[] | undefined): { lines: string[]; left: string[] } {
+  const lines: string[] = []
+  const left: string[] = []
+  for (const raw of (keep ?? []).slice(0, AD_KEEP_MAX_LINES)) {
+    const text = (raw ?? '')
+      .replace(/\p{Cc}/gu, ' ')
+      .replace(/['"‘’“”„‟«»‹›`]/g, '')
+      .replace(/@/g, '')
+      .replace(/[()[\]{}]/g, '')
+      .replace(AD_KEEP_TIMING, '')
+      .replace(/\s+/g, ' ')
+      .replace(/\s+([.,;:!?])/g, '$1')
+      .trim()
+      .replace(/[\s.,;:!?-]+$/, '')
+      .slice(0, AD_KEEP_MAX_CHARS)
+    if (!text) continue
+    if (SHOT_CLAIM.test(text)) left.push(text)
+    else lines.push(text.charAt(0).toLowerCase() + text.slice(1))
+  }
+  return { lines, left }
+}
+
+/** ENG-2484: the prompt's "keep" sentence and its notes, or '' when the brief has none. */
+function keepDirection(brief: AdBrief, notes: string[]): string {
+  const { lines, left } = adKeepLines(brief.keep)
+  for (const line of left) notes.push(`"${line}" was not kept from the reference ad: it has a number or claim word the brief doesn't give.`)
+  if (!lines.length) return ''
+  notes.push(`Kept from the reference ad: ${lines.join('; ')}.`)
+  return `Keep from the reference ad: ${lines.join('; ')}.`
+}
+
 /**
  * ENG-2247: the sound lines for a resend after the provider refused the video's audio as "may be related
  * to copyright". Music made with the ENG-2210 music line was refused about 1 time in 3 (6 of 17, 22 Nov);
@@ -413,6 +460,13 @@ export type AdBrief = {
    * artist. Wins over the brand's music and the style's default.
    */
   music?: string
+  /**
+   * ENG-2484: what a remake of the source competitor ad must keep (its format, timing, mood), a few short
+   * lines from its kept recipe's deep breakdown. Each line goes into the prompt as a direction. Timings are
+   * taken out (the plan sets its own); a line that still has a number, price, rating or proof word is left
+   * out, with a note.
+   */
+  keep?: string[]
   /** ENG-2227: the brand's own music, set by the caller from the brand workspace. Not an MCP input. */
   brandMusic?: { line: string; source: 'brand' | 'brand voice' }
   /** ENG-2259: the brand's product photo (a library id) that start_video sends as @Image 1. Not an MCP input. */
@@ -1254,6 +1308,7 @@ function planImageAd(brief: AdBrief, template: AdTemplate, style: AdStyle, alias
     ...castLines(template, '', brief),
     sentence(fill(template.still?.action, values)),
     template.rule ?? '',
+    keepDirection(brief, notes),
     'No text, captions or logos other than the product’s own. No floating product.',
     'No claims, numbers, prices, ratings or reviews anywhere in the image.',
   ].filter(Boolean).join(' ')
@@ -1732,6 +1787,7 @@ function planReel(
     template.rule ? '' : 'Something changes every 2 to 3 seconds: a new shot, a zoom or a sound.',
     ...timeline,
     template.rule ?? '',
+    keepDirection(brief, notes),
     adSoundLine(spoken, music.line),
     `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
     brief.packaging === 'none' ? AD_REEL_NO_PACK_MIRROR_RULE : AD_REEL_LABEL_RULE,
@@ -2007,6 +2063,7 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
     jumpCuts ? 'Quick jump cuts: a hard cut at every shot change below, no slow transitions.' : '',
     ...plannedTimeline,
     template.rule ?? '',
+    keepDirection(brief, notes),
     speaks ? AD_PROMPT_CONTINUOUS_SPEECH : '',
     adSoundLine(spoken, music.line),
     `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,

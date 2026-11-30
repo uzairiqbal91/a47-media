@@ -433,6 +433,7 @@ const timed = (items, length, textKey, max = 300, extra = () => ({})) =>
  *   person?: string,
  *   product?: string,
  *   shots?: PlanShot[],
+ *   keep?: string[],
  * }} PlanBrief
  * @typedef {{
  *   brief: PlanBrief | null,
@@ -670,6 +671,12 @@ export function planAdShots(recipe, brief) {
 const hasPersonCast = (cast) => cast === "one person" || cast === "two people";
 
 /**
+ * ENG-2484: a timing or a count in a "keep if we remake it" line, taken out before the claim check.
+ * The same pattern as src/lib/ads/plan-ad.ts AD_KEEP_TIMING (a test checks they match).
+ */
+export const KEEP_TIMING = /\s*\b(?:at|by|around|within|in)?\s*(?:the\s+)?\d+(?:\.\d+)?(?:\s*(?:[-–]|to)\s*\d+(?:\.\d+)?)?\s*-?\s*(?:s|secs?|seconds?|words?|slides?|shots?|steps?)\b|\b(?:slide|shot|step)\s+\d+\b/gi;
+
+/**
  * The recipe -> plan_ad's input (ENG-1842 `adBriefSchema`), ready to pass as is. Offer and claim
  * are never filled: they come from the client's brief (AD_CLAIM_RULE). Any brief line with a
  * number, price, rating or proof word is dropped and listed in `removed`. The measured shots go in
@@ -698,9 +705,10 @@ const hasPersonCast = (cast) => cast === "one person" || cast === "two people";
  *     onScreen?: TimedLine[],
  *   },
  * }} recipe
+ * @param {{ whatToKeep?: string[] }} [extras] ENG-2484: the ad's deep-breakdown "what to keep" lines
  * @returns {PlanAdResult}
  */
-export function planAdBrief(recipe) {
+export function planAdBrief(recipe, extras = {}) {
   const notes = [];
   const removed = [];
   const notCarried = [];
@@ -761,6 +769,12 @@ export function planAdBrief(recipe) {
     person: hasPersonCast(tpl.cast) ? keep("person", ov.person, PLAN_AD_MAX.person) : undefined,
     productImage: true,
   };
+  // ENG-2484: what a remake must keep, through the same claim filter once its timings are out.
+  const keepLines = (extras.whatToKeep ?? [])
+    .slice(0, 5)
+    .map((line, i) => keep(`keep ${i + 1}`, String(line ?? "").replace(KEEP_TIMING, "").replace(/\s+/g, " ").replace(/\s+([.,;:!?])/g, "$1").trim(), 200))
+    .filter(Boolean);
+  if (keepLines.length) brief.keep = keepLines;
   for (const k of Object.keys(brief)) if (brief[k] === undefined) delete brief[k];
 
   const fillFromBrief = ["offer", "claim"];

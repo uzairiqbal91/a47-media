@@ -8,7 +8,7 @@ import { approvedBrief, loadRecipeReviews, signRecipeFrames } from '@/lib/ads/ad
 import { approvalOf, type RecipeApproval } from '@/lib/ads/ad-library-recipe-review'
 import { BeatTable, RecipeApprovalBadge, RecipeTimeline, ShotStrip } from '@/components/mission-control/ads/RecipeBits'
 import { DeepBreakdown } from '@/components/mission-control/ads/DeepBreakdown'
-import { loadAdDeepBreakdown } from '@/lib/ads/ad-deep-breakdown'
+import { asStrings, loadAdDeepBreakdown } from '@/lib/ads/ad-deep-breakdown'
 import { adKindOf, scoreAdLibrary } from '@/lib/ads/ad-library-score'
 import { AD_MEDIA_LABELS, AD_PAID_METRICS_NOTE, AD_SOURCE_LABELS } from '@/lib/ads/ad-library-view'
 import { AD_ANGLE_LABELS, AD_TONE_LABELS, adAngleToneOf, fmtAdLabel } from '@/lib/ads/ad-angle-tone'
@@ -251,7 +251,8 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
   if (!row) notFound()
   const latestReview = reviews[0] ?? null
   const approval = approvalOf(latestReview, breakdown?.updatedAt ?? null)
-  const brief = breakdown ? approvedBrief(breakdown.recipe, latestReview, breakdown.updatedAt) : null
+  const whatToKeep = asStrings(deep?.breakdown.whatToKeep)
+  const brief = breakdown ? approvedBrief(breakdown.recipe, latestReview, breakdown.updatedAt, whatToKeep) : null
   const frameUrls = breakdown ? await signRecipeFrames(service, breakdown.recipe) : new Map<string, string>()
 
   // Medians come from the whole library, so the detail shows the same score as the list.

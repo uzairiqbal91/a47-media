@@ -673,6 +673,15 @@
           "type": "string",
           "maxLength": 300
         },
+        "keep": {
+          "maxItems": 5,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
         "enhance": {
           "type": "boolean"
         },
