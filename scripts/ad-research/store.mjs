@@ -5,7 +5,7 @@
 //   node scripts/ad-research/store.mjs --date 2026-11-04      # use that day's pulled files
 //   node scripts/ad-research/store.mjs --dry-run              # counts and plan, no calls
 //   options: --only coffee (or coffee,bakery)  --max-usd 10  --since <ISO time>  --skip-analysis
-//            --deep (ENG-2480: also break down each NEW ad in depth; automatic once DEEP_ON_PULL is on)
+//            --no-deep (ENG-2480: skip the deep breakdown that each NEW ad otherwise gets)
 //
 // Per ad: one `ad_library_items` row (upserted on source + source_ad_id, so a rerun never
 // duplicates), its file(s) in the private `ad-library` bucket, and the ENG-1829 detector's labels
@@ -352,11 +352,11 @@ if (!args.includes("--skip-analysis")) {
 
 /* ── 3b. deep breakdown (ENG-2480) ── */
 
-// Andre, 30 Nov: new ads get the deep breakdown automatically, once he has skimmed the 9-ad check.
-// Until DEEP_ON_PULL is switched on, it runs only with --deep. Mode "auto": it stops at the library's
-// $50 monthly ceiling, and within this run's --max-usd.
-const DEEP_ON_PULL = false;
-if ((DEEP_ON_PULL || args.includes("--deep")) && !args.includes("--skip-analysis") && !dryRun) {
+// Andre, 30 Nov: new ads get the deep breakdown automatically (switched on after he skimmed the 9-ad
+// check). --no-deep skips it for one pull. Mode "auto": it stops at the library's $50 monthly ceiling,
+// and within this run's --max-usd.
+const DEEP_ON_PULL = true;
+if (DEEP_ON_PULL && !args.includes("--no-deep") && !args.includes("--skip-analysis") && !dryRun) {
   // A failure here never stops the pull: the summary and the Apify run records still get written.
   try {
     const fresh = rows.filter((r) => !before.has(keyOf(r)) && stored.has(keyOf(r)));
