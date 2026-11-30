@@ -212,4 +212,17 @@ describe('search_ad_library sound (ENG-2480)', () => {
     expect(outcome.hits[0].sound).toEqual({ name: 'Restless', author: 'untitled', original: false, videos: 19_700, trending: true })
     expect(outcome.text).toContain('Sound: Restless by untitled · licensed music · 19.7K videos · Trending.')
   })
+
+  it('adds the deep breakdown’s short version to each hit', async () => {
+    const service = {} as SupabaseClient
+    const deep = { kind: 'Unboxing', whyItWorks: 'Suspense, then payoff.', whatToKeep: ['Reveal on the gasp'], song: null }
+    const outcome = await searchAdLibrary(
+      { role: 'staff' },
+      {},
+      { service, load: async () => [{ ...base, id: 'ad-1' }], sign: async () => new Map(), loadSounds: async () => ({ stats: new Map(), heard: new Map() }), loadDeep: async () => new Map([['ad-1', deep]]) },
+    )
+    if (!outcome.ok) throw new Error(outcome.text)
+    expect(outcome.hits[0].deep).toEqual(deep)
+    expect(outcome.text).toContain('Type: Unboxing. Why it works: Suspense, then payoff. Keep in a remake: Reveal on the gasp.')
+  })
 })

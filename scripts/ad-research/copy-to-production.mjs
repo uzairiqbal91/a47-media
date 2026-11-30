@@ -8,7 +8,8 @@
 //
 // Per category: every `ad_library_items` row (same id, labels and dates), its `ad_breakdowns` recipe, and
 // every file they name in the private `ad-library` bucket (the ad's video or images, and the recipe's shot
-// frames). No model or Apify call, so it costs nothing; the labels and recipes are the ones checked on
+// frames). ENG-2480: also each ad's deep breakdown (`ad_deep_breakdowns`), so production never pays for a
+// second run. No model or Apify call, so it costs nothing; the labels and recipes are the ones checked on
 // staging. Running it again is safe: files and rows are written by their path or id.
 // A production row for the same source ad under another id is left alone and named.
 // Only reads staging. Only writes production when --production and the key are both given (target.mjs).
@@ -97,13 +98,15 @@ async function main() {
   const items = await readIn(staging, "ad_library_items", "*", "category", categories, "read staging ad_library_items");
   const ids = items.map((r) => r.id);
   const breakdowns = await readIn(staging, "ad_breakdowns", "*", "ad_item_id", ids, "read staging ad_breakdowns");
+  const deep = await readIn(staging, "ad_deep_breakdowns", "*", "ad_item_id", ids, "read staging ad_deep_breakdowns");
   const files = filesFor(items, breakdowns);
 
   console.log(`Source: staging (${source.ref}), categories ${categories.join(", ")}`);
   for (const c of categories) {
     const rows = items.filter((r) => r.category === c);
     const withRecipe = rows.filter((r) => breakdowns.some((b) => b.ad_item_id === r.id)).length;
-    console.log(`  ${c.padEnd(15)} ${rows.length} ads, ${withRecipe} with a recipe`);
+    const withDeep = rows.filter((r) => deep.some((d) => d.ad_item_id === r.id)).length;
+    console.log(`  ${c.padEnd(15)} ${rows.length} ads, ${withRecipe} with a recipe, ${withDeep} with a deep breakdown`);
   }
   console.log(`  ${files.length} files in ${BUCKET}`);
   if (items.length === 0) throw new Error("Nothing on staging for those categories. Stopping.");
@@ -151,11 +154,17 @@ async function main() {
     const { error } = await production.from("ad_breakdowns").upsert(part, { onConflict: "ad_item_id" });
     if (error) throw new Error(`write production ad_breakdowns: ${error.message}`);
   }
+  const copyDeep = deep.filter((d) => !skippedIds.has(d.ad_item_id));
+  for (const part of chunk(copyDeep, BATCH)) {
+    const { error } = await production.from("ad_deep_breakdowns").upsert(part, { onConflict: "ad_item_id" });
+    if (error) throw new Error(`write production ad_deep_breakdowns: ${error.message}`);
+  }
 
   // Check: every row, recipe and file is on production.
   const copyIds = copyItems.map((r) => r.id);
   const after = await readIn(production, "ad_library_items", "id, category", "id", copyIds, "check production ad_library_items");
   const afterRecipes = await readIn(production, "ad_breakdowns", "id, ad_item_id", "ad_item_id", copyIds, "check production ad_breakdowns");
+  const afterDeep = await readIn(production, "ad_deep_breakdowns", "ad_item_id", "ad_item_id", copyIds, "check production ad_deep_breakdowns");
   const missingFiles = [];
   for (const part of chunk(copyFiles, 100)) {
     const { data, error } = await production.storage.from(BUCKET).createSignedUrls(part, 60);
@@ -170,8 +179,9 @@ async function main() {
   }
   const missingRows = copyItems.length - after.length;
   const missingRecipes = copyBreakdowns.length - afterRecipes.length;
-  if (missingRows || missingRecipes || missingFiles.length) {
-    console.log(`\nNOT COMPLETE: ${missingRows} ads, ${missingRecipes} recipes and ${missingFiles.length} files are missing. Run it again.`);
+  const missingDeep = copyDeep.length - afterDeep.length;
+  if (missingRows || missingRecipes || missingDeep || missingFiles.length) {
+    console.log(`\nNOT COMPLETE: ${missingRows} ads, ${missingRecipes} recipes, ${missingDeep} deep breakdowns and ${missingFiles.length} files are missing. Run it again.`);
     for (const p of missingFiles.slice(0, 20)) console.log(`  file ${p}`);
     process.exitCode = 1;
     return;
