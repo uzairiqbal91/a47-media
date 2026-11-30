@@ -179,7 +179,11 @@ export async function GET(req: NextRequest, { params }: Params) {
   }
 
   const { data: rows, error } = await query.limit(200)
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) {
+    // ENG-2488 — the database's message stays in the log, never in the reply.
+    console.error('[feed] idea read failed:', error.message)
+    return NextResponse.json({ error: 'Could not load the feed. Please try again.' }, { status: 500 })
+  }
 
   const list = (rows ?? []) as IdeaCardRow[]
 
