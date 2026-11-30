@@ -3,12 +3,15 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  DEEP_BREAKDOWN_SYSTEM_PROMPT,
+  DEEP_BREAKDOWN_VERSION,
   deepBreakdownUserPrompt,
   deepLabelTags,
   lyricInPage,
   mergeSearch,
   normaliseDeepBreakdown,
   searchQuestions,
+  wordStats,
 } from '../deep-breakdown-schema.mjs'
 import { hashtagsOf, musicOf } from '../deep-breakdown.mjs'
 
@@ -53,7 +56,7 @@ describe('normaliseDeepBreakdown', () => {
   })
 
   it('copies small filter tags, with "none" music mood as empty', () => {
-    expect(deepLabelTags(normaliseDeepBreakdown(raw))).toEqual({ kind: 'unboxing', mood: 'aspirational', humour: true, musicMood: null, culturalRef: true, version: 1 })
+    expect(deepLabelTags(normaliseDeepBreakdown(raw))).toEqual({ kind: 'unboxing', mood: 'aspirational', humour: true, musicMood: null, culturalRef: true, version: DEEP_BREAKDOWN_VERSION })
   })
 })
 
@@ -137,5 +140,40 @@ describe('review fixes', () => {
 
   it('tells the model when speech-to-text failed instead of saying there was no speech', () => {
     expect(deepBreakdownUserPrompt({ advertiser: 'x' }, { whisperFailed: true })).toContain('unavailable (the speech-to-text call failed)')
+  })
+})
+
+describe('v2: Ken\'s Ad Breakdown Fields', () => {
+  it('cleans the new groups, matching lists without caring about case', () => {
+    const b = normaliseDeepBreakdown({
+      basics: { language: 'English', kindOfPost: 'Paid ad', disclosure: '#ad' },
+      hook: { visual: 'Foam on his face', visualTechniques: ['Mid-action', 'made-up'], spokenTechniques: ['Regret or fear of missing out'], textTechniques: ['pov caption', 'Offer or price'], ourPattern: 'H8 Mid-action', strongestLayer: 'Visual', confidence: 0.8 },
+      structure: { storyShape: 'Problem-agitate-solve', brandFirstSec: '2.5', cta: { text: 'Shop now', atSec: 14, where: 'Button' }, ending: 'End card' },
+      people: { count: 1.4, roles: ['Creator'], delivery: ['Chatty'], energy: 'High', eyeContact: 'Talks to camera' },
+      message: { promise: 'Clear skin', proof: ['Results', 'vibes'], emotionalTrigger: ['Fear of missing out'], riskyClaims: ['Number one on TikTok Shop'] },
+      communities: ['SkinTok'],
+      brand: { feel: 'Obvious ad', moments: [{ atSec: 0, what: 'Logo on the bottle' }, { atSec: 3 }] },
+      remake: { howHard: 'Easy', needs: ['one person'], risks: ['results claim'] },
+    })
+    expect(b.basics).toMatchObject({ kindOfPost: 'paid ad', disclosure: '#ad' })
+    expect(b.hook).toMatchObject({ visualTechniques: ['mid-action'], spokenTechniques: ['regret or fear of missing out'], textTechniques: ['POV caption', 'offer or price'], ourPattern: 'H8', strongestLayer: 'visual' })
+    expect(b.structure).toEqual({ storyShape: 'problem-agitate-solve', brandFirstSec: 2.5, cta: { text: 'Shop now', atSec: 14, where: 'button' }, ending: 'end card' })
+    expect(b.people).toMatchObject({ count: 1, roles: ['creator'], energy: 'high', eyeContact: 'talks to camera' })
+    expect(b.message).toMatchObject({ proof: ['results'], emotionalTrigger: ['fear of missing out'], riskyClaims: ['Number one on TikTok Shop'] })
+    expect(b.brand.moments).toEqual([{ atSec: 0, what: 'Logo on the bottle' }])
+    expect(b.remake).toMatchObject({ howHard: 'easy', risks: ['results claim'] })
+  })
+
+  it('asks the model never to label race or ethnicity, and to keep a strong visual hook', () => {
+    expect(DEEP_BREAKDOWN_SYSTEM_PROMPT).toContain("Never label or guess anyone's race or ethnicity.")
+    expect(DEEP_BREAKDOWN_SYSTEM_PROMPT).toContain('When the visual hook is strong, say so in whatToKeep')
+  })
+})
+
+describe('wordStats', () => {
+  it('measures speaking speed, "you" and the brand said aloud from the Whisper words', () => {
+    const words = ['These', 'are', 'Allbirds', 'and', 'you', 'will', 'love', 'your', 'new', 'Allbirds.'].map((text, i) => ({ text, start: i * 0.4, end: i * 0.4 + 0.3 }))
+    expect(wordStats(words, 'Allbirds')).toEqual({ words: 10, wordsPerMinute: 154, youCount: 2, brandSaidAloud: { count: 2, firstSec: 0.8 } })
+    expect(wordStats([], 'Allbirds')).toBeNull()
   })
 })
