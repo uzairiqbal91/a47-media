@@ -53,8 +53,8 @@ function Sources({ sources }: { sources: AdDeepSource[] }) {
   if (sources.length === 0) return null
   return (
     <ul className="mt-1 space-y-0.5 text-xs">
-      {sources.map((s) => (
-        <li key={s.url}>
+      {sources.map((s, i) => (
+        <li key={`${i}:${s.url}`}>
           <a href={s.url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground break-all">
             {s.title ?? new URL(s.url).hostname} <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
           </a>
@@ -97,8 +97,8 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
           <div>
             <p className="text-sm font-medium text-foreground">What to keep if we remake it</p>
             <ul className="list-disc pl-5 text-sm text-foreground" data-testid="deep-keep">
-              {asStrings(b.whatToKeep).map((k) => (
-                <li key={k}>{k}</li>
+              {asStrings(b.whatToKeep).map((k, i) => (
+                <li key={i}>{k}</li>
               ))}
             </ul>
           </div>
@@ -182,7 +182,7 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
             [
               'Song',
               asText(song.title)
-                ? `Probably: ${asText(song.title)}${asText(song.artist) ? ` by ${asText(song.artist)}` : ''} (AI-found, not confirmed)`
+                ? `Probably: ${asText(song.title)}${asText(song.artist) ? ` by ${asText(song.artist)}` : ''} (AI-found, not confirmed: a lyrics page has the heard line)`
                 : song.status === 'Not found'
                   ? 'Not found from the sung words.'
                   : null,

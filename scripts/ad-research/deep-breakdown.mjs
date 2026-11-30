@@ -36,6 +36,7 @@ import {
   DEEP_BREAKDOWN_VERSION,
   deepBreakdownUserPrompt,
   deepLabelTags,
+  lyricInPage,
   mergeSearch,
   normaliseDeepBreakdown,
   SEARCH_SYSTEM_PROMPT,
@@ -52,8 +53,25 @@ const WHISPER_USD_PER_SECOND = 0.000025;
 const SEARCH_MODEL = "x-ai/grok-4.3:online";
 // List prices for a reply with no usage.cost (rare). The search plugin adds about $0.02 a call.
 const SEARCH_PRICE = { prompt: 0.000003, completion: 0.000015 };
+const SEARCH_ESTIMATE_USD = 0.03;
 // Before an ad: video ~90 prompt tokens a second + prompt + ~8k out, Whisper, one search.
 export const estimateUsd = (seconds) => 0.000002 * (3000 + 90 * seconds) + 0.00001 * 8000 + WHISPER_USD_PER_SECOND * seconds + 0.04;
+
+// Whisper and search calls go through their own fetch, so a pull's total adds these (callModel counts its own).
+let extraSpentUsd = 0;
+export const extraSpentSoFar = () => extraSpentUsd;
+const chunk = (xs, n) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
+
+/** `.in(column, values)` in groups of 100, so a long id list never makes a URL too long for the gateway. */
+async function selectIn(db, table, columns, column, values, what) {
+  const out = [];
+  for (const part of chunk(values, 100)) {
+    const { data, error } = await db.from(table).select(columns).in(column, part);
+    if (error) throw new Error(`${what}: ${error.message}`);
+    out.push(...(data ?? []));
+  }
+  return out;
+}
 
 const COLUMNS = "id, category, source, advertiser, text, cta, link, length_seconds, storage_paths, unreadable_reason, labels, music:raw->musicMeta, hashtags:raw->hashtags";
 
@@ -68,7 +86,8 @@ export function hashtagsOf(raw) {
 /** The TikTok song as the prompt and search need it, or null. */
 export function musicOf(raw) {
   if (!raw || typeof raw !== "object" || !raw.musicId) return null;
-  return { name: raw.musicName ?? null, author: raw.musicAuthor ?? null, original: raw.musicOriginal === true ? true : raw.musicOriginal === false ? false : null };
+  const o = raw.musicOriginal;
+  return { name: raw.musicName ?? null, author: raw.musicAuthor ?? null, original: o === true || o === "true" ? true : o === false || o === "false" ? false : null };
 }
 
 async function ledger(db, { requestId, costUsd, step, adItemId, mode, model }) {
@@ -88,7 +107,9 @@ async function ledger(db, { requestId, costUsd, step, adItemId, mode, model }) {
 async function hear(audioPath, seconds) {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) throw new Error("Set OPENROUTER_API_KEY");
-  const res = await fetch("https://openrouter.ai/api/v1/audio/transcriptions", {
+  let res;
+  try {
+    res = await fetch("https://openrouter.ai/api/v1/audio/transcriptions", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -100,6 +121,10 @@ async function hear(audioPath, seconds) {
     }),
     signal: AbortSignal.timeout(180_000),
   });
+  } catch (error) {
+    // It may have reached the provider and been billed: recorded at the rate, and the breakdown goes on without it.
+    return { words: [], costUsd: seconds * WHISPER_USD_PER_SECOND, requestId: null, error: `Whisper: ${error.message}` };
+  }
   const body = await res.json().catch(() => null);
   const reported = typeof body?.usage?.cost === "number" ? body.usage.cost : null;
   const costUsd = reported ?? seconds * WHISPER_USD_PER_SECOND;
@@ -113,7 +138,9 @@ async function hear(audioPath, seconds) {
 /** One web search answering every question. */
 async function search(questions) {
   const key = process.env.OPENROUTER_API_KEY;
-  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+  let res;
+  try {
+    res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -130,10 +157,32 @@ async function search(questions) {
     }),
     signal: AbortSignal.timeout(180_000),
   });
+  } catch (error) {
+    // It may have been billed: recorded at a typical search's cost, and the breakdown is saved without it.
+    return { raw: null, costUsd: SEARCH_ESTIMATE_USD, requestId: null, error: `search: ${error.message}` };
+  }
   const body = await res.json().catch(() => ({}));
   const costUsd = costOf(body.usage, SEARCH_PRICE);
   if (!res.ok || body.error) return { raw: null, costUsd, requestId: body.id ?? null, error: `search HTTP ${res.status}` };
   return { raw: extractJson(body.choices?.[0]?.message?.content ?? ""), costUsd, requestId: body.id ?? null };
+}
+
+/**
+ * Keeps an AI-found song only when one of its source pages really contains the heard lyric line.
+ * The page is fetched as text and only searched for the line: its content is never acted on.
+ */
+async function checkSongPages(song, line) {
+  for (const source of song.sources.slice(0, 3)) {
+    try {
+      const res = await fetch(source.url, { headers: { "User-Agent": "Mozilla/5.0 (research script)" }, redirect: "follow", signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) continue;
+      const text = (await res.text()).slice(0, 2_000_000);
+      if (lyricInPage(text, line)) return { ...song, checkedPage: source.url };
+    } catch {
+      // An unreadable page proves nothing; try the next.
+    }
+  }
+  return { title: null, artist: null, status: "Not found", sources: [], note: "The search named a song, but none of its pages contained the heard line." };
 }
 
 /** Merges the filter tags into the row's labels, read fresh, so another script's keys are never lost. */
@@ -150,6 +199,7 @@ export async function deepBreakdownOne(db, row, { mode, recipe = null }) {
   let costUsd = 0;
   const spend = async (step, res, model) => {
     costUsd += res.costUsd;
+    if (step !== "video") extraSpentUsd += res.costUsd;
     await ledger(db, { requestId: res.requestId, costUsd: res.costUsd, step, adItemId: row.id, mode, model });
   };
   try {
@@ -159,6 +209,7 @@ export async function deepBreakdownOne(db, row, { mode, recipe = null }) {
     const music = musicOf(row.music);
     const hashtags = hashtagsOf(row.hashtags);
     let whisperWords = null;
+    let whisperNote = null;
     let content;
     if (isVideo) {
       const seconds = Math.min((await probeSeconds(local[0])) ?? row.length_seconds ?? MAX_SECONDS, MAX_SECONDS);
@@ -166,12 +217,13 @@ export async function deepBreakdownOne(db, row, { mode, recipe = null }) {
       if (audio) {
         const heard = await hear(audio, seconds);
         await spend("whisper", heard, WHISPER_MODEL);
-        whisperWords = heard.words;
+        if (heard.error) whisperNote = heard.error;
+        else whisperWords = heard.words;
       }
       const prepared = await prepare(local[0], dir, seconds);
       content = [
         { type: "video_url", video_url: { url: `data:video/mp4;base64,${(await readFile(prepared)).toString("base64")}` } },
-        { type: "text", text: deepBreakdownUserPrompt(row, { music, hashtags, whisperWords, recipe }) },
+        { type: "text", text: deepBreakdownUserPrompt(row, { music, hashtags, whisperWords, whisperFailed: Boolean(whisperNote), recipe }) },
       ];
     } else {
       const mime = (f) => (f.endsWith(".png") ? "image/png" : f.endsWith(".webp") ? "image/webp" : "image/jpeg");
@@ -198,10 +250,11 @@ export async function deepBreakdownOne(db, row, { mode, recipe = null }) {
       if (found.raw) breakdown = mergeSearch(breakdown, questions, found.raw);
       else searchNote = found.error ?? "the search answer was not readable";
     }
+    if (breakdown.sound.song?.title) breakdown.sound.song = await checkSongPages(breakdown.sound.song, breakdown.sound.lyricLine);
 
     const saved = {
       ...breakdown,
-      whisper: whisperWords ? { words: whisperWords.length } : null,
+      whisper: whisperWords ? { words: whisperWords.length } : whisperNote ? { error: whisperNote } : null,
       searched: questions.map((q) => q.id),
       ...(searchNote ? { searchNote } : {}),
       source: { adItemId: row.id, link: row.link, analysedFrom: "stored file", files: (row.storage_paths ?? []).length },
@@ -213,6 +266,10 @@ export async function deepBreakdownOne(db, row, { mode, recipe = null }) {
     if (error) throw new Error(`save breakdown: ${error.message}`);
     await saveLabelTags(db, row.id, deepLabelTags(breakdown));
     return { costUsd, breakdown: saved };
+  } catch (error) {
+    // What this ad already spent counts toward the run's limit and the monthly ceiling even though it failed.
+    error.costUsd = costUsd;
+    throw error;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -224,11 +281,11 @@ export async function deepBreakdownOne(db, row, { mode, recipe = null }) {
  */
 export async function runDeepBreakdowns(db, rows, { mode = "backfill", maxUsd = 5, force = false, dryRun = false, log = console.log } = {}) {
   const ids = rows.map((r) => r.id);
-  const { data: done, error } = await db.from("ad_deep_breakdowns").select("ad_item_id, version").in("ad_item_id", ids);
-  if (error) throw new Error(`read ad_deep_breakdowns: ${error.message}`);
-  const current = new Set((done ?? []).filter((d) => d.version >= DEEP_BREAKDOWN_VERSION).map((d) => d.ad_item_id));
-  const { data: recipes } = await db.from("ad_breakdowns").select("ad_item_id, recipe").in("ad_item_id", ids);
-  const recipeOf = new Map((recipes ?? []).map((r) => [r.ad_item_id, r.recipe]));
+  const done = await selectIn(db, "ad_deep_breakdowns", "ad_item_id, version", "ad_item_id", ids, "read ad_deep_breakdowns");
+  const current = new Set(done.filter((d) => d.version >= DEEP_BREAKDOWN_VERSION).map((d) => d.ad_item_id));
+  // A recipe is only a hint: without the table (production before its migration), none.
+  const recipes = await selectIn(db, "ad_breakdowns", "ad_item_id, recipe", "ad_item_id", ids, "read ad_breakdowns").catch(() => []);
+  const recipeOf = new Map(recipes.map((r) => [r.ad_item_id, r.recipe]));
   const todo = rows.filter((r) => (force || !current.has(r.id)) && r.storage_paths?.length && !r.unreadable_reason);
   const estimate = todo.reduce((sum, r) => sum + estimateUsd(Math.min(r.length_seconds ?? 30, MAX_SECONDS)), 0);
   log(`${todo.length} of ${rows.length} ads to break down (${rows.length - todo.length} already done or unreadable). Estimate about $${estimate.toFixed(2)}.`);
@@ -253,6 +310,8 @@ export async function runDeepBreakdowns(db, rows, { mode = "backfill", maxUsd = 
       summary.done += 1;
       log(`  ${row.advertiser ?? row.id}: ${breakdown.kind?.main ?? "?"} · ${breakdown.tone?.mood ?? "?"} · ${breakdown.transcript.length} lines · ${breakdown.culturalRefs.length} refs · $${costUsd.toFixed(4)}`);
     } catch (e) {
+      summary.spentUsd += e.costUsd ?? 0;
+      monthSpent += e.costUsd ?? 0;
       if (String(e.message).startsWith("cost ledger write failed")) {
         summary.stopped = e.message;
         break;
@@ -266,8 +325,7 @@ export async function runDeepBreakdowns(db, rows, { mode = "backfill", maxUsd = 
 }
 
 export async function rowsByIds(db, ids) {
-  const { data, error } = await db.from("ad_library_items").select(COLUMNS).in("id", ids);
-  if (error) throw new Error(`read ad_library_items: ${error.message}`);
+  const data = await selectIn(db, "ad_library_items", COLUMNS, "id", ids, "read ad_library_items");
   return ids.map((id) => data.find((r) => r.id === id)).filter(Boolean);
 }
 

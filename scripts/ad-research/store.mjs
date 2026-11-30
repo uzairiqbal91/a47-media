@@ -29,7 +29,7 @@ import { promisify } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 
 import { detectOne, MODEL_ID, spentSoFar } from "./detect.mjs";
-import { rowsByIds, runDeepBreakdowns } from "./deep-breakdown.mjs";
+import { extraSpentSoFar, rowsByIds, runDeepBreakdowns } from "./deep-breakdown.mjs";
 import { resolveTarget, targetLine } from "./target.mjs";
 import {
   dedupe,
@@ -114,7 +114,7 @@ async function refreshApifySpend() {
   apifyUsd = runs.reduce((n, r) => n + (r.usageTotalUsd ?? 0), 0);
   return runs;
 }
-const totalUsd = () => apifyUsd + spentSoFar();
+const totalUsd = () => apifyUsd + spentSoFar() + extraSpentSoFar();
 
 async function ledger(provider, operation, externalId, costUsd, units = null) {
   if (costUsd == null) {
@@ -357,21 +357,25 @@ if (!args.includes("--skip-analysis")) {
 // $50 monthly ceiling, and within this run's --max-usd.
 const DEEP_ON_PULL = false;
 if ((DEEP_ON_PULL || args.includes("--deep")) && !args.includes("--skip-analysis") && !dryRun) {
-  const fresh = rows.filter((r) => !before.has(keyOf(r)) && stored.has(keyOf(r)));
-  const ids = [];
-  for (const source of new Set(fresh.map((r) => r.source))) {
-    const { data, error } = await db
-      .from("ad_library_items")
-      .select("id")
-      .eq("source", source)
-      .in("source_ad_id", fresh.filter((r) => r.source === source).map((r) => r.source_ad_id));
-    if (error) throw new Error(`read new ads: ${error.message}`);
-    ids.push(...(data ?? []).map((d) => d.id));
-  }
-  if (ids.length) {
-    console.log(`Deep breakdown of ${ids.length} new ads…`);
-    const deep = await runDeepBreakdowns(db, await rowsByIds(db, ids), { mode: "auto", maxUsd: Math.max(0, maxUsd - totalUsd()) });
-    console.log(`Deep breakdown: ${deep.done} done, ${deep.failed.length} failed, $${deep.spentUsd}${deep.stopped ? ` (stopped: ${deep.stopped})` : ""}.`);
+  // A failure here never stops the pull: the summary and the Apify run records still get written.
+  try {
+    const fresh = rows.filter((r) => !before.has(keyOf(r)) && stored.has(keyOf(r)));
+    const ids = [];
+    for (const source of new Set(fresh.map((r) => r.source))) {
+      const sourceIds = fresh.filter((r) => r.source === source).map((r) => r.source_ad_id);
+      for (let i = 0; i < sourceIds.length; i += 100) {
+        const { data, error } = await db.from("ad_library_items").select("id").eq("source", source).in("source_ad_id", sourceIds.slice(i, i + 100));
+        if (error) throw new Error(`read new ads: ${error.message}`);
+        ids.push(...(data ?? []).map((d) => d.id));
+      }
+    }
+    if (ids.length) {
+      console.log(`Deep breakdown of ${ids.length} new ads…`);
+      const deep = await runDeepBreakdowns(db, await rowsByIds(db, ids), { mode: "auto", maxUsd: Math.max(0, maxUsd - totalUsd()) });
+      console.log(`Deep breakdown: ${deep.done} done, ${deep.failed.length} failed, $${deep.spentUsd}${deep.stopped ? ` (stopped: ${deep.stopped})` : ""}.`);
+    }
+  } catch (e) {
+    console.log(`  ! deep breakdown skipped: ${e.message}`);
   }
 }
 

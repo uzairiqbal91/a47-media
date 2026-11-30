@@ -69,12 +69,12 @@ const chunk = (xs, n) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i)
 export const contentTypeOf = (p, given) =>
   given || ({ mp4: "video/mp4", png: "image/png", webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg" })[p.split(".").pop()] || undefined;
 
-/** Every row where `column` is one of `values`: in groups of 100 (URL length), each group paged. */
-async function readIn(client, table, columns, column, values, what) {
+/** Every row where `column` is one of `values`: in groups of 100 (URL length), each group paged by `orderBy` (a unique key). */
+async function readIn(client, table, columns, column, values, what, orderBy = "id") {
   const out = [];
   for (const part of chunk(values, 100)) {
     for (let from = 0; ; from += 1000) {
-      const { data, error } = await client.from(table).select(columns).in(column, part).order("id").range(from, from + 999);
+      const { data, error } = await client.from(table).select(columns).in(column, part).order(orderBy).range(from, from + 999);
       if (error) throw new Error(`${what}: ${error.message}`);
       out.push(...data);
       if (data.length < 1000) break;
@@ -98,7 +98,7 @@ async function main() {
   const items = await readIn(staging, "ad_library_items", "*", "category", categories, "read staging ad_library_items");
   const ids = items.map((r) => r.id);
   const breakdowns = await readIn(staging, "ad_breakdowns", "*", "ad_item_id", ids, "read staging ad_breakdowns");
-  const deep = await readIn(staging, "ad_deep_breakdowns", "*", "ad_item_id", ids, "read staging ad_deep_breakdowns");
+  const deep = await readIn(staging, "ad_deep_breakdowns", "*", "ad_item_id", ids, "read staging ad_deep_breakdowns", "ad_item_id");
   const files = filesFor(items, breakdowns);
 
   console.log(`Source: staging (${source.ref}), categories ${categories.join(", ")}`);
@@ -164,7 +164,7 @@ async function main() {
   const copyIds = copyItems.map((r) => r.id);
   const after = await readIn(production, "ad_library_items", "id, category", "id", copyIds, "check production ad_library_items");
   const afterRecipes = await readIn(production, "ad_breakdowns", "id, ad_item_id", "ad_item_id", copyIds, "check production ad_breakdowns");
-  const afterDeep = await readIn(production, "ad_deep_breakdowns", "ad_item_id", "ad_item_id", copyIds, "check production ad_deep_breakdowns");
+  const afterDeep = await readIn(production, "ad_deep_breakdowns", "ad_item_id", "ad_item_id", copyIds, "check production ad_deep_breakdowns", "ad_item_id");
   const missingFiles = [];
   for (const part of chunk(copyFiles, 100)) {
     const { data, error } = await production.storage.from(BUCKET).createSignedUrls(part, 60);

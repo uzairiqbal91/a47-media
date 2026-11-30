@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   deepBreakdownUserPrompt,
   deepLabelTags,
+  lyricInPage,
   mergeSearch,
   normaliseDeepBreakdown,
   searchQuestions,
@@ -116,5 +117,25 @@ describe('the prompt and its context', () => {
     expect(hashtagsOf([{ name: 'coffee' }, '#tutorial', { name: '' }, null])).toEqual(['coffee', 'tutorial'])
     expect(musicOf({ musicId: '1', musicName: 'Her', musicAuthor: 'X', musicOriginal: false })).toEqual({ name: 'Her', author: 'X', original: false })
     expect(musicOf(null)).toBeNull()
+  })
+})
+
+describe('review fixes', () => {
+  it('confirms a song only when a page really has the heard line (markup, case and punctuation ignored)', () => {
+    expect(lyricInPage('<p>I&#39;m a SICK dog,<br> and if I needed to, I could cry</p>', "I'm a sick dog, and if I needed to")).toBe(true)
+    expect(lyricInPage('<p>Totally different song</p>', "I'm a sick dog, and if I needed to")).toBe(false)
+    expect(lyricInPage('cry cry cry', 'cry')).toBe(false)
+  })
+
+  it('treats an unknown original-sound flag as unknown, not as a library track', () => {
+    const b = normaliseDeepBreakdown(raw)
+    const prompt = deepBreakdownUserPrompt({ advertiser: 'x' }, { music: { name: 'Her', author: 'X', original: null } })
+    expect(prompt).toContain("TikTok doesn't say whether it is an original sound or a library track")
+    expect(searchQuestions(b, { music: { name: 'Her', author: 'X', original: null } }).map((q) => q.id)).not.toContain('song')
+    expect(musicOf({ musicId: '1', musicName: 'x', musicOriginal: 'true' })).toMatchObject({ original: true })
+  })
+
+  it('tells the model when speech-to-text failed instead of saying there was no speech', () => {
+    expect(deepBreakdownUserPrompt({ advertiser: 'x' }, { whisperFailed: true })).toContain('unavailable (the speech-to-text call failed)')
   })
 })
