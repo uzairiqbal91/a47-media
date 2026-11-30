@@ -3,7 +3,7 @@ import { ArrowLeft, Search } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { AdTagKey, AdTags, AdThumb, ScoreBadge, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
+import { AdTagKey, AdTags, AdThumb, ScoreBadge, TrendingSoundTag, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
 import { AdFiltersToggle } from '@/components/mission-control/ads/AdFiltersToggle'
 import { RecipeApprovalBadge } from '@/components/mission-control/ads/RecipeBits'
 import { loadAdLibrary, loadAdSoundStats, loadBreakdownIds, loadRecipeSoundHeard, signAdFiles } from '@/lib/ads/ad-library-data'
@@ -126,6 +126,7 @@ function AdRowItem({ row, score, thumb, recipe }: { row: AdLibraryRow; score: Ad
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground truncate">{row.advertiser ?? 'Unknown advertiser'}</span>
             <AdTags source={row.source} labels={row.labels} />
+            {row.sound?.trending && <TrendingSoundTag />}
             {recipe && (
               <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                 Recipe <RecipeApprovalBadge approval={recipe} />

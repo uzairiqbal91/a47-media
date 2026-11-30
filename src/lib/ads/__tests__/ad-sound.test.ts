@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/ingest/apify', () => ({ fetchDatasetItems: vi.fn(), runActorBounded: vi.fn() }))
 vi.mock('@/lib/ops/vendor-wallets', () => ({ readApifyWallet: vi.fn() }))
+vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn() }))
 import {
   adRowSound,
   adSoundMatches,
@@ -94,9 +95,13 @@ describe('the Sound filter', () => {
   it('writes one line per row', () => {
     expect(fmtAdSound(enriched[0].sound)).toBe('Restless by untitled · licensed music · 9K videos · Trending')
     expect(fmtAdSound(enriched[1].sound)).toBe('Original sound by Nike')
-    expect(fmtAdSound(enriched[2].sound)).toBe('Voiceover')
+    expect(fmtAdSound(enriched[2].sound)).toBe('Voiceover (the recipe heard)')
     expect(enriched[3].sound).toBeNull()
     expect(adSoundMatches(adRowSound(null, null, 'licensed music', NOW), 'licensed')).toBe(true)
+    expect(adSoundMatches(adRowSound(null, null, 'original sound', NOW), 'original')).toBe(true)
+    // The recipe's "trending sound" is its own guess: only the measured count is Trending.
+    expect(adSoundMatches(adRowSound(null, null, 'trending sound', NOW), 'trending')).toBe(false)
+    expect(fmtAdSound(adRowSound(null, null, 'trending sound', NOW))).toBe('Trending sound (the recipe heard)')
   })
 
   it('links to the sound on TikTok by its id', () => {

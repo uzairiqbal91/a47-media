@@ -36,7 +36,7 @@ function query(table: string) {
           ? { data: mocks.ledger.value, error: null }
           : { data: mocks.breakdowns.error ? null : mocks.breakdowns.value, error: mocks.breakdowns.error }
   const q: Record<string, unknown> = {}
-  for (const m of ['select', 'order', 'limit', 'eq', 'is', 'in', 'gte', 'not']) q[m] = () => q
+  for (const m of ['select', 'order', 'limit', 'eq', 'is', 'in', 'gte', 'not', 'range']) q[m] = () => q
   for (const m of ['insert', 'update', 'upsert', 'delete']) q[m] = (...args: unknown[]) => mocks.writes(table, m, args)
   q.maybeSingle = async () => {
     const r = result()
@@ -233,6 +233,8 @@ describe('/mission-control/ads (ENG-1883)', () => {
     render(await AdsPage({ searchParams: Promise.resolve({}) }))
     expect(screen.getByTestId(`ad-sound-${ID_A}`)).toHaveTextContent('Sound: Restless by untitled · licensed music · 19.7K videos · Trending')
     expect(screen.getByTestId(`ad-sound-${ID_B}`)).toHaveTextContent('Sound: Original sound by Starbucks')
+    expect(within(screen.getByTestId(`ad-row-${ID_A}`)).getByText('Trending sound')).toHaveAttribute('title', expect.stringContaining('500 videos'))
+    expect(within(screen.getByTestId(`ad-row-${ID_B}`)).queryByText('Trending sound')).toBeNull()
     expect(screen.getByRole('combobox', { name: 'Sound' })).toBeInTheDocument()
     expect(screen.queryByTestId('ad-sound-paused')).toBeNull()
 

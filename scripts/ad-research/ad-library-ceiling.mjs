@@ -33,21 +33,45 @@ export function sumAutoSpend(rows) {
   return total;
 }
 
+/** PostgREST returns at most this many rows a read, without saying so; every read here pages under it. */
+export const PAGE_ROWS = 1000;
+
+/**
+ * Every row of a read, page by page. `page(from, to)` must return an ordered `.range(from, to)` query
+ * (order by a unique key, so pages never repeat or skip a row). Throws on the first error.
+ * @template T
+ * @param {(from: number, to: number) => PromiseLike<{ data: T[] | null, error: { message: string } | null }>} page
+ * @returns {Promise<T[]>}
+ */
+export async function readAllRows(page, label = "read") {
+  const rows = [];
+  for (let from = 0; ; from += PAGE_ROWS) {
+    const { data, error } = await page(from, from + PAGE_ROWS - 1);
+    if (error) throw new Error(`${label}: ${error.message}`);
+    rows.push(...(data ?? []));
+    if (!data || data.length < PAGE_ROWS) return rows;
+  }
+}
+
 /**
  * This month's automatic spend in one project. Throws when the ledger can't be read: a caller that
  * can't see what it has spent must not spend (fail closed).
  * @param {{ from: (table: string) => any }} supabase a service-role client
  */
 export async function autoSpendThisMonth(supabase, now = new Date()) {
-  const { data, error } = await supabase
-    .from("workspace_cost_ledger")
-    .select("cost_usd, units")
-    .is("client_workspace_id", null)
-    .in("operation", AD_LIBRARY_AUTO_OPERATIONS)
-    .gte("created_at", monthStartUtc(now).toISOString())
-    .limit(20000);
-  if (error) throw new Error(`workspace_cost_ledger: ${error.message}`);
-  return sumAutoSpend(data);
+  const rows = await readAllRows(
+    (from, to) =>
+      supabase
+        .from("workspace_cost_ledger")
+        .select("id, cost_usd, units")
+        .is("client_workspace_id", null)
+        .in("operation", AD_LIBRARY_AUTO_OPERATIONS)
+        .gte("created_at", monthStartUtc(now).toISOString())
+        .order("id", { ascending: true })
+        .range(from, to),
+    "workspace_cost_ledger",
+  );
+  return sumAutoSpend(rows);
 }
 
 /** True when spending `nextUsd` more would take this month past the ceiling. */

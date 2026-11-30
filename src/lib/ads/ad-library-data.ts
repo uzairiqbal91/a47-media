@@ -2,6 +2,7 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { AdLibraryRow } from './ad-library-view'
 import { adSoundMetaOf, adSoundStatsOf, type AdSoundStats } from './ad-sound'
+import { readAllRows } from '../../../scripts/ad-research/ad-library-ceiling.mjs'
 
 /**
  * ENG-1883 — reads the competitor ad library (ENG-1875) for the staff-only Ads page. Server only:
@@ -187,16 +188,22 @@ export async function loadAdBreakdown(service: SupabaseClient, adId: string): Pr
  * isn't there yet: code can reach production before its migration, and the page must still load.
  */
 export async function loadAdSoundStats(service: SupabaseClient): Promise<Map<string, AdSoundStats>> {
-  const { data, error } = await service
-    .from('ad_library_sounds')
-    .select('music_id, video_count, checked_at, video_count_prev, checked_at_prev')
-    .limit(MAX_ROWS)
-  if (error) {
-    console.warn('[ads] ad_library_sounds not readable, showing no sound counts:', error.message)
+  type SoundRow = { music_id: string; video_count: unknown; checked_at: unknown; video_count_prev: unknown; checked_at_prev: unknown }
+  try {
+    const rows = await readAllRows<SoundRow>(
+      (from, to) =>
+        service
+          .from('ad_library_sounds')
+          .select('music_id, video_count, checked_at, video_count_prev, checked_at_prev')
+          .order('music_id', { ascending: true })
+          .range(from, to),
+      'ad_library_sounds',
+    )
+    return new Map(rows.map((r) => [r.music_id, adSoundStatsOf(r)]))
+  } catch (error) {
+    console.warn('[ads] ad_library_sounds not readable, showing no sound counts:', (error as Error).message)
     return new Map()
   }
-  type SoundRow = { music_id: string; video_count: unknown; checked_at: unknown; video_count_prev: unknown; checked_at_prev: unknown }
-  return new Map(((data ?? []) as SoundRow[]).map((r) => [r.music_id, adSoundStatsOf(r)]))
 }
 
 /**

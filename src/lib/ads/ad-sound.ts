@@ -52,7 +52,8 @@ export const AD_SOUND_FILTER_LABELS: Record<AdSoundFilter, string> = {
 
 export const AD_SOUND_HELP =
   'TikTok posts only: the song TikTok names, and how many TikTok videos use it (checked weekly). ' +
-  'Trending: at least 500 more videos and 25% more than the week before. Voiceover comes from the recipe, so only ads with a recipe have it.'
+  'Trending: at least 500 more videos and 25% more than the week before. For ads with no TikTok sound, and for Voiceover, ' +
+  'the sound comes from what the recipe heard, so only ads with a recipe have it.'
 
 /** The weekly check counts a sound as trending when it grew this much since the check before. */
 export const TRENDING_MIN_ADDED = 500
@@ -106,10 +107,11 @@ export function adSoundMatches(sound: AdRowSound | null | undefined, filter: AdS
   switch (filter) {
     case 'trending':
       return sound.trending
+    // TikTok's own word first; for ads with no TikTok sound (paid and Meta ads), what the recipe heard.
     case 'licensed':
-      return sound.meta?.original === false || (!sound.meta && sound.heard === 'licensed music')
+      return sound.meta ? sound.meta.original === false : sound.heard === 'licensed music'
     case 'original':
-      return sound.meta?.original === true
+      return sound.meta ? sound.meta.original === true : sound.heard === 'original sound'
     case 'voiceover':
       return sound.heard === 'voiceover'
   }
@@ -156,7 +158,8 @@ export function fmtAdSound(sound: AdRowSound | null | undefined): string | null 
     if (videos) parts.push(videos)
     if (sound.trending) parts.push('Trending')
   } else if (sound.heard) {
-    parts.push(sound.heard === 'none' ? 'No sound' : sound.heard[0].toUpperCase() + sound.heard.slice(1))
+    // Only the measured count says "Trending"; the recipe's word is its own guess, and reads as one.
+    parts.push(sound.heard === 'none' ? 'No sound (the recipe heard)' : `${sound.heard[0].toUpperCase()}${sound.heard.slice(1)} (the recipe heard)`)
   }
   return parts.length ? parts.join(' · ') : null
 }
