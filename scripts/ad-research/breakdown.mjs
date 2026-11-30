@@ -177,7 +177,7 @@ export async function addFrames(db, adItemId, recipe, local, dir, { dryRun: dry 
 }
 
 /** Downloads an ad's stored files (at most 10) into `dir`, in order. */
-async function downloadStored(db, paths, dir) {
+export async function downloadStored(db, paths, dir) {
   const local = [];
   for (const [i, p] of paths.slice(0, 10).entries()) {
     const { data, error } = await db.storage.from(BUCKET).download(p);

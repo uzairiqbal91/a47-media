@@ -7,6 +7,8 @@ import { loadAdBreakdown, loadAdLibrary, loadAdSoundStats, signAdFiles, type AdB
 import { approvedBrief, loadRecipeReviews, signRecipeFrames } from '@/lib/ads/ad-library-recipe-data'
 import { approvalOf, type RecipeApproval } from '@/lib/ads/ad-library-recipe-review'
 import { BeatTable, RecipeApprovalBadge, RecipeTimeline, ShotStrip } from '@/components/mission-control/ads/RecipeBits'
+import { DeepBreakdown } from '@/components/mission-control/ads/DeepBreakdown'
+import { loadAdDeepBreakdown } from '@/lib/ads/ad-deep-breakdown'
 import { adKindOf, scoreAdLibrary } from '@/lib/ads/ad-library-score'
 import { AD_MEDIA_LABELS, AD_PAID_METRICS_NOTE, AD_SOURCE_LABELS } from '@/lib/ads/ad-library-view'
 import { AD_ANGLE_LABELS, AD_TONE_LABELS, adAngleToneOf, fmtAdLabel } from '@/lib/ads/ad-angle-tone'
@@ -21,6 +23,8 @@ import { requireStaff } from '../require-staff'
  * and the ENG-1881 recipe when there is one.
  * ENG-2480: a Sound section — the TikTok song, how many videos use it, whether it is trending, and
  * what the recipe heard.
+ * ENG-2480 parts 5–6: the Deep breakdown section (the video, references with web sources, visuals,
+ * sound, what was said, why it works and what to keep).
  */
 export const dynamic = 'force-dynamic'
 
@@ -236,11 +240,12 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
   if (!UUID_RE.test(adId)) notFound()
 
   const service = await createServiceClient()
-  const [rows, breakdown, { reviews }, soundStats] = await Promise.all([
+  const [rows, breakdown, { reviews }, soundStats, deep] = await Promise.all([
     loadAdLibrary(service),
     loadAdBreakdown(service, adId),
     loadRecipeReviews(service, adId),
     loadAdSoundStats(service),
+    loadAdDeepBreakdown(service, adId),
   ])
   const row = rows.find((r) => r.id === adId)
   if (!row) notFound()
@@ -405,6 +410,10 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
             )}
           </div>
         </div>
+
+        <Section title="Deep breakdown">
+          <DeepBreakdown row={deep} />
+        </Section>
 
         {breakdown && (
           <Section title="Ad planner brief">

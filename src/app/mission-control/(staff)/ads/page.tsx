@@ -13,6 +13,7 @@ import { AD_TYPES, scoreAdLibrary, type AdScore } from '@/lib/ads/ad-library-sco
 import { AD_ANGLES, AD_ANGLE_LABELS, AD_TONES, AD_TONE_LABELS, adAngleToneOf } from '@/lib/ads/ad-angle-tone'
 import { AD_SOUND_FILTERS, AD_SOUND_FILTER_LABELS, fmtAdSound } from '@/lib/ads/ad-sound'
 import { soundCheckPaused } from '@/lib/ads/ad-sound-check'
+import { AD_KINDS, AD_KIND_LABELS } from '@/lib/ads/ad-deep-breakdown'
 import { AD_LIBRARY_MONTHLY_CEILING_USD, autoSpendThisMonth } from '../../../../../scripts/ad-research/ad-library-ceiling.mjs'
 import {
   AD_MEDIA_LABELS,
@@ -204,8 +205,10 @@ export default async function MissionControlAdsPage({
   const media = distinctValues(rows, (r) => r.mediaType).map((v) => [v, AD_MEDIA_LABELS[v] ?? v] as [string, string])
   const advertisers = distinctValues(rows, (r) => r.advertiser).map((v) => [v, v] as [string, string])
   const activeFilters =
-    [params.type, params.category, params.source, params.media, params.advertiser, params.angle, params.tone, params.sound, params.q].filter(Boolean)
+    [params.type, params.category, params.source, params.media, params.advertiser, params.angle, params.tone, params.sound, params.kind, params.q].filter(Boolean)
       .length +
+    (params.humour ? 1 : 0) +
+    (params.refs ? 1 : 0) +
     (params.minEngagement != null ? 1 : 0) +
     (params.minDays != null ? 1 : 0) +
     (params.sort !== autoAdSort(params) ? 1 : 0)
@@ -273,6 +276,14 @@ export default async function MissionControlAdsPage({
                 value={params.sound}
                 options={AD_SOUND_FILTERS.map((f) => [f, AD_SOUND_FILTER_LABELS[f]] as [string, string])}
               />
+              <FilterSelect
+                name="kind"
+                label="Ad type (deep breakdown)"
+                value={params.kind}
+                options={AD_KINDS.map((k) => [k, (AD_KIND_LABELS as Record<string, string>)[k] ?? k] as [string, string])}
+              />
+              <FilterSelect name="humour" label="Humour" value={params.humour ? '1' : null} options={[['1', 'Has humour']]} />
+              <FilterSelect name="refs" label="Cultural reference" value={params.refs ? '1' : null} options={[['1', 'Has a meme, trend or reference']]} />
               <MinInput
                 name="minEng"
                 label="Min. engagement %"
