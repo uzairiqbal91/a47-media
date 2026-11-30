@@ -433,6 +433,7 @@ const timed = (items, length, textKey, max = 300, extra = () => ({})) =>
  *   person?: string,
  *   product?: string,
  *   shots?: PlanShot[],
+ *   keep?: string[],
  * }} PlanBrief
  * @typedef {{
  *   brief: PlanBrief | null,
@@ -670,6 +671,12 @@ export function planAdShots(recipe, brief) {
 const hasPersonCast = (cast) => cast === "one person" || cast === "two people";
 
 /**
+ * ENG-2484: a timing or a count in a "keep if we remake it" line, taken out before the claim check.
+ * The same pattern as src/lib/ads/plan-ad.ts AD_KEEP_TIMING (a test checks they match).
+ */
+export const KEEP_TIMING = /\s*\b(?:at|by|around|within|in|from|after|for)?\s*\d+(?:\.\d+)?\s*(?:s|secs?|seconds?)?\s*(?:[-–—]|to)\s*\d+(?:\.\d+)?\s*-?\s*(?:s|secs?|seconds?|words?|slides?)\b|\s*\b(?:at|by|around|within|in|from|after|for)?\s*\d+(?:\.\d+)?\s*-?\s*(?:s|secs?|seconds?|words?|slides?)\b|\s*\b(?:at|by|around|from|after)?\s*\d{1,2}:\d{2}\b|\b(?:slide|shot|step)\s+\d+\b/gi;
+
+/**
  * The recipe -> plan_ad's input (ENG-1842 `adBriefSchema`), ready to pass as is. Offer and claim
  * are never filled: they come from the client's brief (AD_CLAIM_RULE). Any brief line with a
  * number, price, rating or proof word is dropped and listed in `removed`. The measured shots go in
@@ -698,9 +705,10 @@ const hasPersonCast = (cast) => cast === "one person" || cast === "two people";
  *     onScreen?: TimedLine[],
  *   },
  * }} recipe
+ * @param {{ whatToKeep?: string[] }} [extras] ENG-2484: the ad's deep-breakdown "what to keep" lines
  * @returns {PlanAdResult}
  */
-export function planAdBrief(recipe) {
+export function planAdBrief(recipe, extras = {}) {
   const notes = [];
   const removed = [];
   const notCarried = [];
@@ -761,6 +769,21 @@ export function planAdBrief(recipe) {
     person: hasPersonCast(tpl.cast) ? keep("person", ov.person, PLAN_AD_MAX.person) : undefined,
     productImage: true,
   };
+  // ENG-2484: what a remake must keep, through the same claim filter once its timings are out. A line that
+  // names the competitor (its advertiser) is the competitor's ad, not a format to keep: it is left out.
+  const competitor = String(recipe.source?.advertiser ?? "").replace(/^@/, "").trim().toLowerCase();
+  const keepLines = [];
+  for (const [i, raw] of (extras.whatToKeep ?? []).entries()) {
+    const line = String(raw ?? "").replace(KEEP_TIMING, "").replace(/\s+/g, " ").replace(/\s+([.,;:!?–—])/g, "$1").trim();
+    if (!line) continue;
+    if (competitor.length >= 3 && line.toLowerCase().includes(competitor)) {
+      removed.push({ field: `keep ${i + 1}`, line, reason: "names the competitor" });
+      continue;
+    }
+    const kept = keep(`keep ${i + 1}`, line, 200);
+    if (kept && keepLines.length < 5) keepLines.push(kept);
+  }
+  if (keepLines.length) brief.keep = keepLines;
   for (const k of Object.keys(brief)) if (brief[k] === undefined) delete brief[k];
 
   const fillFromBrief = ["offer", "claim"];

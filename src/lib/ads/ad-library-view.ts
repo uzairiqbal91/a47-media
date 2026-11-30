@@ -5,9 +5,13 @@
  * to the bottom of both score orders.
  * ENG-2008: angle and tone filters, and a minimum engagement rate or days running. With a minimum set
  * and no sort chosen, the list is ordered by that number, best first.
+ * ENG-2480: a Sound filter (trending sound, licensed music, original sound, voiceover), and the deep
+ * breakdown's ad type, "has humour" and "has a cultural reference". Search also reads its music mood.
  */
 import { AD_TYPES, adKindOf, adTypeOf, type AdScore, type AdScoreInput, type AdType } from './ad-library-score'
 import { adAngleToneOf, isAdAngle, isAdTone, type AdAngle, type AdTone } from './ad-angle-tone'
+import { adDeepTagsOf, isAdKind, type AdKind } from './ad-deep-breakdown'
+import { adRowSound, adSoundMatches, isAdSoundFilter, type AdRowSound, type AdSoundFilter, type AdSoundMeta, type AdSoundStats } from './ad-sound'
 
 export interface AdLibraryRow extends AdScoreInput {
   link: string | null
@@ -16,6 +20,10 @@ export interface AdLibraryRow extends AdScoreInput {
   likes: number | null
   comments: number | null
   pulledAt: string
+  /** ENG-2480: the TikTok sound from `raw.musicMeta`; null when the row has none. */
+  music?: AdSoundMeta | null
+  /** ENG-2480: filled by {@link withAdSounds}. */
+  sound?: AdRowSound | null
 }
 
 export const AD_SORTS = ['type', 'score', 'plays', 'engagement', 'days', 'versions', 'newest'] as const
@@ -51,6 +59,7 @@ export const AD_TAG_HELP = {
   trend_post: "Anyone's popular TikTok post, found under one of our trend hashtags.",
   not_ad: 'No product, brand, offer or call to action. Sinks to the bottom of the list.',
   famous: 'Shows a famous person or a known character.',
+  trending_sound: 'Its TikTok sound gained at least 500 videos and 25% in the last weekly check.',
 } as const
 
 export const AD_MEDIA_LABELS: Record<string, string> = {
@@ -79,6 +88,12 @@ export interface AdLibraryParams {
   advertiser: string | null
   angle: AdAngle | null
   tone: AdTone | null
+  /** ENG-2480: trending sound, licensed music, original sound or voiceover. */
+  sound: AdSoundFilter | null
+  /** ENG-2480: the deep breakdown's ad type, and "has humour" / "has a cultural reference". */
+  kind: AdKind | null
+  humour: boolean
+  refs: boolean
   /** Minimum engagement rate, in percent (5 = 5%). TikTok posts only: paid ads have none. */
   minEngagement: number | null
   /** Minimum days running. */
@@ -115,6 +130,8 @@ export function parseAdLibraryParams(raw: Raw): AdLibraryParams {
   const type = one(raw.type)
   const angle = one(raw.angle)
   const tone = one(raw.tone)
+  const sound = one(raw.sound)
+  const kind = one(raw.kind)
   const minEngagement = minOf(one(raw.minEng))
   const minDays = minOf(one(raw.minDays))
   const page = Number.parseInt(one(raw.page) ?? '1', 10)
@@ -127,6 +144,10 @@ export function parseAdLibraryParams(raw: Raw): AdLibraryParams {
     advertiser: one(raw.advertiser),
     angle: isAdAngle(angle) ? angle : null,
     tone: isAdTone(tone) ? tone : null,
+    sound: isAdSoundFilter(sound) ? sound : null,
+    kind: isAdKind(kind) ? kind : null,
+    humour: one(raw.humour) === '1',
+    refs: one(raw.refs) === '1',
     minEngagement,
     minDays,
     q: one(raw.q),
@@ -139,10 +160,12 @@ export function parseAdLibraryParams(raw: Raw): AdLibraryParams {
 export function adLibraryHref(params: AdLibraryParams, change: Partial<AdLibraryParams> = {}): string {
   const next = { ...params, page: 1, ...change }
   const qs = new URLSearchParams()
-  for (const key of ['type', 'category', 'source', 'media', 'advertiser', 'angle', 'tone', 'q'] as const) {
+  for (const key of ['type', 'category', 'source', 'media', 'advertiser', 'angle', 'tone', 'sound', 'kind', 'q'] as const) {
     const v = next[key]
     if (v) qs.set(key, v)
   }
+  if (next.humour) qs.set('humour', '1')
+  if (next.refs) qs.set('refs', '1')
   if (next.minEngagement != null) qs.set('minEng', String(next.minEngagement))
   if (next.minDays != null) qs.set('minDays', String(next.minDays))
   if (next.sort !== autoAdSort(next)) qs.set('sort', next.sort)
@@ -206,11 +229,18 @@ export function viewAdLibrary(
       if (params.angle && angle?.value !== params.angle) return false
       if (params.tone && tone?.value !== params.tone) return false
     }
+    if (params.sound && !adSoundMatches(row.sound, params.sound)) return false
+    if (params.kind || params.humour || params.refs) {
+      const deep = adDeepTagsOf(row.labels)
+      if (params.kind && deep?.kind !== params.kind) return false
+      if (params.humour && !deep?.humour) return false
+      if (params.refs && !deep?.culturalRef) return false
+    }
     // engagement_rate is a fraction (0.05); the filter is in percent (5).
     if (params.minEngagement != null && !(row.engagementRate != null && row.engagementRate * 100 >= params.minEngagement)) return false
     if (params.minDays != null && !(row.daysRunning != null && row.daysRunning >= params.minDays)) return false
     if (q) {
-      const haystack = [row.advertiser, row.text, row.cta, hookOf(row), row.labels?.trend, row.labels?.format]
+      const haystack = [row.advertiser, row.text, row.cta, hookOf(row), row.labels?.trend, row.labels?.format, adDeepTagsOf(row.labels)?.musicMood]
         .filter((v) => typeof v === 'string')
         .join(' ')
         .toLowerCase()
@@ -245,6 +275,22 @@ export function viewAdLibrary(
     page,
     pageCount,
   }
+}
+
+/**
+ * ENG-2480 — each row with its sound: the TikTok song, the weekly video counts for it, and what the
+ * recipe heard. Rows are copied, not changed.
+ */
+export function withAdSounds(
+  rows: AdLibraryRow[],
+  stats: Map<string, AdSoundStats>,
+  heard: Map<string, string>,
+  now: Date = new Date(),
+): AdLibraryRow[] {
+  return rows.map((row) => {
+    const meta = row.music ?? null
+    return { ...row, sound: adRowSound(meta, meta ? stats.get(meta.musicId) ?? null : null, heard.get(row.id) ?? null, now) }
+  })
 }
 
 /** Distinct, sorted values for a filter menu. */

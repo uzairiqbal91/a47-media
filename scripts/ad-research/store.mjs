@@ -5,6 +5,7 @@
 //   node scripts/ad-research/store.mjs --date 2026-11-04      # use that day's pulled files
 //   node scripts/ad-research/store.mjs --dry-run              # counts and plan, no calls
 //   options: --only coffee (or coffee,bakery)  --max-usd 10  --since <ISO time>  --skip-analysis
+//            --no-deep (ENG-2480: skip the deep breakdown that each NEW ad otherwise gets)
 //
 // Per ad: one `ad_library_items` row (upserted on source + source_ad_id, so a rerun never
 // duplicates), its file(s) in the private `ad-library` bucket, and the ENG-1829 detector's labels
@@ -28,6 +29,7 @@ import { promisify } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 
 import { detectOne, MODEL_ID, spentSoFar } from "./detect.mjs";
+import { extraSpentSoFar, rowsByIds, runDeepBreakdowns } from "./deep-breakdown.mjs";
 import { resolveTarget, targetLine } from "./target.mjs";
 import {
   dedupe,
@@ -112,7 +114,7 @@ async function refreshApifySpend() {
   apifyUsd = runs.reduce((n, r) => n + (r.usageTotalUsd ?? 0), 0);
   return runs;
 }
-const totalUsd = () => apifyUsd + spentSoFar();
+const totalUsd = () => apifyUsd + spentSoFar() + extraSpentSoFar();
 
 async function ledger(provider, operation, externalId, costUsd, units = null) {
   if (costUsd == null) {
@@ -346,6 +348,35 @@ if (!args.includes("--skip-analysis")) {
       console.log(`  ! ${row.link}: ${reason}`);
     }
   });
+}
+
+/* ── 3b. deep breakdown (ENG-2480) ── */
+
+// Andre, 30 Nov: new ads get the deep breakdown automatically (switched on after he skimmed the 9-ad
+// check). --no-deep skips it for one pull. Mode "auto": it stops at the library's $50 monthly ceiling,
+// and within this run's --max-usd.
+const DEEP_ON_PULL = true;
+if (DEEP_ON_PULL && !args.includes("--no-deep") && !args.includes("--skip-analysis") && !dryRun) {
+  // A failure here never stops the pull: the summary and the Apify run records still get written.
+  try {
+    const fresh = rows.filter((r) => !before.has(keyOf(r)) && stored.has(keyOf(r)));
+    const ids = [];
+    for (const source of new Set(fresh.map((r) => r.source))) {
+      const sourceIds = fresh.filter((r) => r.source === source).map((r) => r.source_ad_id);
+      for (let i = 0; i < sourceIds.length; i += 100) {
+        const { data, error } = await db.from("ad_library_items").select("id").eq("source", source).in("source_ad_id", sourceIds.slice(i, i + 100));
+        if (error) throw new Error(`read new ads: ${error.message}`);
+        ids.push(...(data ?? []).map((d) => d.id));
+      }
+    }
+    if (ids.length) {
+      console.log(`Deep breakdown of ${ids.length} new ads…`);
+      const deep = await runDeepBreakdowns(db, await rowsByIds(db, ids), { mode: "auto", maxUsd: Math.max(0, maxUsd - totalUsd()) });
+      console.log(`Deep breakdown: ${deep.done} done, ${deep.failed.length} failed, $${deep.spentUsd}${deep.stopped ? ` (stopped: ${deep.stopped})` : ""}.`);
+    }
+  } catch (e) {
+    console.log(`  ! deep breakdown skipped: ${e.message}`);
+  }
 }
 
 /* ── summary ── */

@@ -3,14 +3,18 @@ import { ArrowLeft, Search } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { AdTagKey, AdTags, AdThumb, ScoreBadge, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
+import { AdTagKey, AdTags, AdThumb, ScoreBadge, TrendingSoundTag, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
 import { AdFiltersToggle } from '@/components/mission-control/ads/AdFiltersToggle'
 import { RecipeApprovalBadge } from '@/components/mission-control/ads/RecipeBits'
-import { loadAdLibrary, loadBreakdownIds, signAdFiles } from '@/lib/ads/ad-library-data'
+import { loadAdLibrary, loadAdSoundStats, loadBreakdownIds, loadRecipeSoundHeard, signAdFiles } from '@/lib/ads/ad-library-data'
 import { loadRecipeReviews } from '@/lib/ads/ad-library-recipe-data'
 import { approvalOf, latestRecipeReviewByAd, type RecipeApproval, type RecipeReview } from '@/lib/ads/ad-library-recipe-review'
 import { AD_TYPES, scoreAdLibrary, type AdScore } from '@/lib/ads/ad-library-score'
 import { AD_ANGLES, AD_ANGLE_LABELS, AD_TONES, AD_TONE_LABELS, adAngleToneOf } from '@/lib/ads/ad-angle-tone'
+import { AD_SOUND_FILTERS, AD_SOUND_FILTER_LABELS, fmtAdSound } from '@/lib/ads/ad-sound'
+import { soundCheckPaused } from '@/lib/ads/ad-sound-check'
+import { AD_KINDS, AD_KIND_LABELS } from '@/lib/ads/ad-deep-breakdown'
+import { AD_LIBRARY_MONTHLY_CEILING_USD, autoSpendThisMonth } from '../../../../../scripts/ad-research/ad-library-ceiling.mjs'
 import {
   AD_MEDIA_LABELS,
   AD_PAID_METRICS_NOTE,
@@ -23,6 +27,7 @@ import {
   distinctValues,
   parseAdLibraryParams,
   viewAdLibrary,
+  withAdSounds,
   type AdLibraryRow,
 } from '@/lib/ads/ad-library-view'
 import { requireStaff } from './require-staff'
@@ -34,6 +39,7 @@ import { requireStaff } from './require-staff'
  * character"), with a Type filter and paid ads first by default.
  * ENG-2008: each row shows its angle and tone, with filters for both and for a minimum engagement
  * rate or days running. Paid ads say which numbers aren't public instead of showing dashes.
+ * ENG-2480: each TikTok row shows its sound (song, how many videos use it, trending), with a Sound filter.
  * Staff-gated like `/mission-control/costs`: the `is_staff` RPC, failing closed to `/dashboard`.
  * These are other brands' ads: nothing here is written to any brand's Knowledge or own copy.
  */
@@ -106,6 +112,7 @@ function AdRowItem({ row, score, thumb, recipe }: { row: AdLibraryRow; score: Ad
   const hook = (row.labels?.hook as { description?: string } | undefined)?.description
   const format = typeof row.labels?.format === 'string' ? row.labels.format : null
   const { angle, tone } = adAngleToneOf(row.labels)
+  const sound = fmtAdSound(row.sound)
   return (
     <li className="border-b last:border-0">
       <Link
@@ -120,6 +127,7 @@ function AdRowItem({ row, score, thumb, recipe }: { row: AdLibraryRow; score: Ad
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground truncate">{row.advertiser ?? 'Unknown advertiser'}</span>
             <AdTags source={row.source} labels={row.labels} />
+            {row.sound?.trending && <TrendingSoundTag />}
             {recipe && (
               <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                 Recipe <RecipeApprovalBadge approval={recipe} />
@@ -133,6 +141,11 @@ function AdRowItem({ row, score, thumb, recipe }: { row: AdLibraryRow; score: Ad
           {(angle || tone) && (
             <p className="text-xs text-foreground" data-testid={`ad-angle-tone-${row.id}`}>
               {angle ? AD_ANGLE_LABELS[angle.value] : 'No angle yet'} · {tone ? AD_TONE_LABELS[tone.value] : 'No tone yet'}
+            </p>
+          )}
+          {sound && (
+            <p className="text-xs text-muted-foreground" data-testid={`ad-sound-${row.id}`}>
+              Sound: {sound}
             </p>
           )}
           {hook && <p className="text-sm text-foreground line-clamp-2">{hook}</p>}
@@ -159,13 +172,21 @@ export default async function MissionControlAdsPage({
   let recipeIds = new Map<string, string | null>()
   let latestRecipeReview = new Map<string, RecipeReview>()
   let loadError: string | null = null
+  let autoSpend: number | null = null
   try {
     let recipeReviews: RecipeReview[]
-    ;[rows, recipeIds, { reviews: recipeReviews }] = await Promise.all([
+    let library: AdLibraryRow[]
+    let soundStats: Awaited<ReturnType<typeof loadAdSoundStats>>
+    let soundHeard: Map<string, string>
+    ;[library, recipeIds, { reviews: recipeReviews }, soundStats, soundHeard, autoSpend] = await Promise.all([
       loadAdLibrary(service),
       loadBreakdownIds(service),
       loadRecipeReviews(service),
+      loadAdSoundStats(service),
+      loadRecipeSoundHeard(service),
+      autoSpendThisMonth(service).catch(() => null),
     ])
+    rows = withAdSounds(library, soundStats, soundHeard)
     latestRecipeReview = latestRecipeReviewByAd(recipeReviews)
   } catch (error) {
     console.error('[mission-control/ads] library failed:', error)
@@ -184,8 +205,10 @@ export default async function MissionControlAdsPage({
   const media = distinctValues(rows, (r) => r.mediaType).map((v) => [v, AD_MEDIA_LABELS[v] ?? v] as [string, string])
   const advertisers = distinctValues(rows, (r) => r.advertiser).map((v) => [v, v] as [string, string])
   const activeFilters =
-    [params.type, params.category, params.source, params.media, params.advertiser, params.angle, params.tone, params.q].filter(Boolean)
+    [params.type, params.category, params.source, params.media, params.advertiser, params.angle, params.tone, params.sound, params.kind, params.q].filter(Boolean)
       .length +
+    (params.humour ? 1 : 0) +
+    (params.refs ? 1 : 0) +
     (params.minEngagement != null ? 1 : 0) +
     (params.minDays != null ? 1 : 0) +
     (params.sort !== autoAdSort(params) ? 1 : 0)
@@ -208,6 +231,12 @@ export default async function MissionControlAdsPage({
               each sorted by how worth copying they look. With a minimum engagement or days running set, the best by that
               number come first.
             </p>
+            {soundCheckPaused(autoSpend) && (
+              <p className="text-sm text-muted-foreground mt-2" data-testid="ad-sound-paused">
+                The weekly sound check is paused: monthly limit reached (${AD_LIBRARY_MONTHLY_CEILING_USD} this month). It starts
+                again on the 1st.
+              </p>
+            )}
           </div>
         </div>
 
@@ -241,6 +270,20 @@ export default async function MissionControlAdsPage({
                 value={params.tone}
                 options={AD_TONES.map((t) => [t, AD_TONE_LABELS[t]] as [string, string])}
               />
+              <FilterSelect
+                name="sound"
+                label="Sound"
+                value={params.sound}
+                options={AD_SOUND_FILTERS.map((f) => [f, AD_SOUND_FILTER_LABELS[f]] as [string, string])}
+              />
+              <FilterSelect
+                name="kind"
+                label="Ad type (deep breakdown)"
+                value={params.kind}
+                options={AD_KINDS.map((k) => [k, (AD_KIND_LABELS as Record<string, string>)[k] ?? k] as [string, string])}
+              />
+              <FilterSelect name="humour" label="Humour" value={params.humour ? '1' : null} options={[['1', 'Has humour']]} />
+              <FilterSelect name="refs" label="Cultural reference" value={params.refs ? '1' : null} options={[['1', 'Has a meme, trend or reference']]} />
               <MinInput
                 name="minEng"
                 label="Min. engagement %"

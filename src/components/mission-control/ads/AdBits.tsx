@@ -45,12 +45,22 @@ export function AdTags({ source, labels }: { source: string; labels: Record<stri
   )
 }
 
+/** ENG-2480 — the row's TikTok sound gained fast in the last weekly check. */
+export function TrendingSoundTag() {
+  return (
+    <span className={cn(TAG_CLASS, 'bg-primary/10 text-primary')} title={AD_TAG_HELP.trending_sound}>
+      Trending sound
+    </span>
+  )
+}
+
 const KEY: Array<[string, string]> = [
   [AD_TYPE_LABELS.paid_ad, AD_TAG_HELP.paid_ad],
   [AD_TYPE_LABELS.brand_post, AD_TAG_HELP.brand_post],
   [AD_TYPE_LABELS.trend_post, AD_TAG_HELP.trend_post],
   ['Not an ad', AD_TAG_HELP.not_ad],
   ['Famous / character', AD_TAG_HELP.famous],
+  ['Trending sound', AD_TAG_HELP.trending_sound],
 ]
 
 /** A small key that explains every tag in plain words. */

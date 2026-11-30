@@ -91,10 +91,15 @@ export function approvedBrief(
   recipe: Record<string, unknown>,
   latest: RecipeReview | null,
   recipeUpdatedAt: string | null,
+  deep: { whatToKeep: string[]; updatedAt: string } | null = null,
 ): Record<string, unknown> | null {
   if (approvalOf(latest, recipeUpdatedAt) !== 'kept') return null
+  // ENG-2484: a kept recipe also passes its deep breakdown's "what to keep" lines, claim-filtered, but
+  // only lines that were there when the person kept it: a deep breakdown rebuilt after the Keep is unreviewed.
+  const reviewedAt = latest ? Date.parse(latest.createdAt) : NaN
+  const whatToKeep = deep && Date.parse(deep.updatedAt) <= reviewedAt ? deep.whatToKeep : []
   try {
-    const plan = planAdBrief(applyLines(recipe, currentLines(recipe, latest)) as never) as { brief: Record<string, unknown> | null }
+    const plan = planAdBrief(applyLines(recipe, currentLines(recipe, latest)) as never, { whatToKeep }) as { brief: Record<string, unknown> | null }
     return plan.brief ?? null
   } catch (error) {
     console.error('[ads] rebuilding the approved brief failed:', error instanceof Error ? error.message : error)

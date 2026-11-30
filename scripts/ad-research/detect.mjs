@@ -103,6 +103,24 @@ export async function prepare(input, dir, maxSeconds = MAX_ANALYSED_SECONDS) {
   return out;
 }
 
+/**
+ * ENG-2480: the first `maxSeconds` of a video's audio as 16 kHz mono WAV (what Whisper wants), or null
+ * when the file has no audio stream or ffmpeg can't read it. Free, local ffmpeg.
+ */
+export async function extractAudio(input, dir, maxSeconds) {
+  const out = path.join(dir, "audio.wav");
+  try {
+    await run(
+      FFMPEG,
+      ["-hide_banner", "-nostdin", "-y", "-i", input, "-t", String(maxSeconds), "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", out],
+      { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 },
+    );
+    return existsSync(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Every scene-change time (seconds) ffmpeg finds in the first `seconds`, or null when unreadable. */
 export async function sceneTimes(input, seconds) {
   try {

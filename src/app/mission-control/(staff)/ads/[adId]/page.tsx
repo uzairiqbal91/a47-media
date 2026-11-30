@@ -3,13 +3,16 @@ import { notFound } from 'next/navigation'
 import { ArrowLeft, ExternalLink } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AdTags, ScoreBadge, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
-import { loadAdBreakdown, loadAdLibrary, signAdFiles, type AdBreakdown } from '@/lib/ads/ad-library-data'
+import { loadAdBreakdown, loadAdLibrary, loadAdSoundStats, signAdFiles, type AdBreakdown } from '@/lib/ads/ad-library-data'
 import { approvedBrief, loadRecipeReviews, signRecipeFrames } from '@/lib/ads/ad-library-recipe-data'
 import { approvalOf, type RecipeApproval } from '@/lib/ads/ad-library-recipe-review'
 import { BeatTable, RecipeApprovalBadge, RecipeTimeline, ShotStrip } from '@/components/mission-control/ads/RecipeBits'
+import { DeepBreakdown } from '@/components/mission-control/ads/DeepBreakdown'
+import { asStrings, loadAdDeepBreakdown } from '@/lib/ads/ad-deep-breakdown'
 import { adKindOf, scoreAdLibrary } from '@/lib/ads/ad-library-score'
 import { AD_MEDIA_LABELS, AD_PAID_METRICS_NOTE, AD_SOURCE_LABELS } from '@/lib/ads/ad-library-view'
 import { AD_ANGLE_LABELS, AD_TONE_LABELS, adAngleToneOf, fmtAdLabel } from '@/lib/ads/ad-angle-tone'
+import { AD_SOUND_HELP, adRowSound, fmtSongName, fmtSoundGrowth, fmtSoundVideos, tiktokMusicUrl, type AdRowSound } from '@/lib/ads/ad-sound'
 import { cn } from '@/lib/utils'
 import { requireStaff } from '../require-staff'
 
@@ -18,6 +21,10 @@ import { requireStaff } from '../require-staff'
  * video or images play through signed links that expire within an hour, made here on the server with
  * the service role; the bucket stays private. Shows the detector labels, the score's signals
  * and the ENG-1881 recipe when there is one.
+ * ENG-2480: a Sound section — the TikTok song, how many videos use it, whether it is trending, and
+ * what the recipe heard.
+ * ENG-2480 parts 5–6: the Deep breakdown section (the video, references with web sources, visuals,
+ * sound, what was said, why it works and what to keep).
  */
 export const dynamic = 'force-dynamic'
 
@@ -180,6 +187,52 @@ function Recipe({ breakdown, frameUrls, kept }: { breakdown: AdBreakdown | null;
   )
 }
 
+const dateFmt = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+
+/** ENG-2480 — the ad's sound. TikTok names songs for TikTok posts only; the recipe's ear covers the rest. */
+function SoundSection({ sound, recipeSound }: { sound: AdRowSound | null; recipeSound: Record<string, unknown> }) {
+  const meta = sound?.meta ?? null
+  const stats = sound?.stats ?? null
+  const music = asText(recipeSound.music)
+  const energy = asText(recipeSound.energy)
+  return (
+    <Section title="Sound">
+      {meta ? (
+        <Facts
+          items={[
+            [
+              'Song',
+              <a key="song" href={tiktokMusicUrl(meta)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:underline">
+                {fmtSongName(meta)} <ExternalLink className="size-3.5" aria-hidden="true" />
+              </a>,
+            ],
+            ['Kind', meta.original === false ? 'Licensed music (TikTok library)' : meta.original ? "Original sound (the poster's own)" : null],
+            [
+              'Videos using it',
+              stats?.videoCount != null
+                ? `${fmtSoundVideos(stats)}${stats.checkedAt ? ` (checked ${dateFmt.format(new Date(stats.checkedAt))})` : ''}`
+                : 'Not checked yet. The weekly check fills this in.',
+            ],
+            ['This week', fmtSoundGrowth(sound?.growth ?? null) ?? 'Shown after the second weekly check.'],
+            ['Trending', sound?.trending ? 'Yes' : 'No'],
+            ['What the recipe heard', [asText(recipeSound.source), music, energy].filter(Boolean).join(' · ') || null],
+          ]}
+        />
+      ) : (
+        <Facts
+          items={[
+            ['Song', 'TikTok names songs for TikTok posts only, so this ad has no song name.'],
+            ['What the recipe heard', [asText(recipeSound.source), music, energy].filter(Boolean).join(' · ') || 'Nothing yet: this ad has no recipe.'],
+          ]}
+        />
+      )}
+      <p className="text-xs text-muted-foreground" data-testid="ad-sound-help">
+        {AD_SOUND_HELP}
+      </p>
+    </Section>
+  )
+}
+
 export default async function MissionControlAdDetailPage({ params }: { params: Promise<{ adId: string }> }) {
   await requireStaff('mission-control/ads/detail')
 
@@ -187,16 +240,19 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
   if (!UUID_RE.test(adId)) notFound()
 
   const service = await createServiceClient()
-  const [rows, breakdown, { reviews }] = await Promise.all([
+  const [rows, breakdown, { reviews }, soundStats, deep] = await Promise.all([
     loadAdLibrary(service),
     loadAdBreakdown(service, adId),
     loadRecipeReviews(service, adId),
+    loadAdSoundStats(service),
+    loadAdDeepBreakdown(service, adId),
   ])
   const row = rows.find((r) => r.id === adId)
   if (!row) notFound()
   const latestReview = reviews[0] ?? null
   const approval = approvalOf(latestReview, breakdown?.updatedAt ?? null)
-  const brief = breakdown ? approvedBrief(breakdown.recipe, latestReview, breakdown.updatedAt) : null
+  const deepKeep = deep ? { whatToKeep: asStrings(deep.breakdown.whatToKeep), updatedAt: deep.updatedAt } : null
+  const brief = breakdown ? approvedBrief(breakdown.recipe, latestReview, breakdown.updatedAt, deepKeep) : null
   const frameUrls = breakdown ? await signRecipeFrames(service, breakdown.recipe) : new Map<string, string>()
 
   // Medians come from the whole library, so the detail shows the same score as the list.
@@ -209,6 +265,13 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
   const hook = asObj(labels.hook)
   const { angle, tone } = adAngleToneOf(row.labels)
   const paidNote = AD_PAID_METRICS_NOTE[row.source] ?? null
+  const recipeSound = asObj(breakdown?.recipe.sound)
+  const sound = adRowSound(
+    row.music ?? null,
+    row.music ? soundStats.get(row.music.musicId) ?? null : null,
+    asText(recipeSound.source),
+    new Date(),
+  )
 
   return (
     <div className="p-4 sm:p-6 lg:p-8">
@@ -300,6 +363,8 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
               />
             </Section>
 
+            <SoundSection sound={sound} recipeSound={recipeSound} />
+
             <Section title="Signals">
               {score.signals.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No signals measured for this ad.</p>
@@ -346,6 +411,10 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
             )}
           </div>
         </div>
+
+        <Section title="Deep breakdown">
+          <DeepBreakdown row={deep} />
+        </Section>
 
         {breakdown && (
           <Section title="Ad planner brief">

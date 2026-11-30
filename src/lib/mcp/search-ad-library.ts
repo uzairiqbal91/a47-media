@@ -4,13 +4,18 @@ import {
   AD_LIBRARY_BUCKET,
   AD_SIGNED_URL_TTL_SECONDS,
   loadAdLibrary,
+  loadAdSoundStats,
+  loadRecipeSoundHeard,
   signAdFiles,
 } from '@/lib/ads/ad-library-data'
+import { AD_SOUND_FILTERS, fmtAdSound, type AdSoundStats } from '@/lib/ads/ad-sound'
+import { loadAdDeepSummaries, type AdDeepSummary } from '@/lib/ads/ad-deep-breakdown'
 import { AD_TYPES, scoreAdLibrary, type AdScore } from '@/lib/ads/ad-library-score'
 import {
   AD_SORTS,
   DEFAULT_AD_SORT,
   viewAdLibrary,
+  withAdSounds,
   type AdLibraryRow,
   type AdSort,
 } from '@/lib/ads/ad-library-view'
@@ -25,6 +30,8 @@ import { createServiceClient } from '@/lib/supabase/server'
  * ENG-1880 — staff-only MCP reader for the competitor ad library (ENG-1875).
  * Reuses Mission Control load / score / filter / signed-link helpers. Read-only:
  * never writes to the library or to any brand Knowledge / own-copy grounding.
+ * ENG-2480: each hit carries its TikTok sound (song, videos using it, trending), with a `sound` filter,
+ * and the deep breakdown's short version (ad type, why it works, what to keep, an AI-found song).
  */
 
 export const SEARCH_AD_LIBRARY_EMPTY = 'No competitor ads matched those filters.'
@@ -42,6 +49,7 @@ export const searchAdLibraryInputSchema = z.object({
   hook: z.string().trim().min(1).max(120).optional(),
   offer: z.string().trim().min(1).max(120).optional(),
   trend: z.string().trim().min(1).max(120).optional(),
+  sound: z.enum(AD_SOUND_FILTERS).optional(),
   q: z.string().trim().min(1).max(200).optional(),
   sort: z.enum(AD_SORTS).optional(),
   page: z.number().int().min(1).max(100).optional(),
@@ -70,6 +78,16 @@ export type SearchAdLibraryHit = {
     offer: string | null
     trend: string | null
   }
+  /** ENG-2480: the TikTok sound; null when the ad has none (paid and Meta ads). */
+  sound: {
+    name: string | null
+    author: string | null
+    original: boolean | null
+    videos: number | null
+    trending: boolean
+  } | null
+  /** ENG-2480: the deep breakdown's short version; null when the ad has none yet. */
+  deep: AdDeepSummary | null
   fileUrl: string | null
   fileExpiresInSec: number | null
 }
@@ -125,6 +143,7 @@ export function toSearchAdLibraryHit(
   row: AdLibraryRow,
   score: AdScore | undefined,
   signedByPath: Map<string, string>,
+  deep: AdDeepSummary | null = null,
 ): SearchAdLibraryHit {
   const path = firstFilePath(row)
   const fileUrl = path ? signedByPath.get(path) ?? null : null
@@ -149,9 +168,30 @@ export function toSearchAdLibraryHit(
       offer: labelString(row.labels, 'offer'),
       trend: labelString(row.labels, 'trend'),
     },
+    sound: row.sound?.meta
+      ? {
+          name: row.sound.meta.name,
+          author: row.sound.meta.author,
+          original: row.sound.meta.original,
+          videos: row.sound.stats?.videoCount ?? null,
+          trending: row.sound.trending,
+        }
+      : null,
+    deep,
     fileUrl,
     fileExpiresInSec: fileUrl ? AD_SIGNED_URL_TTL_SECONDS : null,
   }
+}
+
+function soundLine(sound: SearchAdLibraryHit['sound']): string | null {
+  if (!sound) return null
+  return fmtAdSound({
+    meta: { musicId: '0', name: sound.name, author: sound.author, original: sound.original },
+    stats: { videoCount: sound.videos, checkedAt: null, videoCountPrev: null, checkedAtPrev: null },
+    growth: null,
+    trending: sound.trending,
+    heard: null,
+  })
 }
 
 function hitLine(hit: SearchAdLibraryHit, index: number): string {
@@ -159,6 +199,15 @@ function hitLine(hit: SearchAdLibraryHit, index: number): string {
   const media = hit.mediaType ?? 'unknown media'
   const hook = hit.labels.hook ? ` Hook: ${hit.labels.hook}.` : ''
   const format = hit.labels.format ? ` Format: ${hit.labels.format}.` : ''
+  const song = soundLine(hit.sound) ?? hit.deep?.song ?? null
+  const sound = song ? ` Sound: ${song}.` : ''
+  const deep = hit.deep
+    ? [
+        hit.deep.kind ? ` Type: ${hit.deep.kind}.` : '',
+        hit.deep.whyItWorks ? ` Why it works: ${hit.deep.whyItWorks}` : '',
+        hit.deep.whatToKeep.length ? ` Keep in a remake: ${hit.deep.whatToKeep.join('; ')}.` : '',
+      ].join('')
+    : ''
   const signals = [
     hit.plays != null ? `plays ${hit.plays}` : null,
     hit.engagementRate != null ? `engagement ${hit.engagementRate}` : null,
@@ -172,7 +221,7 @@ function hitLine(hit: SearchAdLibraryHit, index: number): string {
     ? ` File (expires in ${hit.fileExpiresInSec}s): ${hit.fileUrl}`
     : ' No stored file link.'
   const original = hit.originalLink ? ` Original: ${hit.originalLink}` : ''
-  return `${index + 1}. ${who} · ${hit.category} · ${media}.${format}${hook} ${signals ? `Signals: ${signals}.` : ''}${original}${file}`
+  return `${index + 1}. ${who} · ${hit.category} · ${media}.${format}${hook}${sound}${deep} ${signals ? `Signals: ${signals}.` : ''}${original}${file}`
 }
 
 export function searchAdLibraryText(
@@ -193,6 +242,8 @@ export async function searchAdLibrary(
     service?: SupabaseClient
     load?: typeof loadAdLibrary
     sign?: typeof signAdFiles
+    loadSounds?: (service: SupabaseClient) => Promise<{ stats: Map<string, AdSoundStats>; heard: Map<string, string> }>
+    loadDeep?: typeof loadAdDeepSummaries
   },
 ): Promise<SearchAdLibraryOutcome> {
   try {
@@ -206,9 +257,19 @@ export async function searchAdLibrary(
   const load = deps?.load ?? loadAdLibrary
   const sign = deps?.sign ?? signAdFiles
 
+  const loadSounds = deps?.loadSounds ?? (async (s: SupabaseClient) => {
+    const [stats, heard] = await Promise.all([loadAdSoundStats(s), loadRecipeSoundHeard(s)])
+    return { stats, heard }
+  })
+
   let rows: AdLibraryRow[]
   try {
-    rows = await load(service)
+    const [library, sounds] = await Promise.all([
+      load(service),
+      // Sound is extra: when it can't be read the search still answers, without it.
+      loadSounds(service).catch(() => ({ stats: new Map<string, AdSoundStats>(), heard: new Map<string, string>() })),
+    ])
+    rows = withAdSounds(library, sounds.stats, sounds.heard)
   } catch (error) {
     console.error(
       '[mcp/search_ad_library] load failed',
@@ -232,6 +293,10 @@ export async function searchAdLibrary(
       // ENG-2008's angle, tone and minimum filters are on the Ads page only for now.
       angle: null,
       tone: null,
+      sound: input.sound ?? null,
+      kind: null,
+      humour: false,
+      refs: false,
       minEngagement: null,
       minDays: null,
       q: input.q ?? null,
@@ -255,7 +320,9 @@ export async function searchAdLibrary(
     )
   }
 
-  const hits = page.rows.map((row) => toSearchAdLibraryHit(row, scores.get(row.id), signed))
+  const loadDeep = deps?.loadDeep ?? loadAdDeepSummaries
+  const deepByAd = await loadDeep(service, page.rows.map((row) => row.id)).catch(() => new Map<string, AdDeepSummary>())
+  const hits = page.rows.map((row) => toSearchAdLibraryHit(row, scores.get(row.id), signed, deepByAd.get(row.id) ?? null))
   return {
     ok: true,
     text: searchAdLibraryText(hits, page.total, page.page, page.pageCount),
