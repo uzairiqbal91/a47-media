@@ -523,6 +523,134 @@ async function personApproval(service: SupabaseClient, contentOutputId: string):
   return reviewed?.review_status === 'approved' && reviewed.reviewed_by ? { reviewedAt: reviewed.reviewed_at ?? null } : null
 }
 
+export interface ContentGateOptions {
+  /** An API key or machine caller. Its approval proves no person looked (ENG-2231). */
+  machineActor: boolean
+  /** Set only for an unattended routine publish, whose slide-check holds wait for a person. */
+  routine: { isGraphic: boolean } | null
+}
+
+export type ContentGateResult =
+  | { ok: true; exemptedAsRegulated: boolean }
+  | PublishHeadlessFailure
+
+/**
+ * ENG-2486 — the free, server-state content checks every publisher runs, in this order: editorial
+ * approval, a cancelled plan item, an article's pictures still being made, and the carousel QA gate.
+ * Shared by `preparePublish` and the WordPress route so the two can no longer disagree.
+ *
+ * Run it before any paid check (the claim judge) and before the compliance chokepoint, whose
+ * `beginPublishing` would strand a refused regulated piece in `publishing`. Every input is read
+ * from the persisted row, never from the request. `exemptedAsRegulated` must be checked against the
+ * compliance guard's `clearance.regulated` after `assertPublishAllowed`: when they diverge, neither
+ * gate approved the piece.
+ */
+export async function checkContentGates(
+  service: SupabaseClient,
+  output: ContentOutputDetails,
+  options: ContentGateOptions,
+): Promise<ContentGateResult> {
+  // ─── The editorial approval gate ───
+  // Client-workspace content only, keyed on server state.
+  //
+  // ORDER CHANGED, deliberately (ENG-536). `/api/social/post` used to run the source 422 FIRST, so
+  // that a piece failing both told the operator the more actionable thing. That ordering became
+  // untenable the moment the claim check joined this stack: `checkClaims` is a PAID, uncached,
+  // fail-closed LLM judge, so a draft or an explicitly REJECTED piece was buying a judge call and
+  // writing a `publish_refusals` row before the free, purely server-state gate that was always
+  // going to refuse it. This is now the order `/api/content-feed/[id]/publish` runs — approval →
+  // carousel QA → sources → claim check — which is also the answer to "why do the two publish
+  // surfaces disagree", i.e. they no longer do.
+  const approval = await blockedByApprovalGate(output, (wsId) => isRegulatedWorkspace(service, wsId))
+  if (approval.blocked) {
+    return refuse('approval_gate', 'approval', approval.blocked, {
+      status: 400,
+      body: { error: approval.blocked, code: 'not_approved' },
+    })
+  }
+
+  // ENG-635 — Today stop (or any cancelled plan row) must refuse a still-plan-stamped approval.
+  // Beside the gate, not inside it: workspace-id / regulated rules stay untouched.
+  const cancelled = await blockedByCancelledPlanItem(service, output.id)
+  if (cancelled) {
+    return refuse('approval_gate', 'approval', cancelled, {
+      status: 400,
+      body: { error: cancelled, code: 'cancelled_plan' },
+    })
+  }
+
+  // ─── ENG-859 — an article's pictures are made after it is saved ───
+  // Publishing now would ship it without the cover and in-body pictures that are about to land.
+  const picturesWait = articlePicturesRefusal(output.hero_image, 'publish')
+  if (picturesWait) {
+    return refuse('pictures_pending', 'pictures', picturesWait, {
+      status: 409,
+      body: { error: picturesWait, code: ARTICLE_PICTURES_PENDING_CODE },
+    })
+  }
+
+  // ─── The ENG-197 carousel QA gate ───
+  // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. The content-feed
+  // publish and review routes have always enforced this; `/api/social/post` never did, so a
+  // carousel with unrendered or failed slides could reach a live account through it. Applied here
+  // means every publisher agrees, which is the whole reason there is one publisher.
+  if (carouselRequiresQaEvidence(output.carousel_copy)) {
+    const qa = readCarouselQaFromCarouselCopy(output.carousel_copy)
+    if (!qa || carouselQaHasHardBlocker(qa)) {
+      const message = !qa
+        ? 'Render and verify every carousel slide before publishing.'
+        : 'This carousel has copy or render failures that must be fixed before publishing.'
+      return refuse('qa_gate', 'carousel_qa', message, {
+        status: 422,
+        body: {
+          error: message,
+          code: !qa ? 'carousel_qa_required' : 'carousel_qa_blocked',
+          reasons: qa?.reasonCodes ?? ['qa_snapshot_unavailable'],
+        },
+      })
+    }
+
+    // ─── ENG-2231 — an API key never posts an AI likeness of a real person, nor (ENG-2385) a portrait on an event slide ───
+    // The key can approve a piece itself, so its approval proves no person looked: refused outright.
+    const personCheck = options.machineActor ? PERSON_CHECK_CODES.find((code) => qa.reasonCodes.includes(code)) : undefined
+    if (personCheck !== undefined) {
+      const held = personCheck === NAMED_PERSON_PORTRAIT
+        ? HELD_REASONS.portraitNotEventPhoto
+        : personCheck === PERSON_NAMED_BY_SHORT_NAME ? HELD_REASONS.shortNameNeedsCheck
+          : personCheck === NAMED_PERSON_PAGE_PORTRAIT ? HELD_REASONS.pagePortraitNeedsCheck : HELD_REASONS.paintedPersonNeedsReview
+      const shows = PERSON_CHECK_SHOWS[personCheck]
+      const message = `This post shows ${shows}. A person must check it and post it from A47.`
+      return refuse(held, 'carousel_qa', message, {
+        status: 409,
+        body: { error: message, code: held, reasons: qa.reasonCodes },
+      })
+    }
+
+    // ─── An unattended routine publish holds a carousel whose slide check wants a person ───
+    // ENG-615: a refused slide drawn with the brand template is not a hard QA blocker — the piece
+    // is shippable — but the routine confirmed the STORY at 08:30, before the piece was made, so
+    // nobody has seen it. ENG-712 / ENG-889 add words near the edge and the painted-slide codes.
+    // An operator (or an agent tool) is acting deliberately on the piece in front of them and is
+    // not gated. ENG-1005: each refuses with its own code (`ROUTINE_SLIDE_REVIEW_HOLDS`), which the
+    // sweep writes onto the plan row, so Today names the real problem.
+    const routine = options.routine
+    if (routine) {
+      const review = ROUTINE_SLIDE_REVIEW_HOLDS.find(
+        (hold) => (!hold.carouselOnly || !routine.isGraphic) && qa.reasonCodes.includes(hold.qaCode),
+      )
+      // ENG-1712 — a person who looked at the slides and approved the piece has done the review.
+      if (review && !(await approvedByPerson(service, output.id))) {
+        return refuse(review.hold, 'carousel_qa', review.message, {
+          status: 409,
+          body: { error: review.message, code: review.hold, reasons: qa.reasonCodes },
+        })
+      }
+    }
+  }
+
+  return { ok: true, exemptedAsRegulated: approval.exemptedAsRegulated }
+}
+
 export async function preparePublish(
   service: SupabaseClient,
   input: PublishHeadlessInput,
@@ -737,107 +865,14 @@ export async function preparePublish(
     }
   }
 
-  // ─── The editorial approval gate ───
-  // Client-workspace content only, keyed on server state.
-  //
-  // ORDER CHANGED, deliberately (ENG-536). `/api/social/post` used to run the source 422 FIRST, so
-  // that a piece failing both told the operator the more actionable thing. That ordering became
-  // untenable the moment the claim check joined this stack: `checkClaims` is a PAID, uncached,
-  // fail-closed LLM judge, so a draft or an explicitly REJECTED piece was buying a judge call and
-  // writing a `publish_refusals` row before the free, purely server-state gate that was always
-  // going to refuse it. This is now the order `/api/content-feed/[id]/publish` runs — approval →
-  // carousel QA → sources → claim check — which is also the answer to "why do the two publish
-  // surfaces disagree", i.e. they no longer do.
-  //
-  // Still BEFORE the compliance chokepoint, whose `beginPublishing` would otherwise strand a
-  // refused regulated piece in the `publishing` state.
-  const approval = await blockedByApprovalGate(output, (wsId) => isRegulatedWorkspace(service, wsId))
-  if (approval.blocked) {
-    return refuse('approval_gate', 'approval', approval.blocked, {
-      status: 400,
-      body: { error: approval.blocked },
-    })
-  }
-
-  // ENG-635 — Today stop (or any cancelled plan row) must refuse a still-plan-stamped approval.
-  // Beside the gate, not inside it: workspace-id / regulated rules stay untouched.
-  const cancelled = await blockedByCancelledPlanItem(service, contentOutputId)
-  if (cancelled) {
-    return refuse('approval_gate', 'approval', cancelled, {
-      status: 400,
-      body: { error: cancelled },
-    })
-  }
-
-  // ─── ENG-859 — an article's pictures are made after it is saved ───
-  // Publishing now would ship it without the cover and in-body pictures that are about to land.
-  // Free and server-state only, so it sits with the other cheap gates, before any paid check.
-  const picturesWait = articlePicturesRefusal(output.hero_image, 'publish')
-  if (picturesWait) {
-    return refuse('pictures_pending', 'pictures', picturesWait, {
-      status: 409,
-      body: { error: picturesWait, code: ARTICLE_PICTURES_PENDING_CODE },
-    })
-  }
-
-  // ─── The ENG-197 carousel QA gate ───
-  // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. The content-feed
-  // publish and review routes have always enforced this; `/api/social/post` never did, so a
-  // carousel with unrendered or failed slides could reach a live account through it. Applied here
-  // means every publisher agrees, which is the whole reason there is one publisher.
-  if (carouselRequiresQaEvidence(output.carousel_copy)) {
-    const qa = readCarouselQaFromCarouselCopy(output.carousel_copy)
-    if (!qa || carouselQaHasHardBlocker(qa)) {
-      const message = !qa
-        ? 'Render and verify every carousel slide before publishing.'
-        : 'This carousel has copy or render failures that must be fixed before publishing.'
-      return refuse('qa_gate', 'carousel_qa', message, {
-        status: 422,
-        body: {
-          error: message,
-          code: !qa ? 'carousel_qa_required' : 'carousel_qa_blocked',
-          reasons: qa?.reasonCodes ?? ['qa_snapshot_unavailable'],
-        },
-      })
-    }
-
-    // ─── ENG-2231 — an API key never posts an AI likeness of a real person, nor (ENG-2385) a portrait on an event slide ───
-    // The key can approve a piece itself, so its approval proves no person looked: refused outright.
-    const personCheck = input.machineActor === true ? PERSON_CHECK_CODES.find((code) => qa.reasonCodes.includes(code)) : undefined
-    if (personCheck !== undefined) {
-      const held = personCheck === NAMED_PERSON_PORTRAIT
-        ? HELD_REASONS.portraitNotEventPhoto
-        : personCheck === PERSON_NAMED_BY_SHORT_NAME ? HELD_REASONS.shortNameNeedsCheck
-          : personCheck === NAMED_PERSON_PAGE_PORTRAIT ? HELD_REASONS.pagePortraitNeedsCheck : HELD_REASONS.paintedPersonNeedsReview
-      const shows = PERSON_CHECK_SHOWS[personCheck]
-      const message = `This post shows ${shows}. A person must check it and post it from A47.`
-      return refuse(held, 'carousel_qa', message, {
-        status: 409,
-        body: { error: message, code: held, reasons: qa.reasonCodes },
-      })
-    }
-
-    // ─── An unattended routine publish holds a carousel whose slide check wants a person ───
-    // ENG-615: a refused slide drawn with the brand template is not a hard QA blocker — the piece
-    // is shippable — but the routine confirmed the STORY at 08:30, before the piece was made, so
-    // nobody has seen it. ENG-712 / ENG-889 add words near the edge and the painted-slide codes.
-    // An operator (or an agent tool) is acting deliberately on the piece in front of them and is
-    // not gated. ENG-1005: each refuses with its own code (`ROUTINE_SLIDE_REVIEW_HOLDS`), which the
-    // sweep writes onto the plan row, so Today names the real problem.
-    if (input.reason.kind === 'daily_routine') {
-      const isGraphic = formatSpec?.spec_name === GRAPHIC_SPEC_NAME
-      const review = ROUTINE_SLIDE_REVIEW_HOLDS.find(
-        (hold) => (!hold.carouselOnly || !isGraphic) && qa.reasonCodes.includes(hold.qaCode),
-      )
-      // ENG-1712 — a person who looked at the slides and approved the piece has done the review.
-      if (review && !(await approvedByPerson(service, contentOutputId))) {
-        return refuse(review.hold, 'carousel_qa', review.message, {
-          status: 409,
-          body: { error: review.message, code: review.hold, reasons: qa.reasonCodes },
-        })
-      }
-    }
-  }
+  // ─── The free content checks: approval, cancelled plan, pictures, carousel QA (ENG-2486) ───
+  // Shared with the WordPress route through `checkContentGates`. Here, before any paid check and
+  // before the compliance chokepoint, for the reasons given on that function.
+  const gates = await checkContentGates(service, output, {
+    machineActor: input.machineActor === true,
+    routine: input.reason.kind === 'daily_routine' ? { isGraphic: formatSpec?.spec_name === GRAPHIC_SPEC_NAME } : null,
+  })
+  if (!gates.ok) return gates
 
   // ─── The caption that will actually ship ───
   // ENG-1225 — a slideshow saved with only its headline as its caption posts with its carousel's.
@@ -1104,7 +1139,7 @@ export async function preparePublish(
   // Fail closed when the approval gate exempted this piece as regulated but the compliance guard
   // does not treat it as regulated: the two resolve the workspace from different columns, so a
   // divergence would pass a piece neither gate approved.
-  if (approval.exemptedAsRegulated && !clearance.regulated) {
+  if (gates.exemptedAsRegulated && !clearance.regulated) {
     console.error(
       '[publish-headless] Approval gate exempted a piece the compliance guard does not treat as regulated',
       { contentOutputId, workspaceId: gatedWorkspaceId },

@@ -27,6 +27,8 @@ related_components:
 
 # Every publish surface must enforce the approval gate, and the gate must key on server state — there are SIX surfaces, not five
 
+> **Current state (30 Nov 2026, ENG-2486).** The six-route table below is history. The LinkedIn and X routes are gone (ENG-2391), and `/api/social/post` hands its whole stack to `preparePublish` in `src/lib/social/publish-headless.ts`. That function is shared by the agent, MCP `post_it`, `/api/v1/.../publish/social`, the morning sweep and the image social route. Two files now submit editorial pieces: `publish-headless.ts` and the WordPress route. Both call **`checkContentGates`**, which runs the approval gate, the cancelled-plan stamp, pictures pending and carousel QA, in that order. The order in §3 is also out of date: since ENG-536, approval comes **before** the source gate, so a draft never buys a paid claim-check call. `publish-surface-coverage.test.ts` now fails when any file under `src/lib` talks to a posting platform without being listed as a content publisher or named as something else, with the reason.
+
 ## Context
 
 PR #438 (ENG-89) added an editorial approval gate: client-workspace content must be `approved` or `published` before it can ship to a real platform. `/api/content-feed/[id]/publish` had enforced this for its internal dry run since it was written, but the routes that actually post to live accounts did not — so a staff operator could post a client's draft, or an explicitly **rejected** piece, to that client's real accounts.
