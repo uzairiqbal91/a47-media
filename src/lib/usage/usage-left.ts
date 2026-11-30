@@ -7,22 +7,14 @@
  * cannot be read.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { PLAN_WEEKLY_LIMIT_CENTS, type UsagePlan } from '@/lib/usage/prices'
-import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
+import type { UsagePlan } from '@/lib/usage/prices'
+import { rolledWeeklyLimitCents, type UsageSnapshot } from '@/lib/usage/usage-snapshot'
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 const PLANS: readonly UsagePlan[] = ['none', 'free', 'creator', 'editor', 'producer', 'publisher']
 
-/**
- * ENG-2496: the weekly limit after an ended week rolls. Mirror of `usage_lock_and_roll`: a free
- * week goes back to the normal free limit (so a $3 first week becomes $1); other plans keep theirs.
- */
-export function rolledWeeklyLimitCents(plan: string | null | undefined, storedLimitCents: number): number {
-  return plan === 'free' ? PLAN_WEEKLY_LIMIT_CENTS.free : storedLimitCents
-}
-
 export function weeklyLeftCents(
-  allowance: { plan?: string | null; weekly_limit_cents: number; used_cents: number; period_start: string } | null | undefined,
+  allowance: { plan: string | null; weekly_limit_cents: number; used_cents: number; period_start: string } | null | undefined,
   now: number = Date.now(),
 ): number {
   if (!allowance) return 0

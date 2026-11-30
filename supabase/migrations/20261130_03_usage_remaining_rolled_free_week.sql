@@ -10,7 +10,11 @@
 -- Now an ended week reports what usage_lock_and_roll will roll it to: the normal free limit on
 -- 'free', the stored limit on every other plan. Nothing is written and no lock is taken, as before.
 -- No charge or refund path changes: usage_take still decides every charge under the row lock.
--- TS mirrors: weeklyLeftCents / usageSnapshotFromRead in src/lib/usage/usage-left.ts.
+-- Known gap, deliberately kept: the peek does not re-run the free-plan gate. If a 'free' account
+-- stopped passing is_free_plan_eligible, the next charge drops it to 'none' first, so the peek can
+-- still show the free week for an account that cannot spend it. The running-week peek had the same
+-- gap before; usage_take still refuses the charge, so no usage is given away.
+-- TS mirrors: weeklyLeftCents / usageSnapshotFromRead (usage-left.ts) and rolledUsage (usage-snapshot.ts).
 -- Same signature, so CREATE OR REPLACE; grants stay service role only.
 -- Undo: re-run usage_remaining from 20261007_02_usage_allowances.sql.
 BEGIN;
