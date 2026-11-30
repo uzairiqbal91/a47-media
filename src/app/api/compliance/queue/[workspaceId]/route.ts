@@ -8,6 +8,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient, createServiceClient } from '@/lib/supabase/server';
 import { queryInChunks } from '@/lib/db/query-in-chunks';
 
+/** ENG-2488 — the reply when the approval queue cannot be read. */
+const QUEUE_READ_FAILED = 'Could not load the approval queue. Please try again.';
+
 type Params = { params: Promise<{ workspaceId: string }> };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -46,7 +49,11 @@ export async function GET(_req: NextRequest, { params }: Params) {
     .eq('client_workspace_id', workspaceId)
     .eq('status', 'in_approval_queue')
     .order('updated_at', { ascending: true });
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) {
+    // ENG-2488 — database messages stay in the log, never in the reply.
+    console.error('[compliance/queue] queue read failed:', error.message);
+    return NextResponse.json({ error: QUEUE_READ_FAILED }, { status: 500 });
+  }
 
   const list = pieces ?? [];
   const creatorIds = Array.from(new Set(list.map((p) => p.created_by).filter(Boolean)));
@@ -84,7 +91,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
       }),
     ]);
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });
+    console.error('[compliance/queue] queue details read failed:', e instanceof Error ? e.message : String(e));
+    return NextResponse.json({ error: QUEUE_READ_FAILED }, { status: 500 });
   }
 
   // Chunks are each sorted created_at desc, but the merged set is not — re-sort so the first

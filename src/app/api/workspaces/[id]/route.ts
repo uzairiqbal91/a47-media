@@ -7,6 +7,9 @@ import {
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 
+/** ENG-2488 — the reply when a workspace read fails for a reason other than "not found". */
+const WORKSPACE_READ_FAILED = 'Could not load this workspace. Please try again.'
+
 type RouteParams = { params: Promise<{ id: string }> }
 
 /** GET /api/workspaces/[id] — Workspace detail with lens + brand kit */
@@ -32,8 +35,10 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     .single()
   if (accessError || !accessible) {
     const missing = !accessError || accessError.code === 'PGRST116'
+    // ENG-2488 — a database error stays in the log, never in the reply.
+    if (!missing) console.error('[workspaces/[id]] access read failed:', accessError?.message)
     return NextResponse.json(
-      { error: missing ? 'Workspace not found' : accessError.message },
+      { error: missing ? 'Workspace not found' : WORKSPACE_READ_FAILED },
       { status: missing ? 404 : 500 },
     )
   }
@@ -60,7 +65,8 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     if (error.code === 'PGRST116') {
       return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
     }
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    console.error('[workspaces/[id]] detail read failed:', error.message)
+    return NextResponse.json({ error: WORKSPACE_READ_FAILED }, { status: 500 })
   }
 
   return NextResponse.json({ workspace })

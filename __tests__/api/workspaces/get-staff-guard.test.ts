@@ -131,3 +131,45 @@ describe('GET /api/workspaces/[id] — staff guard (U1)', () => {
     expect(body.workspace.id).toBe(WORKSPACE_ID)
   })
 })
+
+describe('GET /api/workspaces/[id] — database errors stay server-side (ENG-2488)', () => {
+  const LEAK = 'relation "client_workspaces" violates constraint workspace_kind_check'
+
+  it('a failed access read answers 500 with a plain sentence, not the database message', async () => {
+    getUser.mockResolvedValue({ data: { user: { id: STAFF_USER_ID } } })
+    rpc.mockResolvedValue({ data: true, error: null })
+    detailTerminal.mockResolvedValueOnce({ data: null, error: { code: '42P01', message: LEAK } })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const res = await GET_DETAIL(new NextRequest(`http://localhost/api/workspaces/${WORKSPACE_ID}`), DETAIL_PARAMS)
+    expect(res.status).toBe(500)
+    const body = await res.json()
+    expect(JSON.stringify(body)).not.toContain('workspace_kind_check')
+    expect(body.error).toMatch(/Could not load this workspace/)
+  })
+
+  it('a failed detail read answers 500 with a plain sentence, not the database message', async () => {
+    getUser.mockResolvedValue({ data: { user: { id: STAFF_USER_ID } } })
+    rpc.mockResolvedValue({ data: true, error: null })
+    detailTerminal
+      .mockResolvedValueOnce({ data: { id: WORKSPACE_ID }, error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: '42P01', message: LEAK } })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const res = await GET_DETAIL(new NextRequest(`http://localhost/api/workspaces/${WORKSPACE_ID}`), DETAIL_PARAMS)
+    expect(res.status).toBe(500)
+    const body = await res.json()
+    expect(JSON.stringify(body)).not.toContain('workspace_kind_check')
+    expect(body.error).toMatch(/Could not load this workspace/)
+  })
+
+  it('a missing workspace still answers 404', async () => {
+    getUser.mockResolvedValue({ data: { user: { id: STAFF_USER_ID } } })
+    rpc.mockResolvedValue({ data: true, error: null })
+    detailTerminal.mockResolvedValueOnce({ data: null, error: { code: 'PGRST116', message: 'no rows' } })
+
+    const res = await GET_DETAIL(new NextRequest(`http://localhost/api/workspaces/${WORKSPACE_ID}`), DETAIL_PARAMS)
+    expect(res.status).toBe(404)
+    expect((await res.json()).error).toBe('Workspace not found')
+  })
+})
