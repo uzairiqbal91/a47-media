@@ -113,7 +113,8 @@ describe('every publish-time claim check reads the server-owned labels (all four
   ]
   it.each(callers)('%s passes brandClaims from loadBrandClaimsForOutput, never from the copy', (path) => {
     const source = readFileSync(join(process.cwd(), path), 'utf8')
-    const calls = source.split('await checkClaims({').slice(1).map((rest) => rest.slice(0, rest.indexOf('})')))
+    // ENG-2499 — a caller may judge through the per-request cache (ENG-2490): `checkClaimsOnce(cache, {`.
+    const calls = source.split(/await checkClaims(?:Once\([^,()]+,\s*)?\(?\{/).slice(1).map((rest) => rest.slice(0, rest.indexOf('})')))
     expect(calls.length).toBeGreaterThan(0)
     for (const call of calls) {
       expect(call).toContain('brandClaims: await loadBrandClaimsForOutput(')
