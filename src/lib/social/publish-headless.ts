@@ -937,12 +937,6 @@ export async function preparePublish(
   })
   if (!gates.ok) return gates
 
-  // ─── ENG-2492 — the pictures are the piece's own, before anything is claimed ───
-  // The same run-ownership the send checks, asked here: before the paid claim judge, the compliance
-  // chokepoint (a refusal after `beginPublishing` strands a regulated piece) and the upload claim.
-  const mediaRefusal = await mediaOwnershipRefusal(service, output, eligible.postType, chosenSlide.index, runPublisherId)
-  if (mediaRefusal) return mediaRefusal
-
   // ─── The caption that will actually ship ───
   // ENG-1225 — a slideshow saved with only its headline as its caption posts with its carousel's.
   // An operator's own text (the composer always sends it) wins, so the carousel is read only without it.
@@ -1046,6 +1040,14 @@ export async function preparePublish(
       body: { error: 'The YouTube title is over the 100-character limit.', code: 'title_too_long' },
     })
   }
+
+  // ─── ENG-2492 — the pictures are the piece's own, before anything is claimed ───
+  // The same run-ownership the send checks, asked here: before the paid claim judge, the compliance
+  // chokepoint (a refusal after `beginPublishing` strands a regulated piece) and the upload claim. After
+  // the caption and source gates, so a piece the routine HOLDS for a person (a blank in its caption) is
+  // still held, never turned into a failure by this check.
+  const mediaRefusal = await mediaOwnershipRefusal(service, output, eligible.postType, chosenSlide.index, runPublisherId)
+  if (mediaRefusal) return mediaRefusal
 
   // ─── The publish-time claim check (ENG-171 / U8) ───
   //

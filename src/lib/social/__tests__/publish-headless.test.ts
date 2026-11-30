@@ -295,6 +295,22 @@ describe('ENG-2492 — a piece\'s pictures are its own before anything is claime
     expect(createPost).not.toHaveBeenCalled()
   })
 
+  it('a routine piece held for its caption stays held: the picture check comes after the caption gates', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      generated_image_urls: [picture(OTHER_RUN)],
+      carousel_copy: { caption: 'Meet [stem names] today.', slides: [] },
+    } as never)
+    const { client } = makeClient({
+      connection: { postforme_account_id: 'acct-1' },
+      runPublisherId: OWNER,
+      runsReadError: true,
+      contentOutput: { review_status: 'approved', carousel_copy: { caption: 'Meet [stem names] today.', slides: [] } },
+    })
+    const prepared = await preparePublish(client as never, input())
+    expect(prepared).toMatchObject({ ok: false, refusal: { code: 'caption_has_blank' } })
+  })
+
   it('an owner read that fails is a try-again (503), never a pass', async () => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, generated_image_urls: [picture(OWN_RUN)] } as never)
     const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' }, runPublisherId: OWNER, runsReadError: true })
