@@ -185,7 +185,7 @@ const KEEP_ABOUT_TEXT = /\b(?:captions?|subtitles?|on-screen text|text overlays?
 /** A line asking for one unbroken shot: every plan has its own timeline of shots. */
 const KEEP_ABOUT_ONE_TAKE = /\b(?:single|continuous|uncut|unbroken)\b(?:\s+[\w-]+){0,3}\s+(?:take|shot)\b|\bone[- ]take\b|\bno cuts\b/i
 /** A line about the sound: the brand's own music settings (and the brief's music) decide it, never a competitor ad. */
-const KEEP_ABOUT_SOUND = /\b(?:music(?:al)?|music-free|songs?|soundtracks?|audio|beats?|voice-?overs?|sounds?|silent|silence|vocals?|lyrics?)\b/i
+const KEEP_ABOUT_SOUND = /\b(?:music(?:al)?|music-free|songs?|soundtracks?|audio|beat drops?|voice-?overs?|sounds?|silent|silence|vocals?|lyrics?)\b/i
 /** A line that puts a person on screen. */
 const KEEP_ABOUT_PEOPLE = /\b(?:person|people|faces?|creators?|speakers?|presenters?|talking|hosts?|models?|woman|man|girl|guy|influencers?|selfie|to camera)\b/i
 

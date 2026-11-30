@@ -40,8 +40,9 @@ describe('adKeepLines', () => {
   })
 
   it('leaves out lines about sound: the brand\'s music settings decide it (ENG-2484 follow-up)', () => {
-    const { lines, left } = adKeepLines(['Use raw, music-free audio with tight jump cuts between sentences.', 'Hold the product close to the lens.'])
-    expect(lines).toEqual(['hold the product close to the lens'])
+    const { lines, left } = adKeepLines(['Use raw, music-free audio with tight jump cuts between sentences.', 'Hold the product close to the lens.', 'Keep the problem-then-solution beats.'])
+    // A story beat is structure, not sound: it stays.
+    expect(lines).toEqual(['hold the product close to the lens', 'keep the problem-then-solution beats'])
     expect(left).toEqual([{ line: 'Use raw, music-free audio with tight jump cuts between sentences', why: "it is about the sound, which the brand's music settings decide" }])
   })
 
