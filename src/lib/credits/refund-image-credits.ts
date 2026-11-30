@@ -10,11 +10,11 @@ import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
  * hardcode their own tables). The RPC atomically flips ai_image_generations.credits_refunded via
  * p_image_gen_id, so this is safe to call from every sweep — it refunds exactly once.
  *
- * `/api/ai-images` does NOT call this. It refunds the whole batch in a single `refund_credits`
- * call after marking each failed row, so it has no per-row call to hang a per-row flag on, and it
- * is already correct: a row it refunded is `failed` first, and the stranded sweep only selects
- * `pending`/`processing`. Changing that would mean per-row refunds on a charged path for no
- * correctness gain.
+ * `/api/ai-images` calls this for every picture it marks `failed` or `cancelled` (ENG-2487). It
+ * used to refund failed pictures in one unguarded `refund_credits` batch call, which left them
+ * reading `credits_refunded = false`; per row, a refunded picture always says so, so the stranded
+ * sweep can also pick up a failed picture the route never got to refund.
+ * Every per-row refund draws on the batch's one `mr:<request>` charge, which caps the total.
  *
  * @returns true if a refund was applied, false if already refunded, amount <= 0, or the RPC failed
  */

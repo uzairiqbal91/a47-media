@@ -115,6 +115,9 @@ let imageReadError: { message: string } | null = null
 /** ENG-2374: ids of stranded rows that are targeted edits. */
 let seedreamEditIds: string[] = []
 let seedreamEditReadError: { message: string } | null = null
+/** ENG-2487: media requests whose ledger holds the pre-ENG-2487 batch refund for failed pictures. */
+let batchRefundedRequestIds: string[] = []
+let ledgerReadError: { message: string } | null = null
 /** Provider-attempt rows left by a hard crash after DashScope accepted the request. */
 let strandedCloneAttempts: Record<string, unknown>[] = []
 /** Rows visible to the atomic stale-registration claim. */
@@ -593,6 +596,7 @@ function makeClient() {
         lte: chain('lte'),
         gt: chain('gt'),
         gte: chain('gte'),
+        like: chain('like'),
         not: (column: string, op: string, value?: unknown) => {
           sweep.filters.push({ op: `not.${op}`, column, value })
           return builder
@@ -673,6 +677,16 @@ function makeClient() {
             }
             return Promise.resolve(onOk({ data: applyLimit(rows), error: null }))
           }
+          if (sweep.table === 'credit_transactions') {
+            const ids = sweep.filters.find((f) => f.op === 'in' && f.column === 'media_request_id')?.value as string[] | undefined
+            const like = sweep.filters.find((f) => f.op === 'like' && f.column === 'description')?.value
+            const type = sweep.filters.find((f) => f.op === 'eq' && f.column === 'type')?.value
+            if (ledgerReadError) return Promise.resolve(onOk({ data: null, error: ledgerReadError }))
+            const matches = type === 'refund' && like === 'AI Image refund: % image(s) failed'
+              ? batchRefundedRequestIds.filter((id) => ids?.includes(id))
+              : []
+            return Promise.resolve(onOk({ data: matches.map((id) => ({ media_request_id: id })), error: null }))
+          }
           if (sweep.table === 'seedream_image_edits') {
             const ids = sweep.filters.find((f) => f.op === 'in' && f.column === 'id')?.value as string[] | undefined
             return Promise.resolve(onOk(seedreamEditReadError
@@ -696,6 +710,12 @@ function makeClient() {
             if (statuses) rows = rows.filter((r) => statuses.includes(String(r.status)))
             const before = sweep.filters.find((f) => f.op === 'lt' && f.column === 'created_at')
             if (before) rows = rows.filter((r) => String(r.created_at) < String(before.value))
+            // ENG-2487 — the unrefunded-picture read also filters on these, as PostgREST would.
+            for (const f of sweep.filters) {
+              if (f.op === 'eq') rows = rows.filter((r) => r[f.column] === f.value)
+              if (f.op === 'not.is' && f.value === null) rows = rows.filter((r) => r[f.column] != null)
+              if (f.op === 'gte' && f.column === 'created_at') rows = rows.filter((r) => String(r.created_at) >= String(f.value))
+            }
             const order = sweep.filters.find((f) => f.op === 'order' && f.column === 'created_at')
             if (order) {
               const asc = (order.value as { ascending?: boolean } | undefined)?.ascending !== false
@@ -922,6 +942,8 @@ beforeEach(() => {
   imageReadError = null
   seedreamEditIds = []
   seedreamEditReadError = null
+  batchRefundedRequestIds = []
+  ledgerReadError = null
   strandedCloneAttempts = []
   strandedCloneReaps = []
   cloneFinishWrites = []
@@ -1897,6 +1919,108 @@ describe('AI Images stranded-generation sweep', () => {
     await run()
 
     expect(imageWrites[0].matched).toBe(false)
+  })
+
+  describe('a failed picture the route never refunded (ENG-2487)', () => {
+    const unrefunded = (over: Record<string, unknown> = {}) =>
+      imageRow({ status: 'failed', model: 'seedream', quality: null, media_request_id: 'mr-1', ...over })
+
+    it('refunds a failed picture once, and writes no status', async () => {
+      mockRefundImage.mockResolvedValue(true)
+      strandedImages = [unrefunded()]
+
+      const body = await (await run()).json()
+
+      expect(mockRefundImage).toHaveBeenCalledTimes(1)
+      expect(mockRefundImage).toHaveBeenCalledWith(expect.anything(), 'img-1', 'pub-1', 9, 'failed, not refunded')
+      expect(imageWrites).toHaveLength(0)
+      expect(body.reaped.imagesRefunded).toBe(1)
+    })
+
+    it('never refunds a picture a person cancelled: they were told its usage was not returned', async () => {
+      mockRefundImage.mockResolvedValue(true)
+      strandedImages = [unrefunded({ status: 'cancelled' })]
+
+      await run()
+
+      expect(mockRefundImage).not.toHaveBeenCalled()
+    })
+
+    it('old batch-refunded rows at the front of the queue never hold back a newer refundable one', async () => {
+      // 30 pre-ENG-2487 rows, all older than the one that needs its refund, more than one refund batch.
+      const old = Array.from({ length: 30 }, (_, i) =>
+        unrefunded({ id: `old-${i}`, media_request_id: 'mr-old', created_at: minutesAgo(600 - i) }))
+      strandedImages = [...old, unrefunded({ id: 'new-1', media_request_id: 'mr-new', created_at: minutesAgo(30) })]
+      batchRefundedRequestIds = ['mr-old']
+      mockRefundImage.mockResolvedValue(true)
+
+      await run()
+
+      expect(mockRefundImage.mock.calls.map((call) => call[1])).toEqual(['new-1'])
+    })
+
+    it('leaves a row already flagged refunded alone', async () => {
+      strandedImages = [unrefunded({ credits_refunded: true })]
+
+      await run()
+
+      expect(mockRefundImage).not.toHaveBeenCalled()
+    })
+
+    it('never refunds a request the pre-ENG-2487 batch refund already paid back', async () => {
+      // Those failed rows were refunded under their request, so their flag still reads false.
+      strandedImages = [unrefunded(), unrefunded({ id: 'img-2', media_request_id: 'mr-2' })]
+      batchRefundedRequestIds = ['mr-1']
+      mockRefundImage.mockResolvedValue(true)
+
+      await run()
+
+      expect(mockRefundImage.mock.calls.map((call) => call[1])).toEqual(['img-2'])
+    })
+
+    it('never refunds a row the image route did not make (no media request: Story Studio refunds its own)', async () => {
+      strandedImages = [unrefunded({ media_request_id: null })]
+
+      await run()
+
+      expect(mockRefundImage).not.toHaveBeenCalled()
+    })
+
+    it('never refunds a targeted edit: its own billing row owns the usage', async () => {
+      strandedImages = [unrefunded({ id: 'edit-1' })]
+      seedreamEditIds = ['edit-1']
+
+      await run()
+
+      expect(mockRefundImage).not.toHaveBeenCalled()
+    })
+
+    it('refunds nothing when it cannot read the ledger, and tries again next tick', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      strandedImages = [unrefunded()]
+      ledgerReadError = { message: 'down' }
+
+      await run()
+
+      expect(mockRefundImage).not.toHaveBeenCalled()
+      errorSpy.mockRestore()
+    })
+
+    it('leaves a picture the route may still be refunding (under 15 minutes old) alone', async () => {
+      strandedImages = [unrefunded({ created_at: minutesAgo(2) })]
+
+      await run()
+
+      expect(mockRefundImage).not.toHaveBeenCalled()
+    })
+
+    it('stops retrying after a day, so a refund that keeps refusing does not alert for ever', async () => {
+      strandedImages = [unrefunded({ created_at: minutesAgo(25 * 60) })]
+
+      await run()
+
+      expect(mockRefundImage).not.toHaveBeenCalled()
+    })
   })
 
   it('reports a rejected read instead of reading it as an empty queue', async () => {
