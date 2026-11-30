@@ -1,6 +1,8 @@
 import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { AdLibraryRow } from './ad-library-view'
+import { adSoundMetaOf, adSoundStatsOf, type AdSoundStats } from './ad-sound'
+import { readAllRows } from '../../../scripts/ad-research/ad-library-ceiling.mjs'
 
 /**
  * ENG-1883 — reads the competitor ad library (ENG-1875) for the staff-only Ads page. Server only:
@@ -40,6 +42,11 @@ const COLUMNS = [
   'pulled_at',
   'ctr:raw->ctr',
   'language:raw->>textLanguage',
+  // ENG-2480: the TikTok sound, as four small fields rather than the whole musicMeta (it holds long signed links).
+  'musicId:raw->musicMeta->>musicId',
+  'musicName:raw->musicMeta->>musicName',
+  'musicAuthor:raw->musicMeta->>musicAuthor',
+  'musicOriginal:raw->musicMeta->>musicOriginal',
 ].join(',')
 
 interface DbRow {
@@ -68,6 +75,10 @@ interface DbRow {
   pulled_at: string
   ctr: unknown
   language: string | null
+  musicId?: string | null
+  musicName?: string | null
+  musicAuthor?: string | null
+  musicOriginal?: string | null
 }
 
 const n = (v: unknown): number | null => {
@@ -103,6 +114,7 @@ export function toAdLibraryRow(r: DbRow): AdLibraryRow {
     storagePaths: r.storage_paths ?? [],
     unreadableReason: r.unreadable_reason,
     pulledAt: r.pulled_at,
+    music: adSoundMetaOf(r),
   }
 }
 
@@ -169,6 +181,46 @@ export async function loadAdBreakdown(service: SupabaseClient, adId: string): Pr
     createdAt: data.created_at,
     updatedAt: data.updated_at ?? data.created_at,
   }
+}
+
+/**
+ * ENG-2480 — the weekly TikTok sound counts (`ad_library_sounds`), by sound id. Empty when the table
+ * isn't there yet: code can reach production before its migration, and the page must still load.
+ */
+export async function loadAdSoundStats(service: SupabaseClient): Promise<Map<string, AdSoundStats>> {
+  type SoundRow = { music_id: string; video_count: unknown; checked_at: unknown; video_count_prev: unknown; checked_at_prev: unknown }
+  try {
+    const rows = await readAllRows<SoundRow>(
+      (from, to) =>
+        service
+          .from('ad_library_sounds')
+          .select('music_id, video_count, checked_at, video_count_prev, checked_at_prev')
+          .order('music_id', { ascending: true })
+          .range(from, to),
+      'ad_library_sounds',
+    )
+    return new Map(rows.map((r) => [r.music_id, adSoundStatsOf(r)]))
+  } catch (error) {
+    console.warn('[ads] ad_library_sounds not readable, showing no sound counts:', (error as Error).message)
+    return new Map()
+  }
+}
+
+/**
+ * ENG-2480 — what each recipe's video pass heard (`recipe.sound.source`: voiceover, licensed music…),
+ * by ad. Empty when `ad_breakdowns` isn't there (it is staging-only for now).
+ */
+export async function loadRecipeSoundHeard(service: SupabaseClient): Promise<Map<string, string>> {
+  const { data, error } = await service.from('ad_breakdowns').select('ad_item_id, heard:recipe->sound->>source').limit(MAX_ROWS)
+  if (error) {
+    console.warn('[ads] ad_breakdowns not readable, showing no recipe sound:', error.message)
+    return new Map()
+  }
+  return new Map(
+    (data ?? [])
+      .filter((r: { heard?: unknown }) => typeof r.heard === 'string' && r.heard)
+      .map((r: { ad_item_id: string; heard: string }) => [r.ad_item_id, r.heard]),
+  )
 }
 
 /**

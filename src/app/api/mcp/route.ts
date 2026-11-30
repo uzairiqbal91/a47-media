@@ -866,7 +866,7 @@ const handler = createMcpHandler(
       {
         title: 'Search the competitor ad library',
         description:
-          'Staff only. Search the competitor ad library (other brands\' ads). Filter by category, source, media, advertiser, type (paid_ad, brand_post, trend_post), format, hook, offer, trend, or free-text q. Sort by type, score, plays, engagement, days, versions, or newest. Returns advertiser, text, CTA, labels, signals, the original link, and a short-lived signed file link. Never save competitor text into any brand Knowledge or own-copy grounding.',
+          'Staff only. Search the competitor ad library (other brands\' ads). Filter by category, source, media, advertiser, type (paid_ad, brand_post, trend_post), format, hook, offer, trend, sound (trending, licensed, original, voiceover), or free-text q. Sort by type, score, plays, engagement, days, versions, or newest. Returns advertiser, text, CTA, labels, signals, the TikTok sound (song, artist, how many videos use it, trending), the original link, and a short-lived signed file link. Never save competitor text into any brand Knowledge or own-copy grounding.',
         inputSchema: searchAdLibraryInputSchema,
         annotations: { readOnlyHint: true },
       },
