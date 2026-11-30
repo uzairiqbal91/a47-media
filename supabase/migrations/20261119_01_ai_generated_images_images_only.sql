@@ -6,16 +6,11 @@
 -- July, none over 10 MB. Staging: the same, plus one hand-uploaded proof clip from September.
 --
 -- The 10 MB file_size_limit is already set on both projects (Andre, 19 Nov: keep 10 MB, images
--- only). This sets it again so a fresh database matches, and adds the type list. GIF is allowed
+-- only). The infrastructure file sets it again and adds the type list. GIF is allowed
 -- as a picture even though nothing writes one today. Existing files are not touched: the list
 -- only applies to new uploads.
 --
--- Not billing. Apply on staging, then production.
-
-UPDATE storage.buckets
-SET file_size_limit = 10485760,
-    allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp', 'image/gif']
-WHERE id = 'ai-generated-images';
-
--- Check:
---   SELECT file_size_limit, allowed_mime_types FROM storage.buckets WHERE id = 'ai-generated-images';
+-- The bucket UPDATE moved to supabase/infrastructure/20261119_ai_generated_images_images_only.sql
+-- (ENG-2494): the real-Postgres replay has no storage.buckets, so a bucket write here failed
+-- fresh-replay. Already applied on staging and production with this file (both checked on
+-- 30 Nov 2026).
