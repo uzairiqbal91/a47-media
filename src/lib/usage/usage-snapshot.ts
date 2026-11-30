@@ -5,7 +5,7 @@
  * `/api/credits` and the layouts build this from the `usage_summary` RPC. Every amount is US cents.
  * "Left" = this week's allowance left + extra usage. Staff are never blocked or charged.
  */
-import type { UsagePlan } from '@/lib/usage/prices'
+import { PLAN_WEEKLY_LIMIT_CENTS, type UsagePlan } from '@/lib/usage/prices'
 
 export interface UsageSnapshot {
   plan: UsagePlan
@@ -64,16 +64,29 @@ export function usageLeftCents(usage: UsageSnapshot): number {
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
 /**
+ * ENG-2496: the weekly limit after an ended week rolls. Mirror of `usage_lock_and_roll`: a free
+ * week goes back to the normal free limit (a $3 first week becomes $1); other plans keep theirs.
+ */
+export function rolledWeeklyLimitCents(plan: string | null | undefined, storedLimitCents: number): number {
+  return plan === 'free' ? PLAN_WEEKLY_LIMIT_CENTS.free : storedLimitCents
+}
+
+/**
  * ENG-1142 (b): the snapshot as it stands at `now`. Once `resetsAt` has passed the weekly window has
- * rolled (the SQL rolls it lazily on the next read or charge): nothing used this week yet, and the
- * next reset is the following whole week. `now` null (clock not known yet) = unchanged.
+ * rolled (the SQL rolls it lazily on the next read or charge): nothing used this week yet, a free
+ * first week is back to the normal free limit, and the next reset is the following whole week. `now` null (clock not known yet) = unchanged.
  */
 export function rolledUsage(usage: UsageSnapshot | null, now: number | null): UsageSnapshot | null {
   if (!usage || now === null || !usage.resetsAt) return usage
   const resetsAt = Date.parse(usage.resetsAt)
   if (!Number.isFinite(resetsAt) || now < resetsAt) return usage
   const weeks = Math.floor((now - resetsAt) / WEEK_MS) + 1
-  return { ...usage, usedCents: 0, resetsAt: new Date(resetsAt + weeks * WEEK_MS).toISOString() }
+  return {
+    ...usage,
+    weeklyLimitCents: rolledWeeklyLimitCents(usage.plan, usage.weeklyLimitCents),
+    usedCents: 0,
+    resetsAt: new Date(resetsAt + weeks * WEEK_MS).toISOString(),
+  }
 }
 
 /** What `useCreditBalance().balance` carries: usage left in cents, or unlimited for staff. */
