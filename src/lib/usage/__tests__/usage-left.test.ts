@@ -17,6 +17,14 @@ describe('weeklyLeftCents (mirror of SQL usage_remaining, display only)', () => 
     expect(weeklyLeftCents({ weekly_limit_cents: 375, used_cents: 375, period_start: '2026-09-30T11:59:59Z' }, NOW)).toBe(375)
   })
 
+  it('an ended free first week ($3) reports the normal $1 week it rolls to (ENG-2496)', () => {
+    expect(weeklyLeftCents({ plan: 'free', weekly_limit_cents: 300, used_cents: 250, period_start: '2026-09-30T11:00:00Z' }, NOW)).toBe(100)
+  })
+
+  it('a running free first week still shows $3 minus used', () => {
+    expect(weeklyLeftCents({ plan: 'free', weekly_limit_cents: 300, used_cents: 250, period_start: '2026-10-05T00:00:00Z' }, NOW)).toBe(50)
+  })
+
   it('is zero without an allowance row (plan none)', () => {
     expect(weeklyLeftCents(null, NOW)).toBe(0)
   })
@@ -34,6 +42,15 @@ describe('usageSnapshotFromRead', () => {
       isStaff: false,
     })
     expect(usageLeftCents(view)).toBe(40)
+  })
+
+  it('shows an ended free first week as the normal $1 week it rolls to (ENG-2496)', () => {
+    const anchor = '2026-09-29T00:00:00.000Z'
+    const allowance = { plan: 'free', weekly_limit_cents: 300, used_cents: 290, period_start: anchor, anchor_at: anchor }
+    const view = usageSnapshotFromRead({ allowance, extraCents: 15, unlimited: false }, NOW)
+    expect(view).toMatchObject({ plan: 'free', weeklyLimitCents: 100, usedCents: 0, extraCents: 15 })
+    expect(usageLeftCents(view)).toBe(weeklyLeftCents(allowance, NOW) + 15)
+    expect(usageLeftCents(view)).toBe(115)
   })
 
   it('shows an ended week as the full allowance and the next reset, without changing the plan', () => {

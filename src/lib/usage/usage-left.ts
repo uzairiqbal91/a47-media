@@ -7,20 +7,28 @@
  * cannot be read.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { UsagePlan } from '@/lib/usage/prices'
+import { PLAN_WEEKLY_LIMIT_CENTS, type UsagePlan } from '@/lib/usage/prices'
 import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 const PLANS: readonly UsagePlan[] = ['none', 'free', 'creator', 'editor', 'producer', 'publisher']
 
+/**
+ * ENG-2496: the weekly limit after an ended week rolls. Mirror of `usage_lock_and_roll`: a free
+ * week goes back to the normal free limit (so a $3 first week becomes $1); other plans keep theirs.
+ */
+export function rolledWeeklyLimitCents(plan: string | null | undefined, storedLimitCents: number): number {
+  return plan === 'free' ? PLAN_WEEKLY_LIMIT_CENTS.free : storedLimitCents
+}
+
 export function weeklyLeftCents(
-  allowance: { weekly_limit_cents: number; used_cents: number; period_start: string } | null | undefined,
+  allowance: { plan?: string | null; weekly_limit_cents: number; used_cents: number; period_start: string } | null | undefined,
   now: number = Date.now(),
 ): number {
   if (!allowance) return 0
   const limit = Math.max(0, allowance.weekly_limit_cents)
   const start = Date.parse(allowance.period_start)
-  if (Number.isFinite(start) && now >= start + WEEK_MS) return limit
+  if (Number.isFinite(start) && now >= start + WEEK_MS) return Math.max(0, rolledWeeklyLimitCents(allowance.plan, limit))
   return Math.max(0, limit - Math.max(0, allowance.used_cents))
 }
 
@@ -49,8 +57,8 @@ function planOf(value: string | null | undefined): UsagePlan {
 
 /**
  * Snapshot for a plain read of `credits` and `usage_allowances`.
- * A missing allowance stays plan `none` with no weekly limit. An ended week shows the full
- * allowance and the next reset. The stored plan is not changed. This function does not write.
+ * A missing allowance stays plan `none` with no weekly limit. An ended week shows the allowance
+ * the week rolls to (a free first week rolls to the normal free limit) and the next reset. The stored plan is not changed. This function does not write.
  */
 export function usageSnapshotFromRead(input: {
   allowance: UsageAllowanceRead | null
@@ -90,7 +98,7 @@ export function usageSnapshotFromRead(input: {
   const windowStart = usageWindowStart(Number.isFinite(anchor) ? anchor : start, now)
   return {
     plan,
-    weeklyLimitCents,
+    weeklyLimitCents: rolledWeeklyLimitCents(plan, weeklyLimitCents),
     usedCents: 0,
     resetsAt: new Date(windowStart + WEEK_MS).toISOString(),
     extraCents,
@@ -104,7 +112,7 @@ export async function readUsageLeftCents(service: SupabaseClient, publisherId: s
   if (error || typeof credits?.balance !== 'number') return null
   const { data: allowance } = await service
     .from('usage_allowances')
-    .select('weekly_limit_cents, used_cents, period_start')
+    .select('plan, weekly_limit_cents, used_cents, period_start')
     .eq('publisher_id', publisherId)
     .maybeSingle()
   return weeklyLeftCents(allowance) + Math.max(0, credits.balance)

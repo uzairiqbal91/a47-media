@@ -143,8 +143,8 @@ describe('usage allowance rows', () => {
         WHERE publisher_id = $1`,
       [id],
     ))
-    // Asserted through a real charge, which rolls the week. The read-only usage_remaining() peek
-    // still reports the ended week's 300 until something rolls the row (follow-up: ENG-2496).
+    // ENG-2496: the read-only peek already reports the week it rolls to, before anything rolls it.
+    expect(await call('SELECT usage_remaining($1)', [id])).toBe(100)
     expect(await call('SELECT usage_take($1, 10)', [id])).toBe(90)
     expect(await state(id)).toMatchObject({ plan: 'free', weekly_limit_cents: 100, used_cents: 10 })
     // A later week never goes back to the first-week amount.
@@ -153,6 +153,24 @@ describe('usage allowance rows', () => {
     ))
     expect(await call('SELECT usage_take($1, 10)', [id])).toBe(90)
     expect(await state(id)).toMatchObject({ weekly_limit_cents: 100, used_cents: 10 })
+  })
+
+  it('usage_remaining on an ended week reports the limit it rolls to, plus extra, and writes nothing (ENG-2496)', async () => {
+    const free = await seedPublisher({ confirmed: true, extra: 40 })
+    expect(await call('SELECT usage_take($1, 120)', [free])).toBe(220)
+    const paid = await seedPublisher({ confirmed: true, plan: 'creator' })
+    expect(await call('SELECT usage_take($1, 300)', [paid])).toBe(75)
+    for (const id of [free, paid]) {
+      await asAdmin((db) => db.query(
+        `UPDATE usage_allowances
+            SET anchor_at = anchor_at - interval '8 days', period_start = period_start - interval '8 days'
+          WHERE publisher_id = $1`, [id],
+      ))
+    }
+    expect(await call('SELECT usage_remaining($1)', [free])).toBe(140)
+    expect(await state(free)).toMatchObject({ plan: 'free', weekly_limit_cents: 300, used_cents: 120, extra: 40 })
+    expect(await call('SELECT usage_remaining($1)', [paid])).toBe(375)
+    expect(await state(paid)).toMatchObject({ plan: 'creator', weekly_limit_cents: 375, used_cents: 300 })
   })
 
   it('lifts none to free once the email is confirmed and never touches a paid plan', async () => {
