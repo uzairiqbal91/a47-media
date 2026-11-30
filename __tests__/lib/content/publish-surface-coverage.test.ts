@@ -664,6 +664,31 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
   // expected list names them by their repo-relative path.
   const LIBRARY_SUBMITTERS = [path.join(process.cwd(), 'src', 'lib', 'social', 'publish-headless.ts')]
 
+  // ENG-2486 — a hard-coded list goes stale the day a new library file starts posting. Every file
+  // under src/lib that talks to a posting platform is named: as a content publisher above, or here
+  // with the reason it is not one. A new one fails the test until somebody decides which it is.
+  const LIBRARY_NOT_CONTENT_PUBLISHERS: Record<string, string> = {
+    'src/lib/social/postforme-client.ts': 'the Post for Me client: defines createPost',
+    'src/lib/social/postiz-client.ts': 'the Postiz client: defines createPost',
+    'src/lib/social/wordpress/wordpress-client.ts': 'the WordPress client: defines publishToWordPress',
+    'src/lib/social/platform-delete.ts': 'deletes a post already made; publishes nothing',
+    'src/lib/social/creator-video-social.ts':
+      "posts a person's own AI video or brand ad (ai_video_generations), not a content_output piece",
+  }
+
+  function walkLibrary(dir: string): string[] {
+    const out: string[] = []
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (!['__tests__', '__mocks__', '__fixtures__'].includes(entry.name)) out.push(...walkLibrary(full))
+      } else if (/\.tsx?$/.test(entry.name) && !/\.(test|spec)\.tsx?$/.test(entry.name)) {
+        out.push(full)
+      }
+    }
+    return out
+  }
+
   const candidateFiles = [...walkRoutes(API_ROOT), ...LIBRARY_SUBMITTERS]
   const platformRoutes = candidateFiles.filter((f) => {
     const src = fs.readFileSync(f, 'utf8')
@@ -685,6 +710,15 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
         'social/wordpress/publish/route.ts',
       ].sort(),
     )
+  })
+
+  it('every library file that talks to a posting platform is listed (ENG-2486)', () => {
+    const talking = walkLibrary(path.join(process.cwd(), 'src', 'lib'))
+      .filter((f) => PLATFORM_SUBMIT_MARKERS.some((m) => m.re.test(fs.readFileSync(f, 'utf8'))))
+      .map((f) => path.relative(process.cwd(), f).replace(/\\/g, '/'))
+      .sort()
+    const listed = [...LIBRARY_SUBMITTERS.map(label), ...Object.keys(LIBRARY_NOT_CONTENT_PUBLISHERS)].sort()
+    expect(talking).toEqual(listed)
   })
 
   it('every platform-submitting route references the source gate', () => {
@@ -709,9 +743,29 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
   const APPROVAL_GATE_MARKER =
     /const\s+(\w+)\s*=\s*await\s+blockedByApprovalGate\s*\([\s\S]{0,400}?if\s*\(\s*\1\.blocked\s*\)/
 
-  it('every platform-submitting route wires the editorial approval gate', () => {
-    const offenders = platformRoutes.filter((f) => !APPROVAL_GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
+  // ENG-2486 — the approval gate, the cancelled-plan stamp, pictures pending and carousel QA live in
+  // ONE function, `checkContentGates`. Each submitter must call it AND refuse on its answer.
+  const CONTENT_GATES_MARKER =
+    /const\s+(\w+)\s*=\s*await\s+checkContentGates\s*\([\s\S]{0,400}?if\s*\(\s*!\1\.ok\s*\)/
+
+  function contentGatesSource(): string {
+    const src = fs.readFileSync(path.join(process.cwd(), 'src/lib/social/publish-headless.ts'), 'utf8')
+    const start = src.indexOf('export async function checkContentGates(')
+    const end = src.indexOf('\nexport ', start + 1)
+    expect(start).toBeGreaterThan(-1)
+    return src.slice(start, end)
+  }
+
+  it('every platform-submitting surface runs the shared content checks', () => {
+    const offenders = platformRoutes.filter((f) => !CONTENT_GATES_MARKER.test(fs.readFileSync(f, 'utf8')))
     expect(offenders.map(label)).toEqual([])
+  })
+
+  it('the shared content checks wire the editorial approval gate, pictures and carousel QA', () => {
+    const gates = contentGatesSource()
+    expect(gates).toMatch(APPROVAL_GATE_MARKER)
+    expect(gates).toMatch(/articlePicturesRefusal\s*\(/)
+    expect(gates).toMatch(/carouselRequiresQaEvidence\s*\(/)
   })
 
   // ENG-635 — a cancelled plan item must not stay publishable through an unguarded surface.
@@ -719,12 +773,10 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
   const CANCELLED_PLAN_MARKER =
     /const\s+(\w+)\s*=\s*await\s+blockedByCancelledPlanItem\s*\([\s\S]{0,200}?if\s*\(\s*\1\s*\)/
 
-  it('every platform-submitting route and the content-feed dry-run refuse a cancelled plan stamp', () => {
+  it('the shared content checks and the content-feed dry-run refuse a cancelled plan stamp', () => {
+    expect(contentGatesSource()).toMatch(CANCELLED_PLAN_MARKER)
     const dryRun = path.join(process.cwd(), 'src/app/api/content-feed/[id]/publish/route.ts')
-    const offenders = [...platformRoutes, dryRun].filter(
-      (f) => !CANCELLED_PLAN_MARKER.test(fs.readFileSync(f, 'utf8')),
-    )
-    expect(offenders.map(label)).toEqual([])
+    expect(CANCELLED_PLAN_MARKER.test(fs.readFileSync(dryRun, 'utf8'))).toBe(true)
   })
 })
 

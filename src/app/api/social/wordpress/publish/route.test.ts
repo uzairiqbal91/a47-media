@@ -42,11 +42,15 @@ vi.mock('@/lib/compliance/publish-state', () => ({ beginPublishing: vi.fn() }))
 vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: vi.fn(async () => false) }))
 vi.mock('@/lib/content/claim-check', () => ({ checkClaims: vi.fn(async () => ({ ok: true })) }))
 vi.mock('@/lib/content/brand-claim-gate', () => ({ loadBrandClaimsForOutput: vi.fn(async () => []) }))
+vi.mock('@/lib/content/publish-refusals', () => ({ recordPublishRefusal: vi.fn(async () => undefined) }))
 
 import sharp from 'sharp'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publish-guard'
 import { beginPublishing } from '@/lib/compliance/publish-state'
+import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
+import { checkClaims } from '@/lib/content/claim-check'
+import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { POST } from './route'
 
 const SUPABASE = 'https://proj.supabase.co'
@@ -202,6 +206,108 @@ describe('POST /api/social/wordpress/publish — ENG-2338 withdrawn approval', (
     expect((await res.json()).code).toBe('not_approved')
     expect(beginPublishing).toHaveBeenCalledWith(client, 'co', 'u1', piece)
     expect(client.rpc).not.toHaveBeenCalled()
+    expect(mocks.publishToWordPress).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/social/wordpress/publish — ENG-2486 the shared content checks', () => {
+  function serve(output: Record<string, unknown>) {
+    const service = routeService(output)
+    vi.mocked(createServiceClient).mockResolvedValue(service.client as never)
+    return service
+  }
+
+  it('refuses an article whose cover is still being made: 409, nothing claimed or sent', async () => {
+    const { client } = serve({ ...OUTPUT, hero_image: { status: 'generating' } })
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('pictures_pending')
+    expect(client.rpc).not.toHaveBeenCalled()
+    expect(mocks.publishToWordPress).not.toHaveBeenCalled()
+    expect(checkClaims).not.toHaveBeenCalled()
+  })
+
+  it('refuses an article whose in-body pictures are still being made', async () => {
+    serve({ ...OUTPUT, hero_image: { image_url: HERO, status: 'completed', body_images: 'pending' } })
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('pictures_pending')
+    expect(mocks.publishToWordPress).not.toHaveBeenCalled()
+  })
+
+  it('still publishes an article whose cover failed: a failed cover is finished, not pending', async () => {
+    serve({ ...OUTPUT, hero_image: { status: 'failed' } })
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(200)
+    expect(mocks.publishToWordPress).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a rendered carousel with no slide check yet: 422 carousel_qa_required', async () => {
+    const { client } = serve({
+      ...OUTPUT,
+      carousel_copy: { slides: [{ headline: 'One' }], render_metadata: { renderer: 'html' } },
+    })
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(422)
+    expect((await res.json()).code).toBe('carousel_qa_required')
+    expect(client.rpc).not.toHaveBeenCalled()
+    expect(mocks.publishToWordPress).not.toHaveBeenCalled()
+  })
+
+  it('names an unapproved piece with a code, before the paid claim check', async () => {
+    serve(OUTPUT)
+    vi.mocked(blockedByApprovalGate).mockResolvedValueOnce({ blocked: 'approve first', exemptedAsRegulated: false })
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'approve first', code: 'not_approved' })
+    expect(checkClaims).not.toHaveBeenCalled()
+  })
+
+  it('tells an unapproved draft with no sources to get approved first, and records no sources refusal', async () => {
+    serve({ ...OUTPUT, content_class: 'factual', research_derived: true, sources: [] })
+    vi.mocked(blockedByApprovalGate).mockResolvedValueOnce({ blocked: 'approve first', exemptedAsRegulated: false })
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).code).toBe('not_approved')
+    expect(recordPublishRefusal).not.toHaveBeenCalled()
+  })
+
+  it('still refuses an approved factual piece with no sources (422), recording it', async () => {
+    serve({ ...OUTPUT, content_class: 'factual', research_derived: true, sources: [] })
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(422)
+    expect((await res.json()).code).toBe('sources_required')
+    expect(recordPublishRefusal).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ gate: 'sources' }))
+  })
+
+  it('records a claim-check refusal, as the social publishers do', async () => {
+    const { client } = serve(OUTPUT)
+    vi.mocked(checkClaims).mockResolvedValueOnce({ ok: false, reason: 'misattributes the quote', overridable: false } as never)
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(422)
+    expect((await res.json()).code).toBe('claim_check_failed')
+    expect(recordPublishRefusal).toHaveBeenCalledWith(client, expect.objectContaining({
+      surface: 'wordpress',
+      gate: 'claim_check',
+      reason: 'misattributes the quote',
+      contentOutputId: 'co',
+    }))
     expect(mocks.publishToWordPress).not.toHaveBeenCalled()
   })
 })

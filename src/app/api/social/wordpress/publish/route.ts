@@ -9,11 +9,10 @@ import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/
 import { piecePictureDenial } from '@/lib/social/piece-picture-denial'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
-import { blockedByCancelledPlanItem } from '@/lib/editorial/sweep/approve-from-plan'
-import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate } from '@/lib/social/verify-ownership'
+import { APPROVAL_REQUIRED_MESSAGE } from '@/lib/social/verify-ownership'
+import { checkContentGates } from '@/lib/social/publish-headless'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { beginPublishing } from '@/lib/compliance/publish-state'
-import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { checkClaims } from '@/lib/content/claim-check'
 import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/claim-check-override'
@@ -41,6 +40,8 @@ export const maxDuration = 300
 export async function executeWordPressPublish(
   req: NextRequest,
   actorUserId: string,
+  /** `machineActor`: an API key, whose own approval proves no person looked (ENG-2231). */
+  options: { machineActor?: boolean } = {},
 ): Promise<Response> {
   try {
     // rpc-trycatch-ok: this route-level catch covers JSON, storage, image, and WordPress failures;
@@ -107,6 +108,33 @@ export async function executeWordPressPublish(
       return NextResponse.json({ error: 'This output has no text content to publish.' }, { status: 400 })
     }
 
+    // Editorial approval gate. This route is workspace-EXCLUSIVE (it refuses NULL
+    // client_workspace_id above) and publishes the article body to the CLIENT's own
+    // live site, from the same PublishDialog that offers the social buttons — so of
+    // all the publishing surfaces it is the one that most needs the check.
+    //
+    // ENG-172: the regulated exemption is now a REAL lookup, restored together with the compliance
+    // chokepoint below. Until that landed this passed `async () => false`, which was described in
+    // this comment as refusing regulated clients — it does not. `blockedByApprovalGate` checks
+    // `review_status` FIRST and unconditionally, so an editorially-approved regulated piece passed
+    // straight through and shipped the full body to the client's live site with no compliance
+    // governance at all: no compliance approval, no separation of duties, no artifact-hash binding,
+    // no disclaimer scan. Editorial approval and compliance approval are different records, and
+    // clearing the first says nothing about the second.
+    //
+    // ENG-2486 — the same free content checks every social publisher runs: approval, a cancelled
+    // plan item, an article's pictures still being made, and the carousel QA gate. This route used
+    // to run only the first two, so an article could reach the client's site before its pictures.
+    const gates = await checkContentGates(service, details, {
+      machineActor: options.machineActor === true,
+      routine: null,
+    })
+    if (!gates.ok) {
+      return NextResponse.json(gates.http?.body ?? { error: gates.refusal.reason }, { status: gates.http?.status ?? 400 })
+    }
+
+    // ENG-2486 — AFTER the free content checks, as in `preparePublish` (ENG-536): a draft is told to
+    // get approved, not to regenerate, and writes no `publish_refusals` row for a gate it never reached.
     // Source-verification gate (U7 / #provenance / AE9): keyed off the server-managed `content_class`
     // (with the NULL grandfather), NOT research_derived + source-array length. A `factual` piece must
     // carry attachable sources or it is refused BEFORE the claim check / any WordPress call;
@@ -127,28 +155,6 @@ export async function executeWordPressPublish(
         { error: `Cannot publish: ${gateReason}.`, code: 'sources_required' },
         { status: 422 },
       )
-    }
-
-    // Editorial approval gate. This route is workspace-EXCLUSIVE (it refuses NULL
-    // client_workspace_id above) and publishes the article body to the CLIENT's own
-    // live site, from the same PublishDialog that offers the social buttons — so of
-    // all the publishing surfaces it is the one that most needs the check.
-    //
-    // ENG-172: the regulated exemption is now a REAL lookup, restored together with the compliance
-    // chokepoint below. Until that landed this passed `async () => false`, which was described in
-    // this comment as refusing regulated clients — it does not. `blockedByApprovalGate` checks
-    // `review_status` FIRST and unconditionally, so an editorially-approved regulated piece passed
-    // straight through and shipped the full body to the client's live site with no compliance
-    // governance at all: no compliance approval, no separation of duties, no artifact-hash binding,
-    // no disclaimer scan. Editorial approval and compliance approval are different records, and
-    // clearing the first says nothing about the second.
-    const approval = await blockedByApprovalGate(details, (wsId) => isRegulatedWorkspace(service, wsId))
-    if (approval.blocked) {
-      return NextResponse.json({ error: approval.blocked }, { status: 400 })
-    }
-    const cancelled = await blockedByCancelledPlanItem(service, details.id)
-    if (cancelled) {
-      return NextResponse.json({ error: cancelled }, { status: 400 })
     }
 
     // Publish-time claim check (U8 / AE7): this route ships the FULL article body to a live blog, so
@@ -197,6 +203,15 @@ export async function executeWordPressPublish(
         score: claim.diagnostics?.score,
       })
       if (!override.allowed) {
+        // ENG-298 R8 — one row per refusal, as the social publishers record theirs. Best-effort.
+        await recordPublishRefusal(service, {
+          surface: 'wordpress',
+          gate: 'claim_check',
+          reason: claim.reason ?? 'the piece failed the publish-time claim check',
+          contentOutputId: details.id,
+          workspaceId,
+          contentClass: details.content_class,
+        })
         return NextResponse.json(
           {
             error: override.error ?? claim.reason ?? 'the piece failed the publish-time claim check',
@@ -279,7 +294,7 @@ export async function executeWordPressPublish(
     // workspace's jurisdiction is later cleared). If the first exempted this piece and the second does
     // not treat it as regulated, NEITHER gate approved it — publishing then would be the fail-open
     // this whole route was one connector away from.
-    if (approval.exemptedAsRegulated && !clearance.regulated) {
+    if (gates.exemptedAsRegulated && !clearance.regulated) {
       console.error('[wordpress-publish] approval gate exempted a piece the compliance guard does not treat as regulated', {
         contentOutputId,
         workspaceId,
