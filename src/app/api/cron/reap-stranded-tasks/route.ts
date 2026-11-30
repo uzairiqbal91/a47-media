@@ -116,6 +116,13 @@ const UNREFUNDED_IMAGE_LOOKBACK_MS = 24 * 60 * 60 * 1000
  */
 const PRE_ENG_2487_BATCH_REFUND = 'AI Image refund: % image(s) failed'
 
+/**
+ * How many unrefunded failed pictures one tick reads before it drops the ones it must skip (old
+ * batch-refunded requests, targeted edits). Wider than the refund batch, so skipped rows at the
+ * front of the queue cannot hold back newer refundable ones for the whole lookback.
+ */
+const UNREFUNDED_IMAGE_SCAN = envInt('UNREFUNDED_IMAGE_SCAN', 500)
+
 /** Detect only: Task 3 owns reconciliation, cleanup, and any proven-credit refund. */
 const STRANDED_CLONE_PROVIDER_AFTER_MS = envInt('STRANDED_CLONE_PROVIDER_MINUTES', 15) * 60 * 1000
 const STRANDED_CLONE_PROVIDER_BATCH = envInt('STRANDED_CLONE_PROVIDER_BATCH', 25)
@@ -678,6 +685,8 @@ export async function GET(request: NextRequest) {
   }
 
   // Unknown which rows are edits: leave them all for the next tick.
+  /** ENG-2487 — rows this sweep handled; the unrefunded-failed sweep below skips them this tick. */
+  const sweptImageIds = new Set<string>((strandedImages ?? []).map(row => row.id))
   for (const row of seedreamEditIds ? strandedImages ?? [] : []) {
     const nothingToRefund = row.credits_refunded === true || seedreamEditIds?.has(row.id) === true
     const refunded = nothingToRefund
@@ -714,24 +723,27 @@ export async function GET(request: NextRequest) {
   }
 
   /**
-   * ENG-2487 — a picture that already reads `failed` or `cancelled` but was never refunded: the
-   * route was killed before its per-picture refund, that refund failed, or the route could not tell
-   * whether its own `failed` write landed (ENG-1644) and left it here. Each is refunded once through
+   * ENG-2487 — a picture that already reads `failed` but was never refunded: the route was killed
+   * before its per-picture refund, that refund failed, or the route could not tell whether its own
+   * `failed` write landed (ENG-1644) and left it here. Each is refunded once through
    * `refund_image_credits`, which flips `credits_refunded`; the status is already terminal, so
    * nothing is written. Only rows the image route made (they carry a `media_request_id`), never a
    * targeted edit (its own billing row owns the usage), and never a request the pre-ENG-2487 batch
-   * refund already paid back. A read that fails leaves every row for the next tick.
+   * refund already paid back. `cancelled` is never read: a person who stops a stuck picture is told
+   * its usage was not returned (`cancel-rule.ts`), and the route refunds the pictures it cancels
+   * itself. Rows the sweep above handled this tick are skipped. A read that fails leaves every row
+   * for the next tick.
    */
   const { data: unrefundedImages, error: unrefundedReadError } = await client
     .from('ai_image_generations')
     .select('id, publisher_id, status, quality, model, media_request_id')
-    .in('status', ['failed', 'cancelled'])
+    .eq('status', 'failed')
     .eq('credits_refunded', false)
     .not('media_request_id', 'is', null)
     .gte('created_at', new Date(Date.now() - UNREFUNDED_IMAGE_LOOKBACK_MS).toISOString())
     .lt('created_at', imageCutoff)
     .order('created_at', { ascending: true })
-    .limit(STRANDED_IMAGE_BATCH)
+    .limit(UNREFUNDED_IMAGE_SCAN)
   if (unrefundedReadError) {
     console.error('[reap-stranded] unrefunded ai_image read failed:', unrefundedReadError.message)
   }
@@ -754,7 +766,9 @@ export async function GET(request: NextRequest) {
     } else {
       const editIds = new Set(edits.map(edit => edit.id))
       const paidBack = new Set(batchRefunds.map(refund => String(refund.media_request_id)))
-      refundable = unrefundedImages.filter(row => !editIds.has(row.id) && !paidBack.has(String(row.media_request_id)))
+      refundable = unrefundedImages
+        .filter(row => !editIds.has(row.id) && !paidBack.has(String(row.media_request_id)) && !sweptImageIds.has(row.id))
+        .slice(0, STRANDED_IMAGE_BATCH)
     }
   }
 
@@ -764,7 +778,7 @@ export async function GET(request: NextRequest) {
       row.id,
       row.publisher_id,
       imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
-      row.status === 'cancelled' ? 'cancelled, not refunded' : 'failed, not refunded',
+      'failed, not refunded',
     )
     if (refunded) imagesRefunded++
     else imagesRefundFailed++

@@ -13,7 +13,7 @@ import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
  * `/api/ai-images` calls this for every picture it marks `failed` or `cancelled` (ENG-2487). It
  * used to refund failed pictures in one unguarded `refund_credits` batch call, which left them
  * reading `credits_refunded = false`; per row, a refunded picture always says so, so the stranded
- * sweep can also pick up a failed or cancelled picture the route never got to refund.
+ * sweep can also pick up a failed picture the route never got to refund.
  * Every per-row refund draws on the batch's one `mr:<request>` charge, which caps the total.
  *
  * @returns true if a refund was applied, false if already refunded, amount <= 0, or the RPC failed

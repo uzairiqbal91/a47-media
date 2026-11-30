@@ -1921,7 +1921,7 @@ describe('AI Images stranded-generation sweep', () => {
     expect(imageWrites[0].matched).toBe(false)
   })
 
-  describe('a failed or cancelled picture the route never refunded (ENG-2487)', () => {
+  describe('a failed picture the route never refunded (ENG-2487)', () => {
     const unrefunded = (over: Record<string, unknown> = {}) =>
       imageRow({ status: 'failed', model: 'seedream', quality: null, media_request_id: 'mr-1', ...over })
 
@@ -1937,13 +1937,26 @@ describe('AI Images stranded-generation sweep', () => {
       expect(body.reaped.imagesRefunded).toBe(1)
     })
 
-    it('refunds a cancelled picture whose request was killed before it gave the usage back', async () => {
+    it('never refunds a picture a person cancelled: they were told its usage was not returned', async () => {
       mockRefundImage.mockResolvedValue(true)
       strandedImages = [unrefunded({ status: 'cancelled' })]
 
       await run()
 
-      expect(mockRefundImage).toHaveBeenCalledWith(expect.anything(), 'img-1', 'pub-1', 9, 'cancelled, not refunded')
+      expect(mockRefundImage).not.toHaveBeenCalled()
+    })
+
+    it('old batch-refunded rows at the front of the queue never hold back a newer refundable one', async () => {
+      // 30 pre-ENG-2487 rows, all older than the one that needs its refund, more than one refund batch.
+      const old = Array.from({ length: 30 }, (_, i) =>
+        unrefunded({ id: `old-${i}`, media_request_id: 'mr-old', created_at: minutesAgo(600 - i) }))
+      strandedImages = [...old, unrefunded({ id: 'new-1', media_request_id: 'mr-new', created_at: minutesAgo(30) })]
+      batchRefundedRequestIds = ['mr-old']
+      mockRefundImage.mockResolvedValue(true)
+
+      await run()
+
+      expect(mockRefundImage.mock.calls.map((call) => call[1])).toEqual(['new-1'])
     })
 
     it('leaves a row already flagged refunded alone', async () => {
