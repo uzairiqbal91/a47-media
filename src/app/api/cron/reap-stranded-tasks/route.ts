@@ -100,6 +100,22 @@ const STRANDED_IMAGE_AFTER_MS = envInt('STRANDED_IMAGE_MINUTES', 15) * 60 * 1000
 /** Bounded like the voice sweep — each row costs a refund RPC plus a write. */
 const STRANDED_IMAGE_BATCH = envInt('STRANDED_IMAGE_BATCH', 25)
 
+/**
+ * ENG-2487 — how far back the sweep looks for a failed or cancelled picture the route never refunded.
+ * A day is far longer than any route run, and keeps a row the refund keeps refusing (an alert each
+ * tick) from being retried for ever.
+ */
+const UNREFUNDED_IMAGE_LOOKBACK_MS = 24 * 60 * 60 * 1000
+
+/**
+ * The description of the batch refund `/api/ai-images` made for failed pictures before ENG-2487.
+ * It refunded them under their request, not their row, so their `credits_refunded` still reads
+ * false: a request with this refund on its ledger is already paid back and is skipped. Only rows
+ * made by a route deployed before ENG-2487 can match, so this is safe to delete a day after it is
+ * live everywhere.
+ */
+const PRE_ENG_2487_BATCH_REFUND = 'AI Image refund: % image(s) failed'
+
 /** Detect only: Task 3 owns reconciliation, cleanup, and any proven-credit refund. */
 const STRANDED_CLONE_PROVIDER_AFTER_MS = envInt('STRANDED_CLONE_PROVIDER_MINUTES', 15) * 60 * 1000
 const STRANDED_CLONE_PROVIDER_BATCH = envInt('STRANDED_CLONE_PROVIDER_BATCH', 25)
@@ -695,6 +711,63 @@ export async function GET(request: NextRequest) {
     if (markError) {
       console.error(`[reap-stranded] ai_image mark-failed rejected for ${row.id}:`, markError.message)
     }
+  }
+
+  /**
+   * ENG-2487 — a picture that already reads `failed` or `cancelled` but was never refunded: the
+   * route was killed before its per-picture refund, that refund failed, or the route could not tell
+   * whether its own `failed` write landed (ENG-1644) and left it here. Each is refunded once through
+   * `refund_image_credits`, which flips `credits_refunded`; the status is already terminal, so
+   * nothing is written. Only rows the image route made (they carry a `media_request_id`), never a
+   * targeted edit (its own billing row owns the usage), and never a request the pre-ENG-2487 batch
+   * refund already paid back. A read that fails leaves every row for the next tick.
+   */
+  const { data: unrefundedImages, error: unrefundedReadError } = await client
+    .from('ai_image_generations')
+    .select('id, publisher_id, status, quality, model, media_request_id')
+    .in('status', ['failed', 'cancelled'])
+    .eq('credits_refunded', false)
+    .not('media_request_id', 'is', null)
+    .gte('created_at', new Date(Date.now() - UNREFUNDED_IMAGE_LOOKBACK_MS).toISOString())
+    .lt('created_at', imageCutoff)
+    .order('created_at', { ascending: true })
+    .limit(STRANDED_IMAGE_BATCH)
+  if (unrefundedReadError) {
+    console.error('[reap-stranded] unrefunded ai_image read failed:', unrefundedReadError.message)
+  }
+
+  let refundable: typeof unrefundedImages = []
+  if (unrefundedImages?.length) {
+    const ids = unrefundedImages.map(row => row.id)
+    const requestIds = [...new Set(unrefundedImages.map(row => String(row.media_request_id)))]
+    const [{ data: edits, error: editError }, { data: batchRefunds, error: ledgerError }] = await Promise.all([
+      client.from('seedream_image_edits').select('id').in('id', ids),
+      client
+        .from('credit_transactions')
+        .select('media_request_id')
+        .eq('type', 'refund')
+        .in('media_request_id', requestIds)
+        .like('description', PRE_ENG_2487_BATCH_REFUND),
+    ])
+    if (editError || !edits || ledgerError || !batchRefunds) {
+      console.error('[reap-stranded] unrefunded ai_image checks failed:', editError?.message ?? ledgerError?.message ?? 'no data')
+    } else {
+      const editIds = new Set(edits.map(edit => edit.id))
+      const paidBack = new Set(batchRefunds.map(refund => String(refund.media_request_id)))
+      refundable = unrefundedImages.filter(row => !editIds.has(row.id) && !paidBack.has(String(row.media_request_id)))
+    }
+  }
+
+  for (const row of refundable) {
+    const refunded = await refundImageCredits(
+      client,
+      row.id,
+      row.publisher_id,
+      imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
+      row.status === 'cancelled' ? 'cancelled, not refunded' : 'failed, not refunded',
+    )
+    if (refunded) imagesRefunded++
+    else imagesRefundFailed++
   }
 
   /** Reserved registrations are recovered from the domain ledger. A persisted

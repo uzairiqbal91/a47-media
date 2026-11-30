@@ -199,6 +199,38 @@ describe('a generation refund needs a recorded charge', () => {
     expect(result.after).toBe(balanceAfter)
   })
 
+  it('refunds each failed picture of one batch charge on its own row, once, never above the charge (ENG-2487)', async () => {
+    const owner = await seedPaidUser()
+    const { rows } = await asAdmin((db) => db.query<{ id: string }>(
+      `INSERT INTO media_generation_requests (publisher_id, kind, prompt, settings) VALUES ($1, 'image', 'x', '{}') RETURNING id`,
+      [owner],
+    ))
+    const request = rows[0].id
+    const ids = [randomUUID(), randomUUID(), randomUUID()]
+    for (const id of ids) await seedRow('ai_image_generations', owner, 0, id, request)
+    const result = await asRole('service_role', null, async (db) => {
+      // The route charges the whole batch once, under the media request.
+      await charge(db, owner, 3 * 23, { request })
+      const charged = await balance(db, owner)
+      const firsts: number[] = []
+      for (const id of ids) {
+        const r = await db.query<{ refund_image_credits: number }>(refundImage, [owner, 23, 'failed', id])
+        firsts.push(r.rows[0].refund_image_credits)
+      }
+      const again = await db.query<{ refund_image_credits: number }>(refundImage, [owner, 23, 'failed', ids[0]])
+      const flags = await db.query<{ n: string }>(
+        'SELECT count(*) AS n FROM ai_image_generations WHERE id = ANY($1) AND credits_refunded', [ids])
+      return {
+        charged,
+        after: await balance(db, owner),
+        again: again.rows[0].refund_image_credits,
+        refundedRows: Number(flags.rows[0].n),
+        allApplied: firsts.every((value) => value >= 0),
+      }
+    })
+    expect(result).toEqual({ charged: 500 - 69, after: 500, again: -1, refundedRows: 3, allApplied: true })
+  })
+
   it('does not count another account\'s charge, and leaves refunds with no row id alone', async () => {
     const owner = await seedPaidUser()
     const other = await seedPaidUser()

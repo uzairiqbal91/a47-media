@@ -70,10 +70,14 @@ interface MockState {
   mediaRequests: Array<Record<string, unknown>>
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>
   insertError: { code?: string; message?: string } | null
+  /** ENG-2487 — the mark-failed write answers this error (its outcome unknown to the route). */
+  failWriteError: { message: string } | null
+  /** ENG-2487 — what a status read-back answers: a row status, or a read error. */
+  readBack: { status?: string; error?: { message: string } }
 }
 
 function makeState(): MockState {
-  return { inserted: [], mediaRequests: [], rpcCalls: [], insertError: null }
+  return { inserted: [], mediaRequests: [], rpcCalls: [], insertError: null, failWriteError: null, readBack: {} }
 }
 
 function supabaseFor() {
@@ -107,7 +111,15 @@ function serviceFor(state: MockState) {
             }
             return chain
           }
-          return Promise.resolve({ data: [], error: null })
+          // A status read-back (`.select('status').eq('id', …).maybeSingle()`).
+          const read = {
+            eq: () => read,
+            maybeSingle: async () => state.readBack.error
+              ? { data: null, error: state.readBack.error }
+              : { data: state.readBack.status ? { status: state.readBack.status } : null, error: null },
+            then: (resolve: (value: { data: never[]; error: null }) => void) => resolve({ data: [], error: null }),
+          }
+          return read
         },
         insert(rows: Record<string, unknown> | Array<Record<string, unknown>>) {
           if (table === 'media_generation_requests') {
@@ -128,10 +140,15 @@ function serviceFor(state: MockState) {
         },
         // ENG-1619 — completed / failed writes CAS on the in-flight statuses
         // (`.eq().in().select('id').maybeSingle()`); a plain status write is awaited off `.eq()`.
-        update: () => {
+        update: (payload: Record<string, unknown>) => {
+          const failWrite = payload.status === 'failed' && state.failWriteError
           const chain: Record<string, unknown> = {
             then: (resolve: (value: { error: null }) => void) => resolve({ error: null }),
-            select: () => ({ maybeSingle: async () => ({ data: { id: 'row-0' }, error: null }) }),
+            select: () => ({
+              maybeSingle: async () => failWrite
+                ? { data: null, error: state.failWriteError }
+                : { data: { id: 'row-0' }, error: null },
+            }),
           }
           chain.eq = () => chain
           chain.in = () => chain
@@ -231,7 +248,7 @@ describe('POST /api/ai-images — seedream-pro', () => {
     expect(state.inserted.every(row => row.media_request_id === 'media-request-1')).toBe(true)
   })
 
-  it('refunds the failed count when part of a Pro batch fails (AE3)', async () => {
+  it('refunds a failed picture of a Pro batch on its own row, once (AE3, ENG-2487)', async () => {
     generateSingleImage
       .mockResolvedValueOnce({ tempUrl: 'https://cdn.volces.com/tmp.png' })
       .mockRejectedValueOnce(new Error('Seedream API error 400: content moderation'))
@@ -239,9 +256,52 @@ describe('POST /api/ai-images — seedream-pro', () => {
     const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro', count: 2 }))
 
     expect(res.status).toBe(200)
-    const refunds = state.rpcCalls.filter(c => c.fn === 'refund_credits')
+    // The per-picture RPC flips that row's `credits_refunded`, so no sweep can refund it again.
+    const refunds = state.rpcCalls.filter(c => c.fn === 'refund_image_credits')
     expect(refunds).toHaveLength(1)
     expect(refunds[0].args.p_amount).toBe(23)
+    expect(['row-0', 'row-1']).toContain(refunds[0].args.p_image_gen_id)
+    // Never the unguarded batch refund, which left failed rows reading "not refunded".
+    expect(state.rpcCalls.filter(c => c.fn === 'refund_credits')).toHaveLength(0)
+  })
+
+  it('refunds each failed picture on its own row when several fail (ENG-2487)', async () => {
+    generateSingleImage.mockRejectedValue(new Error('Seedream API error 500'))
+
+    const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro', count: 3 }))
+
+    expect(res.status).toBe(200)
+    const refunds = state.rpcCalls.filter(c => c.fn === 'refund_image_credits')
+    expect(refunds.map(r => r.args.p_image_gen_id).sort()).toEqual(['row-0', 'row-1', 'row-2'])
+    expect(refunds.every(r => r.args.p_amount === 23)).toBe(true)
+    expect(state.rpcCalls.filter(c => c.fn === 'refund_credits')).toHaveLength(0)
+  })
+
+  it('refunds a failed picture whose mark-failed reply was lost but reads back failed (ENG-2487)', async () => {
+    generateSingleImage.mockRejectedValue(new Error('Seedream API error 500'))
+    state.failWriteError = { message: 'connection reset' }
+    state.readBack = { status: 'failed' }
+
+    const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro', count: 1 }))
+
+    expect(res.status).toBe(200)
+    const refunds = state.rpcCalls.filter(c => c.fn === 'refund_image_credits')
+    expect(refunds).toHaveLength(1)
+    expect(refunds[0].args.p_image_gen_id).toBe('row-0')
+  })
+
+  it('refunds nothing when neither the mark-failed write nor the read-back answers (ENG-1644 edge, ENG-2487)', async () => {
+    // The row may have landed as completed (a delivered picture): never refunded blindly here.
+    // The stranded sweep refunds it once it reads failed.
+    generateSingleImage.mockRejectedValue(new Error('Seedream API error 500'))
+    state.failWriteError = { message: 'connection reset' }
+    state.readBack = { error: { message: 'connection reset' } }
+
+    const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro', count: 1 }))
+
+    expect(res.status).toBe(200)
+    expect(state.rpcCalls.filter(c => c.fn === 'refund_image_credits')).toHaveLength(0)
+    expect(state.rpcCalls.filter(c => c.fn === 'refund_credits')).toHaveLength(0)
   })
 
   it('rejects a Pro reference not from the user\'s own storage, before any deduction (SSRF/cross-user guard)', async () => {
