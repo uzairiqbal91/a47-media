@@ -24,3 +24,28 @@ export async function enforceEnhanceRateLimit(userId: string, kind: 'image' | 'v
     : `You're enhancing prompts very quickly. Please wait ${result.retryAfterSec} seconds and try again.`
   return rateLimitedResponse(result.retryAfterSec, message)
 }
+
+/**
+ * ENG-2488 — per-user caps on the editor's "rewrite this selection" button. Each rewrite is an
+ * uncharged Sonnet call (up to 2,048 tokens out) paid by A47, so like Enhance it is capped per person,
+ * in the database so the cap holds across serverless instances. A person rewriting by hand stays far
+ * below these; they stop scripted loops. Like every database limit here it FAILS OPEN: a limiter
+ * outage allows the rewrite rather than taking the editor down (`checkDbRateLimit`).
+ */
+export const REWRITE_PER_MINUTE = 20
+export const REWRITE_PER_DAY = 200
+
+const REWRITE_WINDOWS: DbRateLimitWindow[] = [
+  { windowSeconds: 60, max: REWRITE_PER_MINUTE },
+  { windowSeconds: 86_400, max: REWRITE_PER_DAY },
+]
+
+/** Returns the 429 to send when this user has rewritten too often, otherwise null. */
+export async function enforceRewriteRateLimit(userId: string): Promise<NextResponse | null> {
+  const result = await checkDbRateLimit(`ai-rewrite:${userId}`, REWRITE_WINDOWS)
+  if (result.allowed) return null
+  const message = result.window.windowSeconds >= 86_400
+    ? `You've reached today's limit of ${REWRITE_PER_DAY} AI rewrites. You can rewrite again in about ${Math.ceil(result.retryAfterSec / 3600)} hour(s).`
+    : `You're rewriting very quickly. Please wait ${result.retryAfterSec} seconds and try again.`
+  return rateLimitedResponse(result.retryAfterSec, message)
+}
