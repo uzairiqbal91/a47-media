@@ -52,7 +52,11 @@ vi.mock('@/lib/social/postforme-client', () => ({
   createPost: vi.fn(),
   isTokenExpiredError: () => false,
 }))
-vi.mock('@/lib/social/prepare-media', () => ({ prepareMediaForPostForMe: vi.fn() }))
+vi.mock('@/lib/social/prepare-media', async (io) => ({
+  // ENG-2492 — the early picture-ownership check reads the real folder parser; only signing is stubbed.
+  ...(await io<typeof import('@/lib/social/prepare-media')>()),
+  prepareMediaForPostForMe: vi.fn(),
+}))
 vi.mock('@/lib/social/oauth-tokens-storage', () => ({
   OAUTH_TOKENS_BUCKET: 'oauth_tokens',
   downloadTokenData: vi.fn(async () => ({ access_token: 't', expires_at: 9_999_999_999 })),

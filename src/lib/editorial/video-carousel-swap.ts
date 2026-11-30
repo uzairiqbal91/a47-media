@@ -131,7 +131,8 @@ export async function reelCarouselAtSlot(
  * anything is sent: then the plain carousel posts instead. Never after a provider error (the video
  * carousel may have been created) or `already_in_flight` (it is already going out).
  */
-const FALLBACK_REFUSALS = new Set(['not_postable', 'approval_gate', 'qa_gate', 'media_error', 'caption_too_long', 'caption_required', 'sources_required', 'claim_check', 'not_found', 'wrong_workspace'])
+// ENG-2492 — `media_not_own` / `media_unverified` are what the send used to report as `media_error`, now named earlier.
+const FALLBACK_REFUSALS = new Set(['not_postable', 'approval_gate', 'qa_gate', 'media_error', 'media_not_own', 'media_unverified', 'caption_too_long', 'caption_required', 'sources_required', 'claim_check', 'not_found', 'wrong_workspace'])
 export function fallsBackToCarousel(code: string, submitted?: string): boolean {
   return !submitted && FALLBACK_REFUSALS.has(code)
 }

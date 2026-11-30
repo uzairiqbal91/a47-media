@@ -81,7 +81,11 @@ vi.mock('@/lib/social/postforme-client', () => ({
   createPost: vi.fn(),
   isTokenExpiredError: vi.fn(() => false),
 }))
-vi.mock('@/lib/social/prepare-media', () => ({ prepareMediaForPostForMe: vi.fn() }))
+vi.mock('@/lib/social/prepare-media', async (io) => ({
+  // ENG-2492 — the early picture-ownership check reads the real folder parser; only signing is stubbed.
+  ...(await io<typeof import('@/lib/social/prepare-media')>()),
+  prepareMediaForPostForMe: vi.fn(),
+}))
 vi.mock('@/lib/compliance/publish-state', () => ({ beginPublishing: vi.fn(), rollupFromPosts: vi.fn() }))
 // The publish-time claim check (U8) is a NEW judge on the body-publish path. Mock it so the branch is
 // deterministic (no real judge/network); it defaults to ok so the existing source-gate tests are
