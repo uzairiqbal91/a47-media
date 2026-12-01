@@ -200,6 +200,11 @@ describe('executeStoryAutomation', () => {
     expect(String(startArg.prompt)).toContain('Shop now')
     expect(startArg).not.toHaveProperty('productUrl')
 
+    // ENG-2475: saving the result is not an edit, so a Run now before the slot still takes it.
+    const automationWrites = db.updates.filter((row) => (row as { table: string }).table === 'automations')
+    expect(automationWrites.length).toBeGreaterThan(0)
+    for (const row of automationWrites) expect((row as { payload: object }).payload).not.toHaveProperty('updated_at')
+
     // Episode stamped onto options for variety.
     expect(db.updates.some((row) => {
       const update = row as { table: string; payload: { options?: { storyEpisode?: { title?: string } } } }

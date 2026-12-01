@@ -29,6 +29,7 @@ import {
   pauseRefusedAutomation,
   refuseAdAutomation,
 } from '@/lib/automation/run-ad'
+import { dueScheduledSlot } from '@/lib/automation/scheduler'
 
 const AUTO = '99999999-9999-4999-8999-999999999999'
 const USER = '11111111-1111-4111-8111-111111111111'
@@ -166,6 +167,36 @@ describe('ad automation run', () => {
     expect(updates[0]).toMatchObject({ last_result_id: GEN })
     expect(notes).toHaveLength(1)
     expect(notes[0]).toMatchObject({ type: 'automation_complete', title: 'Ad started' })
+  })
+
+  it('ENG-2475: saving the result is not an edit, so a Run now 30 min before the slot still takes it', async () => {
+    // Stem & Sunday Reel 1 on 1 Dec: Run now at 05:00:13 UTC, slot 10:30 Karachi (05:30 UTC). The result write
+    // used to set `updated_at`, so the 05:30 slot read the Run now as "before the last edit" and made a second Reel.
+    const { client, updates } = store()
+    const makeAd = vi.fn(async () => ({
+      text: 'Started',
+      item: { id: GEN, type: 'video' as const, status: 'processing', title: 'Ad' },
+    }))
+    const claimedAt = '2026-12-01T05:00:13.000Z'
+    await executeAdAutomation(client as never, {
+      automationId: AUTO,
+      ownerUserId: USER,
+      workspaceId: WS,
+      name: 'Reel 1',
+      publisherId: PAYER,
+      claimedAt,
+      fields,
+    }, { makeAd })
+    for (const update of updates) expect(update).not.toHaveProperty('updated_at')
+    const row = Object.assign({
+      schedule_type: 'daily',
+      schedule_time: '10:30:00',
+      timezone: 'Asia/Karachi',
+      created_at: '2026-11-24T08:37:00.000Z',
+      updated_at: '2026-11-30T05:31:04.167Z',
+      last_run_at: claimedAt,
+    }, ...(updates as object[]))
+    expect(dueScheduledSlot(row, new Date('2026-12-01T05:30:50.000Z'))).toBeNull()
   })
 
   it('ENG-2158: passes the saved Reel mode and the instruction to make_ad, and checks the owner is staff', async () => {
