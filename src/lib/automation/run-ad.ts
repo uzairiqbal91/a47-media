@@ -461,7 +461,9 @@ export async function executeAdAutomation(
 
   const { error } = await service
     .from('automations')
-    .update({ last_result_id: generationId, updated_at: new Date().toISOString() })
+    // ENG-2475: saving the result is not an edit. `updated_at` marks a schedule change, and a later one makes the
+    // scheduler treat this run as belonging to the old schedule, so a Run now before the slot did not take it.
+    .update({ last_result_id: generationId })
     .eq('id', input.automationId)
   if (error) console.error('[automation] ad result was not saved', input.automationId, error.message)
   // Its own write, so the result id is saved even where the ENG-2243 columns are not there yet.
