@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import type { TrendFormatView, TrendLibrary } from '@/lib/brand/style-set-generator'
 import { STYLE_ROUND_MINUTES, TREND_PICKS_PER_ROUND, fillTrendPicks, styleRoundUsageLabel, styleRoundsLeftLabel } from '@/lib/brand/style-set-generator'
 import type { StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
+import { StartBlockedNote } from './StartBlockedNote'
 
 /**
  * ENG-1565 — Start › Carousel › "Trending formats" (Fish's pick A, 28 Oct; style sets canvas, row
@@ -24,12 +25,15 @@ export function TrendPicker({
   busy,
   info,
   onPaint,
+  approvalsHref,
 }: {
   loadTrends: () => Promise<TrendLibrary>
   busy: boolean
   /** `null` until it is read; Paint waits for it, as on the example path. */
   info: StyleRoundStartInfo | null
   onPaint: (formatIds: string[]) => void
+  /** ENG-2510 — where "Go to Approvals" leads when the brand has no approved post yet. */
+  approvalsHref?: string
 }) {
   const [library, setLibrary] = useState<TrendLibrary | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -166,7 +170,7 @@ export function TrendPicker({
         )}
         <span className="flex-1" />
         {info?.blocked ? (
-          <span className="type-caption text-muted-foreground" data-testid="trend-blocked">{info.blocked}</span>
+          <StartBlockedNote info={info} approvalsHref={approvalsHref} className="type-caption text-muted-foreground" testId="trend-blocked" />
         ) : info ? (
           <span className="flex flex-col gap-0.5">
             <span className="type-caption text-muted-foreground" data-testid="trend-price">

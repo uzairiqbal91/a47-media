@@ -15,6 +15,7 @@ import { StyleSetWizard } from '../StyleSetWizard'
 import { createSampleProvider, type SampleStore, type StoredSampleRound } from '@/lib/brand/style-set-generator-sample'
 import { RoundAlreadyRunningError, styleRoundUsageLabel, type StyleRound, type StyleRoundVariation, type StyleSetProvider } from '@/lib/brand/style-set-generator'
 import { toast } from 'sonner'
+import { NO_APPROVED_POST } from '@/lib/brand/style-preview-story'
 
 function sampleProvider(startAt = 1_000_000) {
   let now = startAt
@@ -132,6 +133,24 @@ describe('StyleSetWizard', () => {
     await waitFor(() => expect(screen.getByTestId('start-blocked')).toHaveTextContent('used its 3 rounds this week'))
     expect(screen.getByTestId('start-continue')).toBeDisabled()
     expect(screen.queryByTestId('start-price')).not.toBeInTheDocument()
+  })
+
+  it.each(['example', 'trends'] as const)('ENG-2510: with no approved post, says "Approve a post first", links to Approvals and keeps Paint off (%s)', async (from) => {
+    const provider = stubProvider(apiRound(), {
+      startInfo: vi.fn(async () => ({ quote: { usageCents: 265, minutes: 3, roundsLeftThisWeek: 3, resetsAt: '2026-11-04T15:00:00.000Z' }, blocked: NO_APPROVED_POST, needsApprovedPost: true })),
+    })
+    render(<StyleSetWizard workspaceId={WS} providerKind="api" initialRoundId={null} currentStyleName={null} providerOverride={provider} />)
+    fireEvent.click(screen.getByTestId('start-carousel'))
+    if (from === 'trends') {
+      fireEvent.click(screen.getByTestId('start-from-trends'))
+      await screen.findByTestId('trend-picker')
+    } else {
+      fireEvent.change(screen.getByLabelText('Instagram post link'), { target: { value: 'https://instagram.com/p/abc' } })
+    }
+    const note = await screen.findByTestId(from === 'trends' ? 'trend-blocked' : 'start-blocked')
+    expect(note).toHaveTextContent('Approve a post first. Style sets are previewed on one of your approved posts.')
+    expect(within(note).getByRole('link', { name: 'Go to Approvals' })).toHaveAttribute('href', `/w/${WS}/approvals`)
+    expect(screen.getByTestId(from === 'trends' ? 'trend-paint' : 'start-continue')).toBeDisabled()
   })
 
   it('reopens a painting round on Customise, offers Try again on the failed set and Save as a dialog', async () => {

@@ -285,6 +285,8 @@ export interface StyleRoundStartInfo {
   quote: StyleGenerationQuote & { resetsAt: string }
   /** Why a round cannot start now (the week's rounds are used up), else null. */
   blocked: string | null
+  /** ENG-2510 — `blocked` is because the brand has no approved post yet: the screen links to Approvals. */
+  needsApprovedPost?: boolean
 }
 
 export interface StyleGenerationSlideView {
