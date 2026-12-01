@@ -38,9 +38,9 @@ import {
   UNSAVED_LETTER_REMOVED,
 } from '@/lib/brand/style-generation-contract'
 import { claimDedupedStylePicture } from '@/lib/brand/style-round-touch'
+import { loadPreviewStory } from '@/lib/brand/style-preview-story'
 import { blankExamplePng, checkLogoArea, fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide, measureExamplePage } from '@/lib/brand/style-generation-logo'
 import {
-  approvedPreviewFromPiece,
   buildVariationPlan,
   carouselPaintSize,
   checkPlannedBoxes,
@@ -49,7 +49,6 @@ import {
   logoAreaRepaintHint,
   letterRecipe,
   paintColours,
-  pickPreviewStory,
   readableRepaintHint,
   parseRefinePlan,
   readingFromReference,
@@ -285,20 +284,6 @@ async function loadBrand(service: SupabaseClient, round: StyleGenerationRow): Pr
   }
 }
 
-async function loadStory(service: SupabaseClient, workspaceId: string): Promise<StyleGenerationInputs['story']> {
-  const { data, error } = await service
-    .from('content_outputs')
-    .select('id, carousel_copy, hero_image, content, generated_image_urls, reviewed_at')
-    .eq('client_workspace_id', workspaceId)
-    .eq('is_current', true)
-    .in('review_status', ['approved', 'published'])
-    .order('reviewed_at', { ascending: false, nullsFirst: false })
-    .limit(8)
-  if (error) throw new Error(`style generations: could not read an approved piece: ${error.message}`)
-  // A link outside the hosts the painter may fetch is no photo: signPath would drop it.
-  return pickPreviewStory((data ?? []) as Array<Parameters<typeof approvedPreviewFromPiece>[0]>, (photo) => !/^https?:\/\//i.test(photo) || isAllowedImageHost(photo))
-}
-
 async function loadReference(service: SupabaseClient, round: StyleGenerationRow): Promise<{ name: string; origin: string; slides: Array<{ assetId: string; path: string }> }> {
   const source = round.inputs.source
   let assetIds: string[] = []
@@ -350,7 +335,7 @@ function slideClassOf(analysis: ReferenceSlideAnalysis, index: number, count: nu
  */
 async function readTrendRound(service: SupabaseClient, round: StyleGenerationRow): Promise<{ continue: boolean; skipReading?: boolean }> {
   try {
-    const [brand, story] = await Promise.all([loadBrand(service, round), loadStory(service, round.workspaceId)])
+    const [brand, story] = await Promise.all([loadBrand(service, round), loadPreviewStory(service, round.workspaceId)])
     if (!story) throw new StyleRoundRefusal(NO_COPY, 400)
     const formatIds = round.inputs.trends?.formatIds ?? []
     if (formatIds.length !== STYLE_LETTERS.length) throw new StyleRoundRefusal('A trends round paints five formats.', 400)
@@ -435,7 +420,7 @@ export async function readReferenceRound(service: SupabaseClient, job: StyleGene
     const [reference, brand, story] = await Promise.all([
       loadReference(service, round),
       loadBrand(service, round),
-      loadStory(service, round.workspaceId),
+      loadPreviewStory(service, round.workspaceId),
     ])
     const analysed: ReadingSlide[] = []
     const sample = reference.slides.slice(0, 8)

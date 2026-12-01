@@ -9,6 +9,7 @@ import type { StartRoundInput, TrendLibrary } from '@/lib/brand/style-set-genera
 import { STYLE_ROUND_MINUTES, styleRoundUsageLabel, styleRoundsLeftLabel } from '@/lib/brand/style-set-generator'
 import type { StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
 import { TrendPicker } from './TrendPicker'
+import { StartBlockedNote } from './StartBlockedNote'
 import { ReelStart } from './ReelStart'
 import { TemplateGallery } from './TemplateGallery'
 import type { ReelRoundStartInfo } from '@/lib/brand/reel-style-round-contract'
@@ -30,6 +31,9 @@ import type { ReelRoundStartInfo } from '@/lib/brand/reel-style-round-contract'
  * carries the price.
  *
  * ENG-1563 — with the reel generator, Reel opens its own row: 2 to 6 example reel links (`ReelStart`).
+ *
+ * ENG-2510 — a brand with no approved post cannot paint a picture round (it is previewed on one):
+ * Paint is greyed out with "Approve a post first" and a link to Approvals. Reel rounds do not need one.
  */
 export function StartStep({
   reelHref,
@@ -39,6 +43,7 @@ export function StartStep({
   loadTrends,
   reel,
   templates,
+  approvalsHref,
 }: {
   /** Where Reel goes today: Styles › Video styles › Learn a look, opened on reels. */
   reelHref: string
@@ -52,6 +57,8 @@ export function StartStep({
   reel?: { loadInfo: () => Promise<ReelRoundStartInfo>; onStart: (links: string[]) => void; onOpenRound: (roundId: string) => void }
   /** ENG-1854 — the reel template gallery for this brand. Left out, Reel shows only learning from a reel. */
   templates?: { workspaceId: string }
+  /** ENG-2510 — where "Go to Approvals" leads when the brand has no approved post to preview on. */
+  approvalsHref?: string
 }) {
   const [format, setFormat] = useState<'carousel' | 'reel' | null>(null)
   const [source, setSource] = useState<'example' | 'trends'>('example')
@@ -188,6 +195,7 @@ export function StartStep({
               busy={busy}
               info={info}
               onPaint={(trendFormatIds) => onContinue({ kind: 'image_carousel', mode: 'trends', source: { trendFormatIds } })}
+              approvalsHref={approvalsHref}
             />
             {infoError && <span className="type-body-sm text-destructive" role="alert">{infoError}</span>}
             </>
@@ -248,7 +256,7 @@ export function StartStep({
                 <span className="type-caption text-muted-foreground">Charged when painting starts. A set that fails is refunded.</span>
               </div>
             )}
-            {info?.blocked && <span className="type-body-sm text-muted-foreground" data-testid="start-blocked">{info.blocked}</span>}
+            {info?.blocked && <StartBlockedNote info={info} approvalsHref={approvalsHref} className="type-body-sm text-muted-foreground" testId="start-blocked" />}
             {infoError && <span className="type-body-sm text-destructive" role="alert">{infoError}</span>}
           </div>
           </>
