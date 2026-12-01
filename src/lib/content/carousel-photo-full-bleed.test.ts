@@ -230,7 +230,25 @@ describe('ENG-2208 — the copy gradient, extracted (`blendCopyGradient`), draws
     const out = await fullBleedCompositePhoto({ painted, width: W, height: H, box: BOX, photo: await patterned(), key: 'magenta', textBoxes: words, scrims })
     if ('refused' in out) throw new Error(out.refused)
     const { png, ...record } = out.result
-    expect(createHash('sha256').update(await sharp(png).raw().toBuffer()).digest('hex')).toBe('02110359b289e27c5975d7a34003961c3c53d0f69ccd45c913ec15a70a129f16')
+    // The byte-exact hash was recorded on macOS. libvips on Linux CI enlarges the photo (lanczos3) a
+    // shade differently, so there it can never match (ENG-2503). Every platform instead checks a pixel
+    // in each band the gradient draws, to within that resampling difference.
+    if (process.platform === 'darwin') {
+      expect(createHash('sha256').update(await sharp(png).raw().toBuffer()).digest('hex')).toBe('02110359b289e27c5975d7a34003961c3c53d0f69ccd45c913ec15a70a129f16')
+    }
+    const bands: Array<[x: number, y: number, rgb: number[]]> = [
+      [500, 100, [52, 75, 72]], // top scrim, solid
+      [500, 300, [130, 61, 162]], // top scrim, ramp
+      [500, 600, [195, 119, 236]], // between the scrims: the photo as pasted
+      [500, 850, [66, 147, 163]], // bottom scrim, ramp
+      [500, 1120, [12, 16, 23]], // bottom scrim, solid
+      [300, 1020, [250, 250, 250]], // the copy, lifted over the gradient
+      [500, 1250, [12, 12, 14]], // below the spot: the painted panel, untouched
+    ]
+    for (const [x, y, rgb] of bands) {
+      const got = await pixelOf(png, x, y)
+      got.forEach((v, i) => expect(Math.abs(v - rgb[i]), `(${x}, ${y}) channel ${i}: ${v} vs ${rgb[i]}`).toBeLessThanOrEqual(3))
+    }
     expect(record).toEqual({
       edits: ['upscale_1.14x_lanczos3_sharpen', 'copy_scrim_top_black_0.6', 'copy_scrim_bottom_black_0.4'],
       placedBox: BOX, untouchedPct: 28.1, copyRegions: 2, keptMarks: 0,
