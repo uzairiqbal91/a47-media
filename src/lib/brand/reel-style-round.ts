@@ -19,7 +19,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { callOpenRouterWithFinishReason, GEMINI_FLASH_LATEST_MODEL, parseAIResponse, type OpenRouterCompletion } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { staffStillAuthorised } from '@/lib/brand/style-generation-access'
+import { styleActorStillAuthorised } from '@/lib/brand/style-generation-role'
 import { runChargedPaint } from '@/lib/brand/style-generation-charge'
 import { STYLE_LETTERS, type StyleLetter } from '@/lib/brand/style-generation-contract'
 import { alreadyRunning, ALREADY_RUNNING, releaseStaleRound, StyleRoundRefusal, type StyleGenerationJob } from '@/lib/brand/style-generation-run'
@@ -71,7 +71,7 @@ const SIGNED_SECONDS = 60 * 60
 const PLACEHOLDER_HEADLINE = 'Your headline sits here, in this style'
 /** The sample's subtitles show the look only: these words are never presented as said. */
 const SAMPLE_SUBTITLE_WORDS = 'This is how spoken words show up in this style'
-const STAFF_ONLY = 'Only the A47 team can generate reel styles.'
+const OWNER_OR_STAFF = "Only the brand's owner or the A47 team can make reel styles."
 
 type Service = SupabaseClient
 
@@ -343,8 +343,8 @@ export async function readReelExamples(service: Service, job: StyleGenerationJob
   const round = await loadRound(service, job)
   if (round.status !== 'running') return { continue: false }
   if (round.inputs.stage !== 'reading') return { continue: true }
-  if (!(await staffStillAuthorised(service, round.workspaceId, job.actorUserId))) {
-    await failRound(service, round, STAFF_ONLY)
+  if (!(await styleActorStillAuthorised(service, round.workspaceId, job.actorUserId))) {
+    await failRound(service, round, OWNER_OR_STAFF)
     return { continue: false }
   }
   let costUsd = 0
@@ -500,7 +500,7 @@ export async function reviseReelLook(
   call: typeof callOpenRouterWithFinishReason = callOpenRouterWithFinishReason,
 ): Promise<{ version: number }> {
   const round = await loadRound(service, job)
-  if (!(await staffStillAuthorised(service, round.workspaceId, job.actorUserId))) throw new StyleRoundRefusal(STAFF_ONLY, 403)
+  if (!(await styleActorStillAuthorised(service, round.workspaceId, job.actorUserId))) throw new StyleRoundRefusal(OWNER_OR_STAFF, 403)
   // One render at a time per brand (ENG-1741): a note waits for the round, and for any picture round.
   if (round.status !== 'ready') throw new StyleRoundRefusal('Wait for the round to finish before fixing a look.', 409)
   const picture = await findRunningStyleGeneration(service, round.workspaceId)
@@ -773,7 +773,7 @@ export async function renderReelLook(service: Service, job: StyleGenerationJob, 
     }
     await saveState(service, round.id, row.id, { ...state, status: 'failed', error: held ? `${error} Its hold is kept until the A47 team checks it.` : error })
   }
-  if (!(await staffStillAuthorised(service, round.workspaceId, job.actorUserId))) return failed(STAFF_ONLY)
+  if (!(await styleActorStillAuthorised(service, round.workspaceId, job.actorUserId))) return failed(OWNER_OR_STAFF)
   const kit = videoKitSchema.safeParse(row.spec?.kit)
   if (!kit.success) return failed('This look could not be read.')
   await saveState(service, round.id, row.id, { ...state, status: 'painting', error: null })
@@ -1014,7 +1014,7 @@ export async function adoptReelLook(
   tags: readonly string[] = [],
 ): Promise<{ styleId: string; templateRef: string | null }> {
   const round = await loadRound(service, job)
-  if (!(await staffStillAuthorised(service, round.workspaceId, job.actorUserId))) throw new StyleRoundRefusal(STAFF_ONLY, 403)
+  if (!(await styleActorStillAuthorised(service, round.workspaceId, job.actorUserId))) throw new StyleRoundRefusal(OWNER_OR_STAFF, 403)
   const row = (await listLooks(service, round.id)).find((look) => look.letter === letter)
   const state = stateOf(row)
   if (!row || !state) throw new StyleRoundRefusal('That look was not found', 404)

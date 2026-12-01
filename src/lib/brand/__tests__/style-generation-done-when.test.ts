@@ -27,6 +27,7 @@ const {
   savePaintState,
   runChargedPaint,
   reportOpsAlert,
+  resolveWorkspaceBilling,
 } = vi.hoisted(() => ({
   getUser: vi.fn(),
   resolveWorkspaceActor: vi.fn(),
@@ -48,6 +49,13 @@ const {
   savePaintState: vi.fn(),
   runChargedPaint: vi.fn(),
   reportOpsAlert: vi.fn(),
+  resolveWorkspaceBilling: vi.fn(),
+}))
+
+// ENG-1553 — who pays decides whether a client owner may make style sets.
+vi.mock('@/lib/usage/workspace-payer', async (orig) => ({
+  ...(await orig<typeof import('@/lib/usage/workspace-payer')>()),
+  resolveWorkspaceBilling,
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -122,7 +130,8 @@ vi.mock('@/lib/brand/style-generations', async (orig) => {
   return { ...actual, updateStyleVariation }
 })
 
-import { authoriseStyleGeneration, STYLE_STAFF_ONLY } from '@/lib/brand/style-generation-access'
+import { authoriseStyleGeneration } from '@/lib/brand/style-generation-access'
+import { STYLE_GENERATOR_NOT_BILLED, STYLE_GENERATOR_OWNER_OR_STAFF } from '@/lib/brand/style-generation-role'
 import {
   abandonUnstartedRetry,
   activeStyleGeneration,
@@ -265,8 +274,8 @@ beforeEach(() => {
   findRunningStyleGeneration.mockResolvedValue(null)
 })
 
-describe('routes are staff only', () => {
-  it('returns 401 with no session, 403 for an external, and 403 for an owner who is not staff', async () => {
+describe('who may use the routes (ENG-1553: staff, and client owners on their own usage)', () => {
+  it('returns 401 with no session and 403 for an external', async () => {
     getUser.mockResolvedValue({ data: { user: null } })
     const unsigned = await authoriseStyleGeneration(WS)
     expect(unsigned.ok).toBe(false)
@@ -278,14 +287,36 @@ describe('routes are staff only', () => {
     expect(external.ok).toBe(false)
     if (!external.ok) expect(external.response.status).toBe(403)
     expect(isStaffActor).not.toHaveBeenCalled()
+  })
 
+  it('lets a client owner in when the brand is billed to their own account', async () => {
     staffActor()
+    resolveWorkspaceActor.mockResolvedValue({ ok: true, client: fakeClient(), workspaceId: WS, actorUserId: ACTOR, via: 'owner' })
     isStaffActor.mockResolvedValue(false)
+    resolveWorkspaceBilling.mockResolvedValue({ paidBy: 'client' })
     const owner = await authoriseStyleGeneration(WS)
-    expect(owner.ok).toBe(false)
-    if (!owner.ok) {
-      expect(owner.response.status).toBe(403)
-      expect(await owner.response.json()).toEqual({ error: STYLE_STAFF_ONLY })
+    expect(owner.ok).toBe(true)
+    if (owner.ok) expect(owner.role).toBe('owner')
+  })
+
+  it('refuses an owner whose brand A47 pays for, and a non-staff person admitted any other way', async () => {
+    staffActor()
+    resolveWorkspaceActor.mockResolvedValue({ ok: true, client: fakeClient(), workspaceId: WS, actorUserId: ACTOR, via: 'owner' })
+    isStaffActor.mockResolvedValue(false)
+    resolveWorkspaceBilling.mockResolvedValue({ paidBy: 'a47' })
+    const preview = await authoriseStyleGeneration(WS)
+    expect(preview.ok).toBe(false)
+    if (!preview.ok) {
+      expect(preview.response.status).toBe(403)
+      expect(await preview.response.json()).toEqual({ error: STYLE_GENERATOR_NOT_BILLED })
+    }
+
+    resolveWorkspaceActor.mockResolvedValue({ ok: true, client: fakeClient(), workspaceId: WS, actorUserId: ACTOR, via: 'allowlist' })
+    const guest = await authoriseStyleGeneration(WS)
+    expect(guest.ok).toBe(false)
+    if (!guest.ok) {
+      expect(guest.response.status).toBe(403)
+      expect(await guest.response.json()).toEqual({ error: STYLE_GENERATOR_OWNER_OR_STAFF })
     }
   })
 })

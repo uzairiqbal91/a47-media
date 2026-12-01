@@ -17,6 +17,7 @@ import { ReadingStep } from './ReadingStep'
 import { CustomiseStep } from './CustomiseStep'
 import type { RefineActions } from './RefineDeck'
 import { SaveDialog } from './SaveDialog'
+import type { StyleGeneratorRole } from '@/lib/brand/style-generation-role'
 import { ReelRound } from './ReelRound'
 import { ReelSaveDialog } from './ReelSaveDialog'
 import type { ReelLookView, ReelRoundView } from '@/lib/brand/reel-style-round-contract'
@@ -46,6 +47,7 @@ export function StyleSetWizard({
   initialRoundId,
   initialReelRoundId = null,
   currentStyleName,
+  role = 'staff',
   providerOverride,
   reelProviderOverride,
 }: {
@@ -55,6 +57,11 @@ export function StyleSetWizard({
   /** ENG-1563 — a reel round to reopen (`?reel=`). */
   initialReelRoundId?: string | null
   currentStyleName: string | null
+  /**
+   * ENG-1553 — who opened the generator. A client owner makes, refines and saves sets on their own usage;
+   * the staff-only extras (the reel template gallery, tags on a saved set) are left out for them.
+   */
+  role?: StyleGeneratorRole
   /** Tests inject a provider; the page never does. */
   providerOverride?: StyleSetProvider
   reelProviderOverride?: ReelRoundProvider
@@ -329,7 +336,7 @@ export function StyleSetWizard({
           loadStartInfo={loadStartInfo}
           loadTrends={loadTrends}
           reel={{ loadInfo: loadReelInfo, onStart: (links) => void startReel(links), onOpenRound: openReel }}
-          templates={providerKind === 'api' ? { workspaceId } : undefined}
+          templates={providerKind === 'api' && role === 'staff' ? { workspaceId } : undefined}
         />
       )}
       {reelId && !loadError && !reelRound && (
@@ -366,7 +373,7 @@ export function StyleSetWizard({
       {!stopped && !reelId && round && !waitingOnPaint && (
         <CustomiseStep round={round} busyLetters={retrying} onRetry={(letter) => void retry(letter)} onPick={setPicked} refine={refineActions} />
       )}
-      <SaveDialog variation={picked} currentStyleName={currentStyleName} busy={busy} onClose={() => setPicked(null)} onSave={(input) => void save(input)} />
+      <SaveDialog variation={picked} currentStyleName={currentStyleName} busy={busy} canTag={role === 'staff'} onClose={() => setPicked(null)} onSave={(input) => void save(input)} />
     </div>
   )
 }

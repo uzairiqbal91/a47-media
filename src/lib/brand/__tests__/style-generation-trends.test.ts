@@ -18,7 +18,7 @@ const {
   checkGraphicWords,
   checkLogoArea,
   fitPaintedToCarousel,
-  staffStillAuthorised,
+  styleActorStillAuthorised,
   callOpenRouter,
   callOpenRouterVisionWithFinishReason,
 } = vi.hoisted(() => ({
@@ -33,7 +33,7 @@ const {
   checkGraphicWords: vi.fn(),
   checkLogoArea: vi.fn(),
   fitPaintedToCarousel: vi.fn(),
-  staffStillAuthorised: vi.fn(),
+  styleActorStillAuthorised: vi.fn(),
   callOpenRouter: vi.fn(),
   callOpenRouterVisionWithFinishReason: vi.fn(),
 }))
@@ -42,9 +42,9 @@ vi.mock('@/lib/brand/style-generation-store', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-store')>()
   return { ...actual, readStyleGeneration, listStyleVariations, savePaintState, saveStyleGeneration, findRunningStyleGeneration, insertPlannedVariation, touchStyleRound: vi.fn(async () => undefined) }
 })
-vi.mock('@/lib/brand/style-generation-access', async (orig) => {
-  const actual = await orig<typeof import('@/lib/brand/style-generation-access')>()
-  return { ...actual, staffStillAuthorised }
+vi.mock('@/lib/brand/style-generation-role', async (orig) => {
+  const actual = await orig<typeof import('@/lib/brand/style-generation-role')>()
+  return { ...actual, styleActorStillAuthorised }
 })
 vi.mock('@/lib/brand/style-generation-charge', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-charge')>()
@@ -139,7 +139,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   readStyleGeneration.mockResolvedValue({ id: ROUND, workspaceId: WS, brandKitId: KIT, status: 'running', createdBy: ACTOR, workflowRunId: 'run-1', updatedAt: '2026-10-27T00:00:00.000Z', inputs: inputs() })
   savePaintState.mockResolvedValue(undefined)
-  staffStillAuthorised.mockResolvedValue(true)
+  styleActorStillAuthorised.mockResolvedValue(true)
   fitPaintedToCarousel.mockImplementation(async (bytes: Buffer) => bytes)
   checkLogoArea.mockResolvedValue('pass')
   checkGraphicWords.mockResolvedValue({ status: 'match', unexpectedText: [], misspelled: [], missing: [], repeated: [] })

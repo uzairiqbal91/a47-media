@@ -188,6 +188,17 @@ describe('StylesBoard', () => {
     expect(screen.getByTestId('styles-actions')).toBeEmptyDOMElement()
   })
 
+  it('ENG-1553: gives a client owner who may make sets the New style set button and every saved set, but no References or editing', async () => {
+    stubFetch()
+    render(<StylesBoard workspaceId={WS} canEdit={false} generator={{ providerKind: 'sample', role: 'owner' }} />)
+    await waitFor(() => expect(screen.getByTestId(`style-thumb-${SET_B}`)).toHaveTextContent('Aurum Story'))
+    expect(screen.getByTestId(`style-thumb-${SET_A}`)).toHaveTextContent('Clean Arc')
+    const actions = screen.getByTestId('styles-actions')
+    expect(within(actions).getByRole('link', { name: '+ New style set' })).toHaveAttribute('href', `/w/${WS}/brand/style-sets`)
+    expect(within(actions).queryByRole('button', { name: 'References' })).toBeNull()
+    expect(within(screen.getByTestId('in-use-carousel-card')).queryByRole('button', { name: 'Change default' })).toBeNull()
+  })
+
   it('heads the top row Defaults, marks the default set, and shows each set\'s tags', async () => {
     stubFetch()
     render(<StylesBoard workspaceId={WS} canEdit generator={null} />)
