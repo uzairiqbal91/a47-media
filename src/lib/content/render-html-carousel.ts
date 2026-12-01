@@ -23,7 +23,7 @@ import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { loadWorkspaceLessons, realPhotosOnlyLessons, visualLessonsFor, type LessonsLoad } from '@/lib/learning/lessons'
 import { carouselPhotoAsk, photoPolicyAfterLatestAsk, photoPolicyIsIllustrations, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
-import { outsidePhotosRuledOut, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { headlineOptionPair, outsidePhotosRuledOut, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { readOperatorBrief } from '@/lib/content/operator-brief'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
@@ -674,10 +674,16 @@ function text(value: unknown): string {
 export function storedSlideCopy(
   content: Record<string, unknown>,
   options: { isCover: boolean; articleTitle?: string | null },
-): { eyebrow: string | undefined; headline: string } {
+): { eyebrow: string | undefined; headline: string; body: string } {
+  const headline = text(content.headline) || (options.isCover ? text(options.articleTitle) : '')
+  const body = text(content.body) || text(content.caption) || text(content.description)
+  // ENG-2508 — the last step before any slide is drawn: a `"A" / "B"` headline (two options, or an operator's headline and
+  // body pasted on one line) is drawn as headline A with B over the body, never as one line with its quotes and slash.
+  const pair = headlineOptionPair(headline)
   return {
     eyebrow: text(content.eyebrow) || undefined,
-    headline: text(content.headline) || (options.isCover ? text(options.articleTitle) : ''),
+    headline: pair ? pair.headline : headline,
+    body: pair ? [...pair.rest, body].filter(Boolean).join('\n') : body,
   }
 }
 
@@ -2887,7 +2893,6 @@ export async function loadHtmlCarouselContext(
       dateLabel: carouselSlideDateLabel({ sourceDate, dateBadge, exactCopy, ownCopy: ownCopyDeck }),
       ...storedSlideCopy(content, { isCover: index === 0 && !exactCopy, articleTitle: news.title }),
       highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
-      body: text(content.body) || text(content.caption) || text(content.description),
       // ENG-762 — the second text block, when the copy pass wrote one.
       secondaryBody: text(content.secondary_body) || undefined,
       attribution: text(content.credit) || text(content.attribution),

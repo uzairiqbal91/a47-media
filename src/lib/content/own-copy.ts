@@ -574,6 +574,24 @@ function labelKind(label: string): 'headline' | 'body' | 'direction' | 'plain' {
   return 'direction'
 }
 
+/** ENG-2508 — one part of a `"A" / "B"` line: words wrapped in straight or curly double quotes. */
+const QUOTED_PART = /^["“”]([^"“”]+)["“”]$/u
+
+/**
+ * ENG-2508 (staging fee2a8f3, Calm Runners: the cover shipped `"Your long-run bottle" / "Built for the whole run."`) — a
+ * headline that is two or more quoted parts joined by slashes is a headline and its next lines (an operator's
+ * `"headline" / "body"`), never one headline: the first part, unquoted, and the rest. Null for anything else: a real quote
+ * (`"They never look long-term."`), a quote inside a headline, a slash among ordinary words. PURE.
+ */
+export function headlineOptionPair(headline: string | null | undefined): { headline: string; rest: string[] } | null {
+  const parts = (headline ?? '').trim().split(/\s*\/\s*/)
+  if (parts.length < 2) return null
+  const words = parts.map((part) => QUOTED_PART.exec(part)?.[1]?.trim())
+  if (words.some((part) => !part)) return null
+  const [first, ...rest] = words as string[]
+  return { headline: first, rest }
+}
+
 /**
  * ENG-975 — one slide's text, split deterministically. Lines labelled "Headline:" / "Body:" go where
  * they say; "Visual: …" / "Image: …" / "Note: …" lines are the operator's direction, never slide words.
@@ -611,6 +629,9 @@ function exactCopySlide(block: string): OwnCopySlideText | null {
     return slide.headline || slide.body ? slide : null
   }
   if (plain.length === 0) return null
+  // ENG-2508 — a first line written `"headline" / "body"` is those two parts.
+  const pair = headlineOptionPair(plain[0])
+  if (pair) return { headline: pair.headline, body: [...pair.rest, ...plain.slice(1)].join('\n') }
   return passageWords(plain[0]).length <= EXACT_COPY_HEADLINE_MAX_WORDS
     ? { headline: plain[0], body: plain.slice(1).join('\n') }
     : { headline: '', body: plain.join('\n') }
