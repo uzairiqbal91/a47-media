@@ -5,10 +5,16 @@ import Link from 'next/link'
 import type { ActiveRoundSummary, StyleSetProviderKind } from '@/lib/brand/style-set-generator'
 import { styleRoundEtaLabel, styleSetGeneratorHref } from '@/lib/brand/style-set-generator'
 import { createStyleSetProvider } from '@/lib/brand/style-set-generator-client'
+import type { StyleGeneratorRole } from '@/lib/brand/style-generation-role'
 
-/** What the Styles tile needs to show the generator: on for staff while the flag is on. */
+/**
+ * What the Styles tile needs to show the generator, while the flag is on: for staff, and (ENG-1553) for
+ * the brand's owner when the brand is billed to their own account. Absent: no generator.
+ */
 export interface StyleSetGeneratorAccess {
   providerKind: StyleSetProviderKind
+  /** Left out by older callers and tests: staff. */
+  role?: StyleGeneratorRole
 }
 
 /**

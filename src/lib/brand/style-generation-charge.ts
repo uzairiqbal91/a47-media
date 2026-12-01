@@ -16,7 +16,7 @@ import {
 export type StylePaintOutcome = 'painted' | 'failed' | 'unknown'
 
 /** Sentences this repo writes for a definite local failure. A provider's words never reach here. */
-const LOCAL_PAINT_FAILURE = /could not store a slide|The preview tried|no approved piece|The option was not found|is no longer on the A47 team/i
+const LOCAL_PAINT_FAILURE = /could not store a slide|The preview tried|no approved piece|The option was not found|is no longer on the A47 team|can no longer make style sets for this brand/i
 /** The ladder's note for a rung it never started: no request went out on that rung. */
 const RUNG_SKIPPED = /skipped: out of time budget/
 

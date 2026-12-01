@@ -21,7 +21,7 @@ const { findRunningStyleGeneration, releaseStaleRound, quoteStyleRound, beginSty
 
 vi.mock('@/lib/brand/style-generation-store', async (orig) => ({ ...(await orig<object>()), findRunningStyleGeneration }))
 vi.mock('@/lib/brand/style-generation-run', async (orig) => ({ ...(await orig<object>()), releaseStaleRound }))
-vi.mock('@/lib/brand/style-generation-access', () => ({ staffStillAuthorised: vi.fn(async () => true) }))
+vi.mock('@/lib/brand/style-generation-role', () => ({ styleActorStillAuthorised: vi.fn(async () => true), STYLE_GENERATOR_OWNER_OR_STAFF: 'owner or staff' }))
 vi.mock('@/lib/usage/style-set-billing', async (orig) => ({ ...(await orig<object>()), quoteStyleRound, beginStyleSetCharge, finishStyleSetCharge }))
 vi.mock('@/lib/clip-reel/reel-template-store', async (orig) => ({ ...(await orig<object>()), saveReelTemplate, useTemplateForBrand }))
 vi.mock('@/lib/clip-reel/video-kit-store', async (orig) => ({ ...(await orig<object>()), setVideoKitDefault }))

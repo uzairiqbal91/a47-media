@@ -56,4 +56,12 @@ describe('SaveDialog', () => {
     expect(within(tags).getByTestId('save-tags-add')).toBeDisabled()
     expect(tags).toHaveTextContent('8 tags is the most for one set. Remove one to add another.')
   })
+
+  it('ENG-1553: a client owner saves without tags (tags are edited by the A47 team)', () => {
+    const onSave = vi.fn()
+    render(<SaveDialog variation={variation} currentStyleName={null} busy={false} canTag={false} onClose={() => {}} onSave={onSave} />)
+    expect(screen.queryByTestId('save-tags')).toBeNull()
+    fireEvent.click(screen.getByTestId('save-confirm'))
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ name: 'Weather desk', useNow: true, tags: [] }))
+  })
 })
