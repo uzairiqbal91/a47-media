@@ -1,6 +1,7 @@
 import { ExternalLink } from 'lucide-react'
 import {
   AD_KIND_LABELS,
+  HOOK_PATTERN_LABELS,
   asList,
   asNum,
   asObj,
@@ -20,6 +21,8 @@ import { cn } from '@/lib/utils'
  */
 
 const KINDS = AD_KIND_LABELS as Record<string, string>
+const PATTERNS = HOOK_PATTERN_LABELS as Record<string, string>
+const joined = (v: unknown) => asStrings(v).join(', ') || null
 const sec = (v: unknown) => {
   const n = asNum(v)
   return n == null ? '' : `${n.toFixed(1)}s`
@@ -88,6 +91,20 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
   const kindText = asText(kind.main) ? [KINDS[String(kind.main)] ?? String(kind.main), ...asStrings(kind.also).map((k) => KINDS[k] ?? k)].join(' + ') : null
   const transcript = asList(b.transcript)
   const refs = asList(b.culturalRefs)
+  // v2 (Ken's Ad Breakdown Fields); missing on a v1 row, so every part reads as "nothing found".
+  const basics = asObj(b.basics)
+  const hook = asObj(b.hook)
+  const structure = asObj(b.structure)
+  const cta = asObj(structure.cta)
+  const people = asObj(b.people)
+  const message = asObj(b.message)
+  const words = asObj(b.words)
+  const brand = asObj(b.brand)
+  const remake = asObj(b.remake)
+  const measured = asObj(b.measured)
+  const said = asObj(measured.brandSaidAloud)
+  // A v2 row with no speech-to-text (an image ad, or Whisper failed) says so rather than hiding the rows.
+  const noSpeechNote = b.measured == null && b.basics ? 'Not measured (no speech-to-text for this ad).' : null
 
   return (
     <div className="space-y-6" data-testid="deep-breakdown">
@@ -105,10 +122,29 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
         )}
       </Group>
 
+      <Group title="Hook (first 3 seconds)">
+        <Facts
+          items={[
+            ['Strongest layer', judged(hook, asText(hook.strongestLayer))],
+            ['Visual', [asText(hook.visual), joined(hook.visualTechniques)].filter(Boolean).join(' — ') || null],
+            ['Spoken', [asText(hook.spoken), joined(hook.spokenTechniques)].filter(Boolean).join(' — ') || null],
+            ['Text', [asText(hook.text), joined(hook.textTechniques)].filter(Boolean).join(' — ') || null],
+            ['Sound', asText(hook.sound)],
+            ['Our hook pattern', hook.ourPattern === 'none' ? PATTERNS.none : asText(hook.ourPattern) ? `${hook.ourPattern} ${PATTERNS[String(hook.ourPattern)] ?? ''}`.trim() : null],
+          ]}
+        />
+      </Group>
+
       <Group title="The video">
         <Facts
           items={[
             ['Ad type', judged(kind, kindText)],
+            ['Kind of post', [asText(basics.kindOfPost), asText(basics.disclosure) ? `disclosure: ${basics.disclosure}` : null].filter(Boolean).join(' · ') || null],
+            ['Language', asText(basics.language)],
+            ['Series', asText(basics.series)],
+            ['Story shape', asText(structure.storyShape)],
+            ['Call to action', asText(cta.text) ? `${cta.text}${asNum(cta.atSec) != null ? ` at ${sec(cta.atSec)}` : ''}${asText(cta.where) ? ` (${cta.where})` : ''}` : null],
+            ['Ending', asText(structure.ending)],
             ['Tone', judged(tone, asText(tone.mood) ? `${tone.mood}${asText(tone.arc) ? `. ${tone.arc}` : ''}` : null)],
             ['Humour', humour.present === true ? judged(humour, asStrings(humour.types).join(', ') || 'Yes') : 'None'],
             ['Who it’s for', asText(asObj(b.audience).who)],
@@ -133,7 +169,42 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
         )}
       </Group>
 
+      <Group title="People">
+        <Facts
+          items={[
+            ['On camera', asNum(people.count) != null ? `${people.count}${joined(people.roles) ? ` · ${joined(people.roles)}` : ''}` : null],
+            ['Delivery and energy', [joined(people.delivery), asText(people.energy) ? `${people.energy} energy` : null, asText(people.eyeContact)].filter(Boolean).join(' · ') || null],
+            ['Wardrobe and setting', asText(people.wardrobeSetting)],
+            ['Feels like', asText(people.relatability)],
+            ['Worth noting', asText(people.unexpected)],
+          ]}
+        />
+      </Group>
+
+      <Group title="Message and persuasion">
+        <Facts
+          items={[
+            ['Promise', judged(message, asText(message.promise))],
+            ['Pain or desire', asText(message.pain)],
+            ['Selling points', joined(message.sellingPoints)],
+            ['Doubts it answers', joined(message.objections)],
+            ['Proof', joined(message.proof)],
+            ['Emotional trigger', joined(message.emotionalTrigger)],
+            ['Urgency and price framing', asText(message.urgency)],
+            ['Risky claims (never copy)', joined(message.riskyClaims)],
+          ]}
+        />
+      </Group>
+
       <Group title="Cultural references">
+        {(joined(b.communities) || asText(b.season)) && (
+          <Facts
+            items={[
+              ['Communities', joined(b.communities)],
+              ['Season or moment', asText(b.season)],
+            ]}
+          />
+        )}
         {refs.length === 0 ? (
           <p className="text-sm text-muted-foreground">None found.</p>
         ) : (
@@ -171,6 +242,7 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
             ['Editing', asText(v.editing)],
             ['On-screen text', asText(v.onScreenText)],
             ['Effects', asText(v.effects)],
+            ['B-roll', asText(b.bRoll) ? `${b.bRoll} of the ad is cutaway footage` : null],
             ['Visual references', asList(v.visualRefs).map((x) => `${asText(x.ref)}${asText(x.signals) ? ` (${asText(x.signals)})` : ''}`).join('; ') || null],
           ]}
         />
@@ -195,12 +267,32 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
             ['Mix', asText(sound.mix)],
             ['Voiceover', asText(sound.voiceover)],
             ['Sound effects', asStrings(sound.effects).join(', ') || null],
+            ['With the sound off', asText(b.soundOff)],
           ]}
         />
         <Sources sources={[...sourcesOf(song.sources), ...sourcesOf(trend.sources)]} />
       </Group>
 
+      <Group title="Brand presence">
+        <Facts
+          items={[
+            ['Feels like', asText(brand.feel)],
+            ['Brand first seen', asNum(structure.brandFirstSec) != null ? sec(structure.brandFirstSec) : null],
+            ['Brand moments', asList(brand.moments).map((m) => `${sec(m.atSec)} ${asText(m.what) ?? ''}`.trim()).join('; ') || null],
+            ['Brand said aloud', asNum(said.count) != null ? `${said.count} time${said.count === 1 ? '' : 's'}${asNum(said.firstSec) != null ? `, first at ${sec(said.firstSec)}` : ''}` : noSpeechNote],
+          ]}
+        />
+      </Group>
+
       <Group title="What was said">
+        <Facts
+          items={[
+            ['Speaking speed', asNum(measured.wordsPerMinute) != null ? `${measured.wordsPerMinute} words a minute` : noSpeechNote],
+            ['Says "you"', asNum(measured.youCount) != null ? `${measured.youCount} time${measured.youCount === 1 ? '' : 's'}` : null],
+            ['On-screen text', [asText(words.onScreenText), asText(words.onScreenTextSays)].filter(Boolean).join(': ') || null],
+            ['Comment bait', asText(words.commentBait)],
+          ]}
+        />
         {transcript.length === 0 ? (
           <p className="text-sm text-muted-foreground">No words heard.</p>
         ) : (
@@ -239,6 +331,16 @@ export function DeepBreakdown({ row }: { row: AdDeepRow | null }) {
             </table>
           </div>
         )}
+      </Group>
+
+      <Group title="Remake notes">
+        <Facts
+          items={[
+            ['What to change', joined(remake.whatToChange)],
+            ['How hard to make', [asText(remake.howHard), joined(remake.needs)].filter(Boolean).join(' — ') || null],
+            ['Risks', joined(remake.risks)],
+          ]}
+        />
       </Group>
 
       <p className="text-xs text-muted-foreground">

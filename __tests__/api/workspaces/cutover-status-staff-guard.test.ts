@@ -76,6 +76,8 @@ describe('GET /api/workspaces/cutover-status — staff guard (sec-new-02)', () =
     expect(res.status).toBe(500)
     const body = await res.json()
     expect(body.error).toBe('staff_check_failed')
+    // ENG-2488 — the database's own message stays in the server log, never in the reply.
+    expect(JSON.stringify(body)).not.toContain('connection lost')
     expect(verifyCutoverReadiness).not.toHaveBeenCalled()
   })
 

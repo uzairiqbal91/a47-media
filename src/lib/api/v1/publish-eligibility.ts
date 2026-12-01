@@ -8,16 +8,10 @@ import {
   type ServiceClient,
 } from '@/lib/api/v1/v1-actor'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
-import {
-  carouselQaHasHardBlocker,
-  carouselRequiresQaEvidence,
-  readCarouselQaFromCarouselCopy,
-} from '@/lib/content/carousel-qa-snapshot'
-import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesPending } from '@/lib/content/article-pictures-state'
 import { isContentClass, type ContentClass } from '@/lib/content/content-class'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
-import { blockedByCancelledPlanItem } from '@/lib/editorial/sweep/approve-from-plan'
-import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
+import { listContentGateBlockers } from '@/lib/social/publish-headless'
+import type { ContentOutputDetails } from '@/types/content-output'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
@@ -73,19 +67,13 @@ export async function handleV1PublishEligibility(
     const blockers: string[] = []
     if (!isWorkspaceUnlocked(actor.workspace.onboarding_status)) blockers.push('not_onboarded')
 
-    const approval = await blockedByApprovalGate(row, async () => regulated)
-    if (approval.blocked) blockers.push('not_approved')
-
-    const cancelled = await blockedByCancelledPlanItem(opened.supabase, row.id)
-    if (cancelled) blockers.push('cancelled_plan')
-
-    // ENG-859 — an article whose pictures are still being made.
-    if (articlePicturesPending(row.hero_image)) blockers.push(ARTICLE_PICTURES_PENDING_CODE)
-
-    if (carouselRequiresQaEvidence(row.carousel_copy)) {
-      const qa = readCarouselQaFromCarouselCopy(row.carousel_copy)
-      blockers.push(!qa ? 'carousel_qa_required' : carouselQaHasHardBlocker(qa) ? 'carousel_qa_blocked' : '')
-    }
+    // ENG-2491 — the SAME content checks a publish runs (approval, cancelled plan, pictures, carousel QA,
+    // and the API key's person check), every one it fails, so "ready" here never meets a refusal there.
+    // An API key is a machine actor, as `/publish/social` and `/publish/wordpress` treat it.
+    blockers.push(...await listContentGateBlockers(opened.supabase, row as unknown as ContentOutputDetails, {
+      machineActor: true,
+      routine: null,
+    }))
 
     const sourceGate = sourcesGateReason({
       content_class: contentClassOf(row.content_class),

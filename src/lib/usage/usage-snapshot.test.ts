@@ -39,6 +39,17 @@ describe('usage snapshot', () => {
     expect(rolledUsage(free, at + 8 * 24 * 60 * 60 * 1000)!.resetsAt).toBe('2026-10-22T00:00:00.000Z')
   })
 
+  it('rolls a free $3 first week to the normal $1 week, and keeps a paid limit (ENG-2496)', () => {
+    const at = Date.parse(free.resetsAt!)
+    const firstWeek = { ...free, weeklyLimitCents: 300, usedCents: 290, extraCents: 0 }
+    expect(rolledUsage(firstWeek, at - 1)).toMatchObject({ weeklyLimitCents: 300, usedCents: 290 })
+    const rolled = rolledUsage(firstWeek, at + 1000)!
+    expect(rolled).toMatchObject({ weeklyLimitCents: 100, usedCents: 0 })
+    expect(balanceForUsage(rolled)).toBe(100)
+    const creator = { ...free, plan: 'creator' as const, weeklyLimitCents: 375, usedCents: 375, extraCents: 0 }
+    expect(rolledUsage(creator, at + 1000)).toMatchObject({ weeklyLimitCents: 375, usedCents: 0 })
+  })
+
   it('never blocks staff', () => {
     const staff = { ...free, isStaff: true, extraCents: 0 }
     expect(balanceForUsage(staff)).toBe(STAFF_UNLIMITED_BALANCE)

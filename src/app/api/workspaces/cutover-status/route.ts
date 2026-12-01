@@ -29,8 +29,10 @@ export async function GET() {
     uid: user.id,
   })
   if (rpcErr) {
+    // ENG-2488 — the RPC's own message goes to the log, not the reply.
+    console.error('[cutover-status] is_staff failed:', rpcErr.message ?? 'is_staff RPC failed')
     return NextResponse.json(
-      { error: 'staff_check_failed', detail: rpcErr.message ?? 'is_staff RPC failed' },
+      { error: 'staff_check_failed', detail: 'The staff check could not run. Please try again.' },
       { status: 500 },
     )
   }

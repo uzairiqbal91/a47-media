@@ -125,6 +125,10 @@ export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'
     case 'provider_error':
       return submitted === 'unknown' ? { kind: 'observe' } : { kind: 'failed', code: FAILURE_REASONS.publishFailed }
     case 'media_error':
+    // ENG-2492 — the same two outcomes the send used to report as `media_error`, now named before anything
+    // is claimed. The slot treats them as it always has.
+    case 'media_not_own':
+    case 'media_unverified':
       return { kind: 'failed', code: FAILURE_REASONS.publishFailed }
     case 'qa_gate':
       return { kind: 'failed', code: FAILURE_REASONS.carouselQa }

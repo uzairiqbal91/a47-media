@@ -137,7 +137,7 @@ import {
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
-import { checkClaims } from '@/lib/content/claim-check'
+import { checkClaimsOnce, type ClaimCheckCache } from '@/lib/content/claim-check-cache'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 import { isStyledVideoContent, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
@@ -218,6 +218,10 @@ export type PublishRefusalCode =
   | 'scheduled_in_plan'
   | 'provider_error'
   | 'media_error'
+  /** ENG-2492 — a picture of another run, refused before anything is claimed. */
+  | 'media_not_own'
+  /** ENG-2492 — the pictures' owner could not be read: try again. Never a pass. */
+  | 'media_unverified'
 
 /** Which gate refused, for logs and for the plan row's `held_reason`. */
 export type PublishRefusalGateName =
@@ -235,6 +239,7 @@ export type PublishRefusalGateName =
   | 'concurrency'
   | 'schedule'
   | 'provider'
+  | 'media'
 
 export interface PublishRefusalDetail {
   code: PublishRefusalCode
@@ -251,6 +256,8 @@ export interface PublishHeadlessSuccess {
   /** The PROVIDER's post id — what the webhook and the poll cron correlate on. */
   externalId: string
   sourcesOmitted: boolean
+  /** ENG-2489 — this call wrote the `approveAs` approval. The caller undoes it on a refusal. */
+  approvalStamped?: boolean
 }
 
 export interface PublishHeadlessFailure {
@@ -272,6 +279,8 @@ export interface PublishHeadlessFailure {
    * of it that can drift.
    */
   actorFailure?: Exclude<WorkspaceActorResult, { ok: true }>
+  /** ENG-2489 — this call wrote the `approveAs` approval before refusing. The caller undoes it. */
+  approvalStamped?: boolean
 }
 
 export type PublishHeadlessResult = PublishHeadlessSuccess | PublishHeadlessFailure
@@ -323,6 +332,18 @@ export interface PublishHeadlessInput {
    * piece carrying an AI likeness of a real person is refused: a person posts it from A47 after looking at it.
    */
   machineActor?: boolean
+  /**
+   * ENG-2489 — post_it: this person's post IS the approval of a draft or waiting piece. The checks run as
+   * if it were approved, and the approval is written only once every check before the compliance
+   * chokepoint has passed (a compare-and-swap from draft / pending_review, so a reject in between wins).
+   * `approvalStamped` on the result says it was written, so the caller can undo it on a later refusal.
+   */
+  approveAs?: string
+  /**
+   * ENG-2490 — the claim verdicts of this whole request (one per piece, whatever the platform). The agent
+   * passes one cache to every platform's call, so the paid judge runs once per post. Server-made only.
+   */
+  claimCache?: ClaimCheckCache
   reason: PublishReason
 }
 
@@ -391,6 +412,8 @@ export interface PreparedPublish {
   postRowId: string | null
   /** `runs.publisher_id` for this output. Studio files must live under this folder. */
   publisherId: string | null
+  /** ENG-2489 — the `approveAs` approval was written by this call. */
+  approvalStamped?: boolean
 }
 
 export type PreparePublishResult = PreparedPublish | PublishHeadlessFailure
@@ -521,6 +544,170 @@ async function personApproval(service: SupabaseClient, contentOutputId: string):
     .maybeSingle()
   const reviewed = data as { review_status?: string | null; reviewed_by?: string | null; reviewed_at?: string | null } | null
   return reviewed?.review_status === 'approved' && reviewed.reviewed_by ? { reviewedAt: reviewed.reviewed_at ?? null } : null
+}
+
+export interface ContentGateOptions {
+  /** An API key or machine caller. Its approval proves no person looked (ENG-2231). */
+  machineActor: boolean
+  /** Set only for an unattended routine publish, whose slide-check holds wait for a person. */
+  routine: { isGraphic: boolean } | null
+}
+
+export type ContentGateResult =
+  | { ok: true; exemptedAsRegulated: boolean }
+  | PublishHeadlessFailure
+
+/** The checks behind {@link checkContentGates} and {@link listContentGateBlockers}: one list, two readers. */
+async function evaluateContentGates(
+  service: SupabaseClient,
+  output: ContentOutputDetails,
+  options: ContentGateOptions,
+  /** false: stop at the first refusal (a publish). true: collect every one (ENG-2491, the v1 read). */
+  all: boolean,
+): Promise<{ failures: PublishHeadlessFailure[]; exemptedAsRegulated: boolean }> {
+  const failures: PublishHeadlessFailure[] = []
+  /** Records a refusal; true when the caller should stop here. */
+  const fail = (failure: PublishHeadlessFailure): boolean => {
+    failures.push(failure)
+    return !all
+  }
+  // ─── The editorial approval gate ───
+  // Client-workspace content only, keyed on server state.
+  //
+  // ORDER CHANGED, deliberately (ENG-536). `/api/social/post` used to run the source 422 FIRST, so
+  // that a piece failing both told the operator the more actionable thing. That ordering became
+  // untenable the moment the claim check joined this stack: `checkClaims` is a PAID, uncached,
+  // fail-closed LLM judge, so a draft or an explicitly REJECTED piece was buying a judge call and
+  // writing a `publish_refusals` row before the free, purely server-state gate that was always
+  // going to refuse it. This is now the order `/api/content-feed/[id]/publish` runs — approval →
+  // carousel QA → sources → claim check — which is also the answer to "why do the two publish
+  // surfaces disagree", i.e. they no longer do.
+  const approval = await blockedByApprovalGate(output, (wsId) => isRegulatedWorkspace(service, wsId))
+  const done = () => ({ failures, exemptedAsRegulated: approval.exemptedAsRegulated })
+  if (approval.blocked) {
+    if (fail(refuse('approval_gate', 'approval', approval.blocked, {
+      status: 400,
+      body: { error: approval.blocked, code: 'not_approved' },
+    }))) return done()
+  }
+
+  // ENG-635 — Today stop (or any cancelled plan row) must refuse a still-plan-stamped approval.
+  // Beside the gate, not inside it: workspace-id / regulated rules stay untouched.
+  const cancelled = await blockedByCancelledPlanItem(service, output.id)
+  if (cancelled) {
+    if (fail(refuse('approval_gate', 'approval', cancelled, {
+      status: 400,
+      body: { error: cancelled, code: 'cancelled_plan' },
+    }))) return done()
+  }
+
+  // ─── ENG-859 — an article's pictures are made after it is saved ───
+  // Publishing now would ship it without the cover and in-body pictures that are about to land.
+  const picturesWait = articlePicturesRefusal(output.hero_image, 'publish')
+  if (picturesWait && fail(refuse('pictures_pending', 'pictures', picturesWait, {
+    status: 409,
+    body: { error: picturesWait, code: ARTICLE_PICTURES_PENDING_CODE },
+  }))) return done()
+
+  // ─── The ENG-197 carousel QA gate ───
+  // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. The content-feed
+  // publish and review routes have always enforced this; `/api/social/post` never did, so a
+  // carousel with unrendered or failed slides could reach a live account through it. Applied here
+  // means every publisher agrees, which is the whole reason there is one publisher.
+  if (carouselRequiresQaEvidence(output.carousel_copy)) {
+    const qa = readCarouselQaFromCarouselCopy(output.carousel_copy)
+    if (!qa || carouselQaHasHardBlocker(qa)) {
+      const message = !qa
+        ? 'Render and verify every carousel slide before publishing.'
+        : 'This carousel has copy or render failures that must be fixed before publishing.'
+      if (fail(refuse('qa_gate', 'carousel_qa', message, {
+        status: 422,
+        body: {
+          error: message,
+          code: !qa ? 'carousel_qa_required' : 'carousel_qa_blocked',
+          reasons: qa?.reasonCodes ?? ['qa_snapshot_unavailable'],
+        },
+      }))) return done()
+      // Collecting every refusal: the slide checks below need a usable QA snapshot.
+      return done()
+    }
+
+    // ─── ENG-2231 — an API key never posts an AI likeness of a real person, nor (ENG-2385) a portrait on an event slide ───
+    // The key can approve a piece itself, so its approval proves no person looked: refused outright.
+    const personCheck = options.machineActor ? PERSON_CHECK_CODES.find((code) => qa.reasonCodes.includes(code)) : undefined
+    if (personCheck !== undefined) {
+      const held = personCheck === NAMED_PERSON_PORTRAIT
+        ? HELD_REASONS.portraitNotEventPhoto
+        : personCheck === PERSON_NAMED_BY_SHORT_NAME ? HELD_REASONS.shortNameNeedsCheck
+          : personCheck === NAMED_PERSON_PAGE_PORTRAIT ? HELD_REASONS.pagePortraitNeedsCheck : HELD_REASONS.paintedPersonNeedsReview
+      const shows = PERSON_CHECK_SHOWS[personCheck]
+      const message = `This post shows ${shows}. A person must check it and post it from A47.`
+      if (fail(refuse(held, 'carousel_qa', message, {
+        status: 409,
+        body: { error: message, code: held, reasons: qa.reasonCodes },
+      }))) return done()
+    }
+
+    // ─── An unattended routine publish holds a carousel whose slide check wants a person ───
+    // ENG-615: a refused slide drawn with the brand template is not a hard QA blocker — the piece
+    // is shippable — but the routine confirmed the STORY at 08:30, before the piece was made, so
+    // nobody has seen it. ENG-712 / ENG-889 add words near the edge and the painted-slide codes.
+    // An operator (or an agent tool) is acting deliberately on the piece in front of them and is
+    // not gated. ENG-1005: each refuses with its own code (`ROUTINE_SLIDE_REVIEW_HOLDS`), which the
+    // sweep writes onto the plan row, so Today names the real problem.
+    const routine = options.routine
+    if (routine) {
+      const review = ROUTINE_SLIDE_REVIEW_HOLDS.find(
+        (hold) => (!hold.carouselOnly || !routine.isGraphic) && qa.reasonCodes.includes(hold.qaCode),
+      )
+      // ENG-1712 — a person who looked at the slides and approved the piece has done the review.
+      if (review && !(await approvedByPerson(service, output.id))) {
+        if (fail(refuse(review.hold, 'carousel_qa', review.message, {
+          status: 409,
+          body: { error: review.message, code: review.hold, reasons: qa.reasonCodes },
+        }))) return done()
+      }
+    }
+  }
+
+  return done()
+}
+
+/**
+ * ENG-2486 — the free, server-state content checks every publisher runs, in this order: editorial
+ * approval, a cancelled plan item, an article's pictures still being made, and the carousel QA gate.
+ * Shared by `preparePublish` and the WordPress route so the two can no longer disagree.
+ *
+ * Run it before any paid check (the claim judge) and before the compliance chokepoint, whose
+ * `beginPublishing` would strand a refused regulated piece in `publishing`. Every input is read
+ * from the persisted row, never from the request. `exemptedAsRegulated` must be checked against the
+ * compliance guard's `clearance.regulated` after `assertPublishAllowed`: when they diverge, neither
+ * gate approved the piece.
+ */
+export async function checkContentGates(
+  service: SupabaseClient,
+  output: ContentOutputDetails,
+  options: ContentGateOptions,
+): Promise<ContentGateResult> {
+  const { failures, exemptedAsRegulated } = await evaluateContentGates(service, output, options, false)
+  return failures[0] ?? { ok: true, exemptedAsRegulated }
+}
+
+/**
+ * ENG-2491 — every content check this piece fails, as the code each refusal carries (`not_approved`,
+ * `cancelled_plan`, `pictures_pending`, `carousel_qa_required`, …), from the SAME checks a publish runs.
+ * For a read that reports blockers rather than refusing. Free: no paid call.
+ */
+export async function listContentGateBlockers(
+  service: SupabaseClient,
+  output: ContentOutputDetails,
+  options: ContentGateOptions,
+): Promise<string[]> {
+  const { failures } = await evaluateContentGates(service, output, options, true)
+  return failures.map((failure) => {
+    const code = failure.http?.body.code
+    return typeof code === 'string' ? code : failure.refusal.code
+  })
 }
 
 export async function preparePublish(
@@ -737,107 +924,18 @@ export async function preparePublish(
     }
   }
 
-  // ─── The editorial approval gate ───
-  // Client-workspace content only, keyed on server state.
-  //
-  // ORDER CHANGED, deliberately (ENG-536). `/api/social/post` used to run the source 422 FIRST, so
-  // that a piece failing both told the operator the more actionable thing. That ordering became
-  // untenable the moment the claim check joined this stack: `checkClaims` is a PAID, uncached,
-  // fail-closed LLM judge, so a draft or an explicitly REJECTED piece was buying a judge call and
-  // writing a `publish_refusals` row before the free, purely server-state gate that was always
-  // going to refuse it. This is now the order `/api/content-feed/[id]/publish` runs — approval →
-  // carousel QA → sources → claim check — which is also the answer to "why do the two publish
-  // surfaces disagree", i.e. they no longer do.
-  //
-  // Still BEFORE the compliance chokepoint, whose `beginPublishing` would otherwise strand a
-  // refused regulated piece in the `publishing` state.
-  const approval = await blockedByApprovalGate(output, (wsId) => isRegulatedWorkspace(service, wsId))
-  if (approval.blocked) {
-    return refuse('approval_gate', 'approval', approval.blocked, {
-      status: 400,
-      body: { error: approval.blocked },
-    })
-  }
-
-  // ENG-635 — Today stop (or any cancelled plan row) must refuse a still-plan-stamped approval.
-  // Beside the gate, not inside it: workspace-id / regulated rules stay untouched.
-  const cancelled = await blockedByCancelledPlanItem(service, contentOutputId)
-  if (cancelled) {
-    return refuse('approval_gate', 'approval', cancelled, {
-      status: 400,
-      body: { error: cancelled },
-    })
-  }
-
-  // ─── ENG-859 — an article's pictures are made after it is saved ───
-  // Publishing now would ship it without the cover and in-body pictures that are about to land.
-  // Free and server-state only, so it sits with the other cheap gates, before any paid check.
-  const picturesWait = articlePicturesRefusal(output.hero_image, 'publish')
-  if (picturesWait) {
-    return refuse('pictures_pending', 'pictures', picturesWait, {
-      status: 409,
-      body: { error: picturesWait, code: ARTICLE_PICTURES_PENDING_CODE },
-    })
-  }
-
-  // ─── The ENG-197 carousel QA gate ───
-  // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. The content-feed
-  // publish and review routes have always enforced this; `/api/social/post` never did, so a
-  // carousel with unrendered or failed slides could reach a live account through it. Applied here
-  // means every publisher agrees, which is the whole reason there is one publisher.
-  if (carouselRequiresQaEvidence(output.carousel_copy)) {
-    const qa = readCarouselQaFromCarouselCopy(output.carousel_copy)
-    if (!qa || carouselQaHasHardBlocker(qa)) {
-      const message = !qa
-        ? 'Render and verify every carousel slide before publishing.'
-        : 'This carousel has copy or render failures that must be fixed before publishing.'
-      return refuse('qa_gate', 'carousel_qa', message, {
-        status: 422,
-        body: {
-          error: message,
-          code: !qa ? 'carousel_qa_required' : 'carousel_qa_blocked',
-          reasons: qa?.reasonCodes ?? ['qa_snapshot_unavailable'],
-        },
-      })
-    }
-
-    // ─── ENG-2231 — an API key never posts an AI likeness of a real person, nor (ENG-2385) a portrait on an event slide ───
-    // The key can approve a piece itself, so its approval proves no person looked: refused outright.
-    const personCheck = input.machineActor === true ? PERSON_CHECK_CODES.find((code) => qa.reasonCodes.includes(code)) : undefined
-    if (personCheck !== undefined) {
-      const held = personCheck === NAMED_PERSON_PORTRAIT
-        ? HELD_REASONS.portraitNotEventPhoto
-        : personCheck === PERSON_NAMED_BY_SHORT_NAME ? HELD_REASONS.shortNameNeedsCheck
-          : personCheck === NAMED_PERSON_PAGE_PORTRAIT ? HELD_REASONS.pagePortraitNeedsCheck : HELD_REASONS.paintedPersonNeedsReview
-      const shows = PERSON_CHECK_SHOWS[personCheck]
-      const message = `This post shows ${shows}. A person must check it and post it from A47.`
-      return refuse(held, 'carousel_qa', message, {
-        status: 409,
-        body: { error: message, code: held, reasons: qa.reasonCodes },
-      })
-    }
-
-    // ─── An unattended routine publish holds a carousel whose slide check wants a person ───
-    // ENG-615: a refused slide drawn with the brand template is not a hard QA blocker — the piece
-    // is shippable — but the routine confirmed the STORY at 08:30, before the piece was made, so
-    // nobody has seen it. ENG-712 / ENG-889 add words near the edge and the painted-slide codes.
-    // An operator (or an agent tool) is acting deliberately on the piece in front of them and is
-    // not gated. ENG-1005: each refuses with its own code (`ROUTINE_SLIDE_REVIEW_HOLDS`), which the
-    // sweep writes onto the plan row, so Today names the real problem.
-    if (input.reason.kind === 'daily_routine') {
-      const isGraphic = formatSpec?.spec_name === GRAPHIC_SPEC_NAME
-      const review = ROUTINE_SLIDE_REVIEW_HOLDS.find(
-        (hold) => (!hold.carouselOnly || !isGraphic) && qa.reasonCodes.includes(hold.qaCode),
-      )
-      // ENG-1712 — a person who looked at the slides and approved the piece has done the review.
-      if (review && !(await approvedByPerson(service, contentOutputId))) {
-        return refuse(review.hold, 'carousel_qa', review.message, {
-          status: 409,
-          body: { error: review.message, code: review.hold, reasons: qa.reasonCodes },
-        })
-      }
-    }
-  }
+  // ─── The free content checks: approval, cancelled plan, pictures, carousel QA (ENG-2486) ───
+  // Shared with the WordPress route through `checkContentGates`. Here, before any paid check and
+  // before the compliance chokepoint, for the reasons given on that function.
+  // ENG-2489 — post_it's post is the approval of a draft or waiting piece: checked as approved, written later.
+  const approveAs = input.approveAs && ['draft', 'pending_review'].includes(output.review_status ?? '')
+    ? input.approveAs
+    : null
+  const gates = await checkContentGates(service, approveAs ? { ...output, review_status: 'approved' } : output, {
+    machineActor: input.machineActor === true,
+    routine: input.reason.kind === 'daily_routine' ? { isGraphic: formatSpec?.spec_name === GRAPHIC_SPEC_NAME } : null,
+  })
+  if (!gates.ok) return gates
 
   // ─── The caption that will actually ship ───
   // ENG-1225 — a slideshow saved with only its headline as its caption posts with its carousel's.
@@ -943,6 +1041,14 @@ export async function preparePublish(
     })
   }
 
+  // ─── ENG-2492 — the pictures are the piece's own, before anything is claimed ───
+  // The same run-ownership the send checks, asked here: before the paid claim judge, the compliance
+  // chokepoint (a refusal after `beginPublishing` strands a regulated piece) and the upload claim. After
+  // the caption and source gates, so a piece the routine HOLDS for a person (a blank in its caption) is
+  // still held, never turned into a failure by this check.
+  const mediaRefusal = await mediaOwnershipRefusal(service, output, eligible.postType, chosenSlide.index, runPublisherId)
+  if (mediaRefusal) return mediaRefusal
+
   // ─── The publish-time claim check (ENG-171 / U8) ───
   //
   // WHAT IT JUDGES, precisely, because it is not the same string as what ships: the piece's STORED
@@ -969,7 +1075,7 @@ export async function preparePublish(
   // kill switch is the documented lever for an outage.
   const resolvedBody = resolveArticleBody((output as { content?: unknown }).content)
   if (resolvedBody) {
-    const claim = await checkClaims({
+    const claim = await checkClaimsOnce(input.claimCache, {
       body: resolvedBody.body,
       sources: output.sources,
       contentClass: output.content_class,
@@ -1077,6 +1183,38 @@ export async function preparePublish(
     }
   }
 
+  // ─── ENG-2489 — write post_it's approval, now that every check above has passed ───
+  // Before the compliance chokepoint, never after it: a refusal after `beginPublishing` strands a regulated
+  // piece in `publishing`. A compare-and-swap from draft / pending_review, so a person who rejected (or
+  // took back) the piece while the checks ran wins. Someone else's approval in between is still an approval.
+  let approvalStamped = false
+  if (approveAs) {
+    const { data: stamped, error: stampError } = await service
+      .from('content_outputs')
+      .update({ review_status: 'approved', reviewed_by: approveAs, reviewed_at: new Date().toISOString() })
+      .eq('id', contentOutputId)
+      .in('review_status', ['draft', 'pending_review'])
+      .select('id')
+      .maybeSingle()
+    if (stampError) throw new Error(stampError.message)
+    if (stamped) {
+      approvalStamped = true
+    } else {
+      const { data: nowRow, error: nowError } = await service.from('content_outputs').select('review_status').eq('id', contentOutputId).maybeSingle()
+      if (nowError) throw new Error(nowError.message)
+      const nowStatus = (nowRow as { review_status?: string | null } | null)?.review_status ?? null
+      if (nowStatus !== 'approved' && nowStatus !== 'published') {
+        return refuse('approval_gate', 'approval', APPROVAL_CHANGED_MESSAGE, {
+          status: 409,
+          body: { error: APPROVAL_CHANGED_MESSAGE, code: 'approval_changed' },
+        })
+      }
+    }
+  }
+  /** A refusal after the approval was written says so, so the caller can undo it. */
+  const refuseAfterStamp = (failure: PublishHeadlessFailure): PublishHeadlessFailure =>
+    approvalStamped ? { ...failure, approvalStamped: true } : failure
+
   // ─── The compliance chokepoint ───
   // A regulated piece without a valid independent approval, an unchanged artifact and a fresh
   // ruleset is REFUSED here. The unattended caller records it as held; nothing bypasses it.
@@ -1093,10 +1231,10 @@ export async function preparePublish(
     const mapped = publishBlockedToHttp(e)
     if (mapped) {
       // The guard's own reason is preserved verbatim — it names which compliance rule refused.
-      return refuse('compliance_blocked', 'compliance', mapped.body.error, {
+      return refuseAfterStamp(refuse('compliance_blocked', 'compliance', mapped.body.error, {
         status: mapped.status,
         body: mapped.body as unknown as Record<string, unknown>,
-      })
+      }))
     }
     throw e
   }
@@ -1104,15 +1242,15 @@ export async function preparePublish(
   // Fail closed when the approval gate exempted this piece as regulated but the compliance guard
   // does not treat it as regulated: the two resolve the workspace from different columns, so a
   // divergence would pass a piece neither gate approved.
-  if (approval.exemptedAsRegulated && !clearance.regulated) {
+  if (gates.exemptedAsRegulated && !clearance.regulated) {
     console.error(
       '[publish-headless] Approval gate exempted a piece the compliance guard does not treat as regulated',
       { contentOutputId, workspaceId: gatedWorkspaceId },
     )
-    return refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
+    return refuseAfterStamp(refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
       status: 400,
       body: { error: APPROVAL_REQUIRED_MESSAGE },
-    })
+    }))
   }
 
   // ─── Claim the `uploading` slot ───
@@ -1128,12 +1266,12 @@ export async function preparePublish(
     payload: input.payload ?? undefined,
   })
   if (!claimed) {
-    return refuse(
+    return refuseAfterStamp(refuse(
       'already_in_flight',
       'concurrency',
       'A post is already in progress for this platform',
       { status: 409, body: { error: 'A post is already in progress for this platform' } },
-    )
+    ))
   }
 
   // ENG-1862 — the approval read above was taken before the claim judge (a model call, seconds long).
@@ -1160,17 +1298,17 @@ export async function preparePublish(
     const nowStatus = fresh?.review_status ?? null
     if (!clearance.regulated && nowStatus !== 'approved' && nowStatus !== 'published') {
       await giveUpSlot('Its approval was taken back before it was sent, so nothing was posted.')
-      return refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
+      return refuseAfterStamp(refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
         status: 400,
         body: { error: APPROVAL_REQUIRED_MESSAGE },
-      })
+      }))
     }
     if (savedCarouselCaption !== null && fresh && carouselCopyCaption(fresh.carousel_copy) !== savedCarouselCaption) {
       await giveUpSlot(CAPTION_CHANGED_MESSAGE)
-      return refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
+      return refuseAfterStamp(refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
         status: 409,
         body: { error: CAPTION_CHANGED_MESSAGE, code: 'caption_changed' },
-      })
+      }))
     }
   }
 
@@ -1209,6 +1347,7 @@ export async function preparePublish(
     pfmAccountId: connection.postforme_account_id as string,
     postRowId: (claimedRow as { id?: string } | null)?.id ?? null,
     publisherId: runPublisherId,
+    approvalStamped,
   }
 }
 
@@ -1453,7 +1592,8 @@ export async function publishContentOutputHeadless(
 ): Promise<PublishHeadlessResult> {
   const prepared = await preparePublish(service, input)
   if (!prepared.ok) return prepared
-  return submitPublish(prepared)
+  const result = await submitPublish(prepared)
+  return prepared.approvalStamped ? { ...result, approvalStamped: true } : result
 }
 
 // ─── Helpers ─────────────────────────────────────────────────
@@ -1467,6 +1607,9 @@ type PlannedMedia = {
 }
 
 const MEDIA_PATH_ERROR = 'Cannot prepare media: storage path is missing'
+/** The WordPress route's sentence for the same problem (`piecePictureDenial`). */
+const MEDIA_NOT_OWN_MESSAGE = 'A picture on this content is not its own, so it was not posted.'
+const MEDIA_UNREADABLE_MESSAGE = 'We could not check these pictures just now. Please try again in a moment.'
 
 function folderRunIds(urls: readonly string[]): string[] {
   const ids: string[] = []
@@ -1477,31 +1620,34 @@ function folderRunIds(urls: readonly string[]): string[] {
   return ids
 }
 
+type RunOwnership =
+  | { ok: true; allowed: ReadonlySet<string> }
+  | { ok: false; problem: 'foreign' | 'unreadable' }
+
 /**
- * One read of every slide and hero run in the post. A folder is allowed when
- * that run's publisher_id is the output's publisher. A required folder with no
- * such row is refused before anything is signed.
+ * One read of every slide and hero run in the post. A folder is allowed when that run's publisher_id is the
+ * output's publisher. A required folder with no such row is `foreign`; a read that failed is `unreadable`.
+ * ENG-2492 — `preparePublish` asks this before anything is claimed; the send asks it again.
  */
-async function publisherMatchedRunIds(
+async function runOwnership(
   service: SupabaseClient | undefined,
   publisherId: string | null | undefined,
   requiredUrls: readonly string[],
   optionalUrls: readonly string[],
-): Promise<ReadonlySet<string>> {
+): Promise<RunOwnership> {
   const required = folderRunIds(requiredUrls)
   const optional = folderRunIds(optionalUrls).filter((id) => !required.includes(id))
   const ids = [...required, ...optional]
-  if (ids.length === 0) return new Set()
+  if (ids.length === 0) return { ok: true, allowed: new Set() }
   if (!service || typeof publisherId !== 'string') {
-    if (required.length > 0) throw new Error(MEDIA_PATH_ERROR)
-    return new Set()
+    return required.length > 0 ? { ok: false, problem: 'foreign' } : { ok: true, allowed: new Set() }
   }
 
   const { data, error } = await service
     .from('runs')
     .select('id, publisher_id')
     .in('id', ids)
-  if (error) throw new Error(MEDIA_PATH_ERROR)
+  if (error) return { ok: false, problem: 'unreadable' }
 
   const rows = (data ?? []) as Array<{ id?: unknown; publisher_id?: unknown }>
   const allowed = new Set<string>()
@@ -1511,9 +1657,58 @@ async function publisherMatchedRunIds(
       allowed.add(id)
       continue
     }
-    if (required.includes(id)) throw new Error(MEDIA_PATH_ERROR)
+    if (required.includes(id)) return { ok: false, problem: 'foreign' }
   }
-  return allowed
+  return { ok: true, allowed }
+}
+
+/** The send's form: refused with the media error, as it always has been. */
+async function publisherMatchedRunIds(
+  service: SupabaseClient | undefined,
+  publisherId: string | null | undefined,
+  requiredUrls: readonly string[],
+  optionalUrls: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const owned = await runOwnership(service, publisherId, requiredUrls, optionalUrls)
+  if (!owned.ok) throw new Error(MEDIA_PATH_ERROR)
+  return owned.allowed
+}
+
+/**
+ * ENG-2492 — the same ownership the send checks, asked before anything is claimed or moved to publishing, so
+ * a picture that is not the piece's own is refused with its own reason instead of a `media_error` halfway
+ * through. A plan the media planner itself cannot make is left to the send, which reports it as before.
+ */
+async function mediaOwnershipRefusal(
+  service: SupabaseClient,
+  output: ContentOutputDetails,
+  postType: PostType,
+  slideIndex: number | null,
+  publisherId: string | null,
+): Promise<PublishHeadlessFailure | null> {
+  let planned: PlannedMedia[]
+  try {
+    planned = planPublishMedia(output, postType, slideIndex)
+  } catch {
+    return null
+  }
+  const owned = await runOwnership(
+    service,
+    publisherId,
+    planned.map((item) => item.url),
+    planned.flatMap((item) => (item.optionalThumbnail && item.thumbnail_url ? [item.thumbnail_url] : [])),
+  )
+  if (owned.ok) return null
+  if (owned.problem === 'unreadable') {
+    return refuse('media_unverified', 'media', MEDIA_UNREADABLE_MESSAGE, {
+      status: 503,
+      body: { error: MEDIA_UNREADABLE_MESSAGE, code: 'media_unverified' },
+    })
+  }
+  return refuse('media_not_own', 'media', MEDIA_NOT_OWN_MESSAGE, {
+    status: 422,
+    body: { error: MEDIA_NOT_OWN_MESSAGE, code: 'media_not_own' },
+  })
 }
 
 function planPublishMedia(
@@ -1622,6 +1817,7 @@ export async function resolveMedia(
 }
 
 const CAPTION_CHANGED_MESSAGE = 'The caption changed before this was sent, so nothing was posted. Check the new caption, then post again.'
+const APPROVAL_CHANGED_MESSAGE = 'Its review status changed while this was being posted, so nothing was posted. Check the post, then post again.'
 
 /** `carousel_copy.caption` as stored; '' when there is none. */
 function carouselCopyCaption(copy: unknown): string {

@@ -3,9 +3,14 @@
  *
  * usage_take / usage_give_back are the only functions that move usage; every credit RPC is
  * rewritten onto them. These tests pin their semantics against the real schema.
+ *
+ * Free has two weeks (ENG-2254, 20261122_03): a new account's FIRST window is 300 cents, and from
+ * its first reset every week is the normal 100. Tests about how usage moves between buckets seed
+ * `week: 'normal'` (the first week ended through the real reset, see `endFirstFreeWeek`); tests
+ * about the allowance itself cover both weeks explicitly.
  */
 import { afterAll, describe, expect, it } from 'vitest'
-import { asAdmin, asRole, closePool, seedUser } from './db'
+import { asAdmin, asRole, closePool, endFirstFreeWeek, seedUser } from './db'
 
 afterAll(closePool)
 
@@ -15,6 +20,8 @@ async function seedPublisher(opts: {
   isStaff?: boolean
   unlimitedUsage?: boolean
   plan?: 'none' | 'free' | 'creator' | 'editor' | 'producer' | 'publisher'
+  /** 'normal': a confirmed free account whose $3 first week has already ended ($1 week, 0 used). */
+  week?: 'normal'
 } = {}): Promise<string> {
   return asAdmin(async (db) => {
     const id = await seedUser(db, { isStaff: opts.isStaff, unlimitedUsage: opts.unlimitedUsage })
@@ -27,8 +34,19 @@ async function seedPublisher(opts: {
         [id, opts.plan],
       )
     }
+    if (opts.week === 'normal') await endFirstFreeWeek(db, id)
     return id
   })
+}
+
+/** Backdate an account's start so its first window is over (an "existing" account). */
+async function ageAccount(publisherId: string): Promise<void> {
+  await asAdmin((db) => db.query(
+    `UPDATE usage_allowances
+        SET anchor_at = now() - interval '8 days', period_start = now() - interval '8 days'
+      WHERE publisher_id = $1`,
+    [publisherId],
+  ))
 }
 
 async function state(publisherId: string) {
@@ -68,12 +86,21 @@ describe('usage allowance rows', () => {
     expect(await state(id)).toMatchObject({ extra: 5, used_cents: 0 })
   })
 
-  it('verification unlocks a free allowance once without resetting spent usage', async () => {
+  it('verification in the first week unlocks the $3 first week once without resetting spent usage', async () => {
     const id = await seedPublisher()
     expect(await call('SELECT usage_take($1, 1)', [id])).toBe(-2)
     await asAdmin((db) => db.query('UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1', [id]))
-    expect(await call('SELECT usage_take($1, 25)', [id])).toBe(75)
+    expect(await call('SELECT usage_take($1, 25)', [id])).toBe(275)
     await call('SELECT (ensure_usage_allowance($1)).plan', [id])
+    expect(await state(id)).toMatchObject({ plan: 'free', weekly_limit_cents: 300, used_cents: 25 })
+  })
+
+  it('verification after the first week unlocks only the normal $1 week', async () => {
+    const id = await seedPublisher()
+    expect(await call('SELECT usage_take($1, 1)', [id])).toBe(-2)
+    await ageAccount(id)
+    await asAdmin((db) => db.query('UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1', [id]))
+    expect(await call('SELECT usage_take($1, 25)', [id])).toBe(75)
     expect(await state(id)).toMatchObject({ plan: 'free', weekly_limit_cents: 100, used_cents: 25 })
   })
 
@@ -83,21 +110,67 @@ describe('usage allowance rows', () => {
     expect(await state(id)).toMatchObject({ plan: 'editor', used_cents: 1 })
   })
 
-  it('does not overspend the free allowance under simultaneous charges', async () => {
-    const id = await seedPublisher({ confirmed: true })
-    await call('SELECT (ensure_usage_allowance($1)).plan', [id])
+  it('does not overspend the normal free week under simultaneous charges', async () => {
+    const id = await seedPublisher({ confirmed: true, week: 'normal' })
     const results = await Promise.all([call('SELECT usage_take($1, 60)', [id]), call('SELECT usage_take($1, 60)', [id])])
     expect(results.sort((a, b) => a - b)).toEqual([-2, 40])
     expect(await state(id)).toMatchObject({ used_cents: 60, extra: 0 })
   })
 
-  it('gives a confirmed email the free 100 cents a week and an unconfirmed one nothing', async () => {
+  it('does not overspend the $3 first week under simultaneous charges', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    await call('SELECT (ensure_usage_allowance($1)).plan', [id])
+    const results = await Promise.all([call('SELECT usage_take($1, 160)', [id]), call('SELECT usage_take($1, 160)', [id])])
+    expect(results.sort((a, b) => a - b)).toEqual([-2, 140])
+    expect(await state(id)).toMatchObject({ used_cents: 160, extra: 0 })
+  })
+
+  it('gives a new confirmed email the $3 first week and an unconfirmed one nothing', async () => {
     const confirmed = await seedPublisher({ confirmed: true })
     const unconfirmed = await seedPublisher()
     await call('SELECT (ensure_usage_allowance($1)).plan', [confirmed])
     await call('SELECT (ensure_usage_allowance($1)).plan', [unconfirmed])
-    expect(await state(confirmed)).toMatchObject({ plan: 'free', weekly_limit_cents: 100, used_cents: 0 })
+    expect(await state(confirmed)).toMatchObject({ plan: 'free', weekly_limit_cents: 300, used_cents: 0 })
     expect(await state(unconfirmed)).toMatchObject({ plan: 'none', weekly_limit_cents: 0, used_cents: 0 })
+  })
+
+  it('ends the $3 first week at the first reset: the next week is the normal $1, with no rollover', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    expect(await call('SELECT usage_take($1, 250)', [id])).toBe(50)
+    await asAdmin((db) => db.query(
+      `UPDATE usage_allowances
+          SET anchor_at = now() - interval '7 days 1 hour', period_start = now() - interval '7 days 1 hour'
+        WHERE publisher_id = $1`,
+      [id],
+    ))
+    // ENG-2496: the read-only peek already reports the week it rolls to, before anything rolls it.
+    expect(await call('SELECT usage_remaining($1)', [id])).toBe(100)
+    expect(await call('SELECT usage_take($1, 10)', [id])).toBe(90)
+    expect(await state(id)).toMatchObject({ plan: 'free', weekly_limit_cents: 100, used_cents: 10 })
+    // A later week never goes back to the first-week amount.
+    await asAdmin((db) => db.query(
+      `UPDATE usage_allowances SET period_start = period_start - interval '7 days' WHERE publisher_id = $1`, [id],
+    ))
+    expect(await call('SELECT usage_take($1, 10)', [id])).toBe(90)
+    expect(await state(id)).toMatchObject({ weekly_limit_cents: 100, used_cents: 10 })
+  })
+
+  it('usage_remaining on an ended week reports the limit it rolls to, plus extra, and writes nothing (ENG-2496)', async () => {
+    const free = await seedPublisher({ confirmed: true, extra: 40 })
+    expect(await call('SELECT usage_take($1, 120)', [free])).toBe(220)
+    const paid = await seedPublisher({ confirmed: true, plan: 'creator' })
+    expect(await call('SELECT usage_take($1, 300)', [paid])).toBe(75)
+    for (const id of [free, paid]) {
+      await asAdmin((db) => db.query(
+        `UPDATE usage_allowances
+            SET anchor_at = anchor_at - interval '8 days', period_start = period_start - interval '8 days'
+          WHERE publisher_id = $1`, [id],
+      ))
+    }
+    expect(await call('SELECT usage_remaining($1)', [free])).toBe(140)
+    expect(await state(free)).toMatchObject({ plan: 'free', weekly_limit_cents: 300, used_cents: 120, extra: 40 })
+    expect(await call('SELECT usage_remaining($1)', [paid])).toBe(375)
+    expect(await state(paid)).toMatchObject({ plan: 'creator', weekly_limit_cents: 375, used_cents: 300 })
   })
 
   it('lifts none to free once the email is confirmed and never touches a paid plan', async () => {
@@ -120,7 +193,7 @@ describe('usage allowance rows', () => {
 
 describe('usage_take / usage_give_back', () => {
   it('takes this week first, then extra usage, and reports what is left', async () => {
-    const id = await seedPublisher({ confirmed: true, extra: 50 })
+    const id = await seedPublisher({ confirmed: true, week: 'normal', extra: 50 })
     expect(await call('SELECT usage_take($1, 60)', [id])).toBe(90)
     expect(await state(id)).toMatchObject({ used_cents: 60, extra: 50 })
     expect(await call('SELECT usage_take($1, 60)', [id])).toBe(30)
@@ -128,14 +201,14 @@ describe('usage_take / usage_give_back', () => {
   })
 
   it('returns -2 and changes nothing when there is not enough', async () => {
-    const id = await seedPublisher({ confirmed: true, extra: 5 })
+    const id = await seedPublisher({ confirmed: true, week: 'normal', extra: 5 })
     expect(await call('SELECT usage_take($1, 106)', [id])).toBe(-2)
     expect(await state(id)).toMatchObject({ used_cents: 0, extra: 5 })
     expect(await call('SELECT usage_take($1, 105)', [id])).toBe(0)
   })
 
   it('gives a refund back to the bucket it came from (extra part first, then the week)', async () => {
-    const id = await seedPublisher({ confirmed: true, extra: 50 })
+    const id = await seedPublisher({ confirmed: true, week: 'normal', extra: 50 })
     await call("SELECT usage_take($1, 120, 'dd:split-1')", [id])
     expect(await state(id)).toMatchObject({ used_cents: 100, extra: 30 })
     // 20 came from extra, 100 from the week: a 30-cent refund is 20 to extra + 10 to the week.
@@ -144,7 +217,7 @@ describe('usage_take / usage_give_back', () => {
   })
 
   it('never gives back more than the ref recorded', async () => {
-    const id = await seedPublisher({ confirmed: true })
+    const id = await seedPublisher({ confirmed: true, week: 'normal' })
     await call("SELECT usage_take($1, 40, 'dd:cap-1')", [id])
     expect(await call("SELECT usage_give_back($1, 100, 'dd:cap-1')", [id])).toBe(100)
     expect(await state(id)).toMatchObject({ used_cents: 0, extra: 0 })
@@ -153,13 +226,13 @@ describe('usage_take / usage_give_back', () => {
   })
 
   it('a charge with no record (made before the switch) is refunded to extra usage', async () => {
-    const id = await seedPublisher({ confirmed: true })
+    const id = await seedPublisher({ confirmed: true, week: 'normal' })
     expect(await call("SELECT usage_give_back($1, 15, 'dd:legacy-charge')", [id])).toBe(115)
     expect(await state(id)).toMatchObject({ extra: 15 })
   })
 
   it('rolls the window by whole weeks from the anchor and zeroes used cents (no rollover)', async () => {
-    const id = await seedPublisher({ confirmed: true })
+    const id = await seedPublisher({ confirmed: true, week: 'normal' })
     await call('SELECT usage_take($1, 80)', [id])
     await asAdmin((db) => db.query(
       `UPDATE usage_allowances
@@ -178,7 +251,7 @@ describe('usage_take / usage_give_back', () => {
   })
 
   it('a weekly part refunded after its week ended expires — it never becomes extra usage', async () => {
-    const id = await seedPublisher({ confirmed: true, extra: 10 })
+    const id = await seedPublisher({ confirmed: true, week: 'normal', extra: 10 })
     await call("SELECT usage_take($1, 105, 'mr:queued-before-reset')", [id])
     await asAdmin((db) => db.query(
       `UPDATE usage_allowances SET anchor_at = now() - interval '8 days', period_start = now() - interval '8 days'
@@ -235,7 +308,7 @@ describe('usage_take / usage_give_back', () => {
 
 describe('credit RPCs on top of usage', () => {
   it('deduct_credits keeps its dedupe (-1) and raises Insufficient credits', async () => {
-    const id = await seedPublisher({ confirmed: true })
+    const id = await seedPublisher({ confirmed: true, week: 'normal' })
     const dedupe = crypto.randomUUID()
     expect(await call('SELECT deduct_credits($1, 30, $2, NULL, $3)', [id, 'test', dedupe])).toBe(70)
     expect(await call('SELECT deduct_credits($1, 30, $2, NULL, $3)', [id, 'test', dedupe])).toBe(-1)
@@ -262,7 +335,7 @@ describe('credit RPCs on top of usage', () => {
   })
 
   it('refund_usage_difference settles a recorded hold once and never more than it', async () => {
-    const id = await seedPublisher({ confirmed: true })
+    const id = await seedPublisher({ confirmed: true, week: 'normal' })
     const hold = crypto.randomUUID()
     await call('SELECT deduct_credits($1, 40, $2, NULL, $3)', [id, 'flare hold', hold])
     expect(await call('SELECT refund_usage_difference($1, $2, 26, $3)', [id, hold, 'settle'])).toBe(86)
@@ -286,7 +359,7 @@ describe('credit RPCs on top of usage', () => {
   })
 
   it('refund_credits returns a charge to its bucket through the shared ref', async () => {
-    const id = await seedPublisher({ confirmed: true, extra: 100 })
+    const id = await seedPublisher({ confirmed: true, week: 'normal', extra: 100 })
     const mediaRequest = crypto.randomUUID()
     await asAdmin((db) => db.query(
       `INSERT INTO media_generation_requests (id, publisher_id, kind, prompt, settings) VALUES ($1, $2, 'video', 'x', '{}')`,
@@ -299,7 +372,7 @@ describe('credit RPCs on top of usage', () => {
   })
 
   it('add_credits credits a payment once even under two concurrent webhooks', async () => {
-    const id = await seedPublisher({ confirmed: true })
+    const id = await seedPublisher({ confirmed: true, week: 'normal' })
     const payment = `pi_race_${id}`
     const results = await Promise.all([0, 1].map(() => asAdmin((db) =>
       db.query<{ add_credits: number }>('SELECT add_credits($1, 300, $2, $3)', [id, 'pack', payment]),
@@ -309,7 +382,7 @@ describe('credit RPCs on top of usage', () => {
   })
 
   it('add_credits adds extra usage, keeps this week used, and stays idempotent', async () => {
-    const id = await seedPublisher({ confirmed: true })
+    const id = await seedPublisher({ confirmed: true, week: 'normal' })
     await call('SELECT usage_take($1, 100)', [id])
     expect(await call('SELECT add_credits($1, 2000, $2, $3)', [id, 'pack', `pi_${id}`])).toBe(2000)
     expect(await call('SELECT add_credits($1, 2000, $2, $3)', [id, 'pack', `pi_${id}`])).toBe(-1)
@@ -395,7 +468,7 @@ describe('old-credit conversion (usage_convert_old_credits, run by migration 202
 
 describe('unlimited usage is its own switch, not staff (20261014_01/_02)', () => {
   it('blocks and charges a staff member without unlimited usage like anyone else', async () => {
-    const id = await seedPublisher({ isStaff: true, unlimitedUsage: false, confirmed: true, extra: 50 })
+    const id = await seedPublisher({ isStaff: true, unlimitedUsage: false, confirmed: true, week: 'normal', extra: 50 })
     expect(await call('SELECT usage_take($1, 120)', [id])).toBe(30)
     expect(await state(id)).toMatchObject({ plan: 'free', used_cents: 100, extra: 30 })
     expect(await call('SELECT usage_take($1, 31)', [id])).toBe(-2)
@@ -603,14 +676,19 @@ describe('free plan needs a trusted identity (ENG-1362, 20261016_01/_02, 2026102
     expect(await plan(unconfirmed)).toBe('none')
   })
 
-  it('unlocks an existing account as soon as its domain is allowlisted', async () => {
+  it('unlocks an account as soon as its domain is allowlisted: $3 in its first week, $1 after', async () => {
     const domain = `newclient${run}.com`
-    const id = await seedSignup(`editor@${domain}`)
-    expect(await plan(id)).toBe('none')
+    const fresh = await seedSignup(`editor@${domain}`)
+    const older = await seedSignup(`writer@${domain}`)
+    expect(await plan(fresh)).toBe('none')
+    expect(await plan(older)).toBe('none')
+    await ageAccount(older)
     await asAdmin((db) => db.query(`INSERT INTO email_domain_allowlist (domain, note) VALUES ($1, 'test')`, [domain]))
     try {
-      expect(await plan(id)).toBe('free')
-      expect(await state(id)).toMatchObject({ plan: 'free', weekly_limit_cents: 100 })
+      expect(await plan(fresh)).toBe('free')
+      expect(await state(fresh)).toMatchObject({ plan: 'free', weekly_limit_cents: 300 })
+      expect(await plan(older)).toBe('free')
+      expect(await state(older)).toMatchObject({ plan: 'free', weekly_limit_cents: 100 })
     } finally {
       await asAdmin((db) => db.query('DELETE FROM email_domain_allowlist WHERE domain = $1', [domain]))
     }

@@ -253,7 +253,11 @@ export async function GET(request: NextRequest) {
       .in('status', ['pending', 'processing', 'downloading']),
   ])
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) {
+    // ENG-2488 — the database's message stays in the log; the public API answers a plain sentence.
+    console.error('[ai-videos] list read failed:', error.message)
+    return NextResponse.json({ error: 'Could not load your videos. Please try again.' }, { status: 500 })
+  }
 
   let videoRows = (data ?? []) as AiVideoGeneration[]
   videoRows = await withStudioVideoPlayback(await createServiceClient(), user, videoRows)

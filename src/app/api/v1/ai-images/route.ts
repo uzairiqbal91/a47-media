@@ -47,7 +47,7 @@ import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { IMAGE_SIGNED_TTL_SECONDS, studioDurablePointer, studioSignedResponseUrl, studioUrlForVendorFetch, withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
-import { refundImageCredits } from '@/lib/credits/refund-image-credits'
+import { settleMediaJob } from '@/lib/media-job/settle-media-job'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import {
@@ -530,7 +530,6 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
     }
 
     // Fire all API calls in parallel
-    let failedCount = 0
     /**
      * ENG-1644 — a picture someone cancelled. The cancel only STOPS a picture (it returns no usage),
      * and the stranded-row sweep skips cancelled rows, so this request returns its usage, through the
@@ -545,7 +544,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         .eq('id', id)
         .maybeSingle()
       if ((current as { status?: string } | null)?.status === 'cancelled') {
-        await refundImageCredits(client, id, publisherId, creditsPerImage, 'cancelled')
+        await settleMediaJob(client, 'image', { id, publisherId, amount: creditsPerImage, status: 'cancelled' }, { kind: 'failed', reason: 'cancelled' })
       }
       return { id, status: 'cancelled' as const }
     }
@@ -682,9 +681,10 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           if (failedError) {
             console.error(`[AI Images] failed to mark ${row.id} failed:`, failedError.message)
             // ENG-1644 — an errored write is not a cancel. Read the row back: a write that landed
-            // (only its reply was lost) is refunded with the batch below; a cancelled one through its
-            // own refund; one still in flight (or unreadable) is left to the stranded-row sweep,
-            // which refunds it once — counting it here as well would refund it twice.
+            // (only its reply was lost) is refunded below; a cancelled one through its own refund.
+            // One still in flight, or unreadable, may already be `completed` (a delivered picture),
+            // so it is never refunded blindly here: the stranded-row sweep refunds it once it reads
+            // `failed` (ENG-2487).
             const { data: current } = await client
               .from('ai_image_generations')
               .select('status')
@@ -696,7 +696,11 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           } else if (!failedRow) {
             return await cancelledPicture(row.id)
           }
-          failedCount++
+          // ENG-2487 — refunded on its own row, right after it reads failed, not once the whole batch
+          // settles: `refund_image_credits` flips this row's `credits_refunded`, so the sweep (or a
+          // second call) can never refund it again, and a function killed mid-batch has already
+          // returned what it could. A failed GPT picture never settled, so all of its hold comes back.
+          await settleMediaJob(client, 'image', { id: row.id, publisherId, amount: creditsPerImage, status: 'failed' }, { kind: 'failed', reason: 'failed' })
           return { id: row.id, status: 'failed' as const, error_message: errorMessage }
         }
       })
@@ -705,36 +709,6 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
     const imageResults = results.map((r) =>
       r.status === 'fulfilled' ? r.value : { id: 'unknown', status: 'failed' as const, error_message: 'Unexpected error' }
     )
-
-    // Give back the full per-image usage for failed images
-    if (failedCount > 0) {
-      const failedCredits = failedCount * creditsPerImage
-      try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
-        const { error: refundError } = await client.rpc('refund_credits', {
-          p_publisher_id: publisherId,
-          p_amount: failedCredits,
-          p_description: `AI Image refund: ${failedCount} image(s) failed`,
-          p_related_id: null,
-          p_video_gen_id: null,
-          p_media_request_id: mediaRequest.id,
-        })
-        if (refundError) {
-          console.error('[AI Images] Refund for failed images failed:', refundError)
-          await reportRefundFailure(client, {
-            dedupeKey: insertedRows[0].id, // the batch's first row id — stable per request
-            message: `AI Images refund of ${failedCredits} cents for failed images FAILED`,
-            context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCredits, error: refundError.message },
-          })
-        }
-      } catch (err) {
-        console.error('[AI Images] Refund for failed images threw:', err)
-        await reportRefundFailure(client, {
-          dedupeKey: insertedRows[0].id,
-          message: `AI Images refund of ${failedCredits} cents for failed images THREW`,
-          context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCredits, error: err instanceof Error ? err.message : String(err) },
-        })
-      }
-    }
 
     if (autoPlan) {
       const successfulImages = imageResults.filter(image => image.status === 'completed').length

@@ -45,7 +45,8 @@ export async function handleV1WordPressPublish(
         ...(parsed.data.title ? { title: parsed.data.title } : {}),
       }),
     })
-    const result = await executeWordPressPublish(inner, opened.actorId)
+    // A Bearer key, as `/publish/social` treats it: its approval proves no person looked.
+    const result = await executeWordPressPublish(inner, opened.actorId, { machineActor: true })
     if (!result.ok) {
       opened.log(result.status)
       return v1ErrorFromCookie(result)

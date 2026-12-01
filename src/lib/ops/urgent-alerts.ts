@@ -11,6 +11,9 @@
 const URGENT_KINDS: ReadonlySet<string> = new Set([
   'provider_quota_exhausted',
   'refund_failure',
+  // ENG-2487 — a generation settled as unknown, or reported failed after it completed: never refunded
+  // on its own, so a person must check it.
+  'media_outcome_unknown',
   'video_charge_missing',
   'video_queue_ledger_unreadable',
   'billing_dispute',

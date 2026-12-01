@@ -7,7 +7,9 @@
 // it. Song names are never taken from the model's memory: TikTok's own name first, else a lyric the
 // model heard, looked up on the web and marked "AI-found, not confirmed" (ENG-2008 decisions).
 
-export const DEEP_BREAKDOWN_VERSION = 1;
+// v2 (30 Nov): Ken's "Ad Breakdown Fields" doc — basics, hook layers, structure, people, message and
+// persuasion, communities and season, words, brand presence and remake notes.
+export const DEEP_BREAKDOWN_VERSION = 2;
 
 export const AD_KINDS = [
   "how-to", "testimonial", "skit", "storytime", "pov", "problem-solution", "before-after",
@@ -27,6 +29,25 @@ export const LINE_LAYERS = ["spoken", "lyrics", "trend audio"];
 export const LINE_JOBS = ["hook", "problem", "claim", "proof", "offer", "cta", "not relevant"];
 export const LINE_FLAGS = ["price or number", "health or results claim", "famous name"];
 export const REF_TYPES = ["meme", "trend format", "pop culture", "slang", "holiday or season", "other"];
+export const POST_KINDS = ["organic post", "paid ad", "boosted creator post", "unknown"];
+export const DISCLOSURES = ["#ad", "paid partnership label", "none"];
+export const HOOK_LAYERS = ["visual", "spoken", "text", "sound"];
+export const VISUAL_HOOK_TECHNIQUES = ["mid-action", "unexpected action or casting", "striking close-up or texture", "fast motion or zoom", "surprising object or setting", "result shown first"];
+export const SPOKEN_HOOK_TECHNIQUES = ["question", "calling out the audience", "stop doing X", "regret or fear of missing out", "curiosity gap", "shock", "number or list"];
+export const TEXT_HOOK_TECHNIQUES = ["offer or price", "bold claim", "POV caption", "question", "emoji alarm"];
+export const HOOK_PATTERN_IDS = ["H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "none"];
+export const HOOK_PATTERN_LABELS = { H1: "POV moment", H2: "Offer first", H3: "Result first", H4: "Product in hand, mid-sentence", H5: "Bold claim", H6: "Texture open", H7: "Brand tease", H8: "Mid-action", H9: "Problem callout", none: "None of ours" };
+export const STORY_SHAPES = ["problem-agitate-solve", "before-after-bridge", "listicle", "demo", "reveal", "story", "loop"];
+export const CTA_PLACES = ["spoken", "on-screen text", "button", "none"];
+export const ENDINGS = ["loops back to the start", "end card", "cliffhanger", "just stops"];
+export const PEOPLE_ROLES = ["creator", "founder or employee", "expert", "customer", "celebrity or athlete", "street interview", "podcast guest"];
+export const DELIVERIES = ["chatty", "whispering", "fast talk", "deadpan", "shouting", "singing"];
+export const LEVELS = ["low", "medium", "high"];
+export const EYE_CONTACT = ["talks to camera", "looks away", "no face"];
+export const PROOF_KINDS = ["demo", "reviews or ratings", "expert", "results", "comparison", "guarantee"];
+export const EMOTIONAL_TRIGGERS = ["fear of missing out", "humour", "aspiration", "relief", "belonging", "curiosity", "nostalgia"];
+export const BRAND_FEELS = ["native post", "obvious ad"];
+export const MAKE_LEVELS = ["easy", "medium", "hard"];
 
 /** At most this many web searches' worth of questions per ad (one search call answers them all). */
 export const MAX_SEARCH_QUESTIONS = 4;
@@ -43,6 +64,9 @@ Rules:
   - "flags": any of ${LINE_FLAGS.join(", ")}.
 - Never name a song or artist from memory. If you clearly hear sung words, copy one exact sung line into "sound.lyricLine"; otherwise null.
 - "culturalRefs": memes, trend formats ("pov:", "please don't be ugly"), pop culture, slang, holidays and seasons. For each, say what it means and why it works here, and set "needsWebCheck": true when the meaning depends on a recent trend you may not know well.
+- People: describe what is unexpected or relevant about who is on camera and what they do ("a man doing a full skincare routine"). Never label or guess anyone's race or ethnicity.
+- "hook": an ad can hook on any layer or all of them; say which layer does most of the stopping. When the visual hook is strong, say so in whatToKeep even if no line is spoken.
+- "message.riskyClaims" and "remake.risks": health or results claims, numbers, "#1", "clinically proven", music licensing, famous people. They are flagged so our version never copies them.
 - "whatToKeep": the parts a remake must keep to work (the format, a beat-synced reveal, the mood…), as short lines another brand could follow. Never name the advertiser, its brand, product or slogan, and never invent product claims.
 
 JSON shape:
@@ -78,6 +102,25 @@ JSON shape:
     "confidence": n
   },
   "transcript": [{ "startSec": n, "endSec": n, "speaker": "Speaker A", "role": "", "layer": "spoken|lyrics|trend audio", "text": "", "job": "", "flags": [] }],
+  "basics": { "language": "spoken and on-screen language", "kindOfPost": one of ${JSON.stringify(POST_KINDS)}, "series": "one-off, or part of a series or episode", "disclosure": one of ${JSON.stringify(DISCLOSURES)} },
+  "hook": {
+    "visual": "the first image or action that grabs attention", "visualTechniques": [any of ${JSON.stringify(VISUAL_HOOK_TECHNIQUES)}],
+    "spoken": "the first line said, word for word, or null", "spokenTechniques": [any of ${JSON.stringify(SPOKEN_HOOK_TECHNIQUES)}],
+    "text": "the first on-screen text, word for word, or null", "textTechniques": [any of ${JSON.stringify(TEXT_HOOK_TECHNIQUES)}],
+    "sound": "a trend sound, sound effect or music drop in the first seconds, or null",
+    "ourPattern": one of ${JSON.stringify(HOOK_PATTERN_IDS)} (${Object.entries(HOOK_PATTERN_LABELS).filter(([k]) => k !== "none").map(([k, v]) => `${k} ${v}`).join(", ")}),
+    "strongestLayer": one of ${JSON.stringify(HOOK_LAYERS)}, "confidence": n, "why": ""
+  },
+  "structure": { "storyShape": one of ${JSON.stringify(STORY_SHAPES)}, "brandFirstSec": n|null, "cta": { "text": "exact wording or null", "atSec": n|null, "where": one of ${JSON.stringify(CTA_PLACES)} }, "ending": one of ${JSON.stringify(ENDINGS)} },
+  "people": { "count": n, "roles": [any of ${JSON.stringify(PEOPLE_ROLES)}], "delivery": [any of ${JSON.stringify(DELIVERIES)}], "energy": one of ${JSON.stringify(LEVELS)}, "eyeContact": one of ${JSON.stringify(EYE_CONTACT)}, "wardrobeSetting": "", "relatability": "real person|polished talent", "unexpected": "what is unexpected or relevant about who is on camera, or null" },
+  "message": { "promise": "the one thing the viewer gets", "pain": "the problem it targets or the want it feeds", "sellingPoints": [""], "objections": ["doubts it answers"], "proof": [any of ${JSON.stringify(PROOF_KINDS)}], "emotionalTrigger": [any of ${JSON.stringify(EMOTIONAL_TRIGGERS)}], "urgency": "countdown, limited stock, today only, price per day, bundle saving, or null", "riskyClaims": [""], "confidence": n, "why": "" },
+  "communities": ["who it speaks to: BookTok, GymTok, CleanTok, \"that girl\"…"],
+  "season": "Black Friday, back to school, summer, a holiday, or null",
+  "words": { "commentBait": "\"comment X for…\" or a question to the viewer, or null", "onScreenText": "none|light|heavy", "onScreenTextSays": "" },
+  "bRoll": "none|some|most of the ad is cutaway footage rather than the main speaker",
+  "soundOff": "works muted (captions carry it)|needs the sound",
+  "brand": { "feel": one of ${JSON.stringify(BRAND_FEELS)}, "moments": [{ "atSec": n, "what": "brand name, logo or packaging seen" }] },
+  "remake": { "whatToChange": ["claims we can't back up, anything that won't fit our product"], "howHard": one of ${JSON.stringify(MAKE_LEVELS)}, "needs": ["actors, a location, props, special skills"], "risks": [""] },
   "whyItWorks": "2 to 3 sentences",
   "whatToKeep": [""]
 }`;
@@ -119,7 +162,8 @@ const conf = (v) => {
   const n = num(v);
   return n == null ? null : Math.max(0, Math.min(1, n));
 };
-const oneOf = (v, list) => (typeof v === "string" && list.includes(v.trim().toLowerCase()) ? v.trim().toLowerCase() : null);
+// Case-insensitive, returning the list's own spelling ("pov caption" → "POV caption").
+const oneOf = (v, list) => (typeof v === "string" ? list.find((k) => k.toLowerCase() === v.trim().toLowerCase()) ?? null : null);
 const manyOf = (v, list) => [...new Set((Array.isArray(v) ? v : []).map((x) => oneOf(x, list)).filter(Boolean))];
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 const arr = (v, max = 60) => (Array.isArray(v) ? v.slice(0, max) : []);
@@ -188,6 +232,62 @@ export function normaliseDeepBreakdown(raw) {
         };
       })
       .filter((t) => t.text),
+    basics: (() => {
+      const x = obj(r.basics);
+      return { language: str(x.language, 80), kindOfPost: oneOf(x.kindOfPost, POST_KINDS), series: str(x.series, 120), disclosure: oneOf(x.disclosure, DISCLOSURES) };
+    })(),
+    hook: (() => {
+      const x = obj(r.hook);
+      const id = typeof x.ourPattern === "string" ? x.ourPattern.match(/^\W*(H[1-9]|none)\b/i)?.[1] : null;
+      const pattern = id ? oneOf(id, HOOK_PATTERN_IDS) : null;
+      return {
+        visual: str(x.visual, 300), visualTechniques: manyOf(x.visualTechniques, VISUAL_HOOK_TECHNIQUES),
+        spoken: str(x.spoken, 300), spokenTechniques: manyOf(x.spokenTechniques, SPOKEN_HOOK_TECHNIQUES),
+        text: str(x.text, 300), textTechniques: manyOf(x.textTechniques, TEXT_HOOK_TECHNIQUES),
+        sound: str(x.sound, 300), ourPattern: pattern, strongestLayer: oneOf(x.strongestLayer, HOOK_LAYERS),
+        confidence: conf(x.confidence), why: str(x.why, 300),
+      };
+    })(),
+    structure: (() => {
+      const x = obj(r.structure);
+      const cta = obj(x.cta);
+      return { storyShape: oneOf(x.storyShape, STORY_SHAPES), brandFirstSec: num(x.brandFirstSec), cta: { text: str(cta.text, 200), atSec: num(cta.atSec), where: oneOf(cta.where, CTA_PLACES) }, ending: oneOf(x.ending, ENDINGS) };
+    })(),
+    people: (() => {
+      const x = obj(r.people);
+      const count = num(x.count);
+      return {
+        count: count == null ? null : Math.max(0, Math.round(count)), roles: manyOf(x.roles, PEOPLE_ROLES), delivery: manyOf(x.delivery, DELIVERIES),
+        energy: oneOf(x.energy, LEVELS), eyeContact: oneOf(x.eyeContact, EYE_CONTACT), wardrobeSetting: str(x.wardrobeSetting, 300),
+        relatability: str(x.relatability, 60), unexpected: str(x.unexpected, 300),
+      };
+    })(),
+    message: (() => {
+      const x = obj(r.message);
+      const list = (v, max = 8) => arr(v, max).map((y) => str(y, 200)).filter(Boolean);
+      return {
+        promise: str(x.promise, 300), pain: str(x.pain, 300), sellingPoints: list(x.sellingPoints), objections: list(x.objections),
+        proof: manyOf(x.proof, PROOF_KINDS), emotionalTrigger: manyOf(x.emotionalTrigger, EMOTIONAL_TRIGGERS), urgency: str(x.urgency, 200),
+        riskyClaims: list(x.riskyClaims), confidence: conf(x.confidence), why: str(x.why, 300),
+      };
+    })(),
+    communities: arr(r.communities, 6).map((c) => str(c, 60)).filter(Boolean),
+    season: str(r.season, 80),
+    words: (() => {
+      const x = obj(r.words);
+      return { commentBait: str(x.commentBait, 200), onScreenText: oneOf(x.onScreenText, ["none", "light", "heavy"]), onScreenTextSays: str(x.onScreenTextSays, 400) };
+    })(),
+    bRoll: oneOf(r.bRoll, ["none", "some", "most"]),
+    soundOff: str(r.soundOff, 80),
+    brand: (() => {
+      const x = obj(r.brand);
+      return { feel: oneOf(x.feel, BRAND_FEELS), moments: arr(x.moments, 12).map((m) => ({ atSec: num(obj(m).atSec), what: str(obj(m).what, 120) })).filter((m) => m.what) };
+    })(),
+    remake: (() => {
+      const x = obj(r.remake);
+      const list = (v) => arr(v, 8).map((y) => str(y, 200)).filter(Boolean);
+      return { whatToChange: list(x.whatToChange), howHard: oneOf(x.howHard, MAKE_LEVELS), needs: list(x.needs), risks: list(x.risks) };
+    })(),
     whyItWorks: str(r.whyItWorks, 800),
     whatToKeep: arr(r.whatToKeep, 10).map((x) => str(x, 200)).filter(Boolean),
   };
@@ -284,6 +384,61 @@ export function lyricKey(text) {
 export function lyricInPage(pageText, line) {
   const want = lyricKey(line);
   return want.length >= 8 && lyricKey(pageText).includes(want);
+}
+
+/**
+ * Ken's "Measured" word fields, from the Whisper words (free): speaking speed, how often it says "you"
+ * (a sign of plain, direct copy), and when and how often the brand's name is said aloud.
+ * @param {Array<{ text: string, start: number, end: number }>} words
+ * @param {string | null | undefined} brand the advertiser's name or handle
+ */
+export function wordStats(words, brand) {
+  const list = (words ?? []).filter((w) => w && w.text && Number.isFinite(w.start));
+  if (list.length === 0) return null;
+  const clean = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  const first = list[0].start;
+  const last = list.reduce((m, w) => Math.max(m, Number.isFinite(w.end) ? w.end : w.start), first);
+  const minutes = (last - first) / 60;
+  const spoken = list.map((w) => clean(w.text));
+  const you = spoken.filter((t) => /^(you|your|youre|yours|yourself)$/.test(t)).length;
+  const keys = brandKeys(brand);
+  let said = [];
+  if (keys.joined) {
+    // A brand said as one word ("Allbirds") or as its words in a row ("Black Rifle Coffee"), whole words only.
+    for (let i = 0; i < spoken.length; i++) {
+      for (let n = 1; n <= 4 && i + n <= spoken.length; n++) {
+        const run = spoken.slice(i, i + n).join("");
+        if (run === keys.joined || (n === 1 && keys.words.includes(run))) {
+          said.push(list[i]);
+          i += n - 1;
+          break;
+        }
+      }
+    }
+  }
+  return {
+    words: list.length,
+    wordsPerMinute: minutes > 0.05 ? Math.round(list.length / minutes) : null,
+    youCount: you,
+    brandSaidAloud: keys.joined ? { count: said.length, firstSec: said.length ? Math.round(said[0].start * 10) / 10 : null } : null,
+  };
+}
+
+const BRAND_FILLER = new Set(["the", "and", "co", "company", "inc", "official", "store", "shop", "brand", "usa", "us", "uk", "global", "hq", "tiktok", "coffee", "beauty", "skincare"]);
+
+/**
+ * How a brand is matched in speech: its name with every space and mark taken out ("Black Rifle Coffee
+ * Company" → "blackrifle" once filler words are out), or a one-word name on its own ("allbirds").
+ * A handle's suffix (".official", "_us") goes. Under 4 letters, the brand isn't matched at all.
+ */
+export function brandKeys(brand) {
+  const name = String(brand ?? "").replace(/^@/, "").replace(/[._-](official|us|uk|global|hq|shop|store)$/i, "").toLowerCase();
+  const parts = name.split(/[\s._-]+/).map((p) => p.replace(/[^\p{L}\p{N}]+/gu, "")).filter(Boolean);
+  const core = parts.filter((p) => !BRAND_FILLER.has(p));
+  const joined = (core.length ? core : parts).join("");
+  if (joined.length < 4) return { joined: null, words: [] };
+  // One distinctive word stands alone ("Allbirds"); a name of several ("Black Rifle") is only matched whole.
+  return { joined, words: core.length === 1 ? core : [] };
 }
 
 /** The small tags kept in `ad_library_items.labels.deep` for the library's filters. */

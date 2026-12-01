@@ -2,9 +2,10 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { isSubmitIndeterminate, SUBMIT_INDETERMINATE_CANCEL_MESSAGE } from '@/lib/ai/submit-indeterminate'
-import { refundImageCredits } from '@/lib/credits/refund-image-credits'
+import type { refundImageCredits } from '@/lib/credits/refund-image-credits'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import type { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { settleFailed } from '@/lib/media-job/settle-media-job'
 import { defaultUpstreamPorts, videoUpstream, type UpstreamPorts } from '@/lib/media/cancel-upstream'
 import { decideCancelRefund, type CancelPhase } from '@/lib/media/cancel-rule'
 import { clipSecondsFromOptions, isGenerationStuck, type StuckKind } from '@/lib/media/generation-stuck'
@@ -62,8 +63,8 @@ const defaultDeps: CancelDeps = {
   ...defaultUpstreamPorts,
   now: () => Date.now(),
   refundVideo: refundVideoCredits,
-  refundImage: refundImageCredits,
-  refundVoice: refundVoiceCredits,
+  refundImage: settleFailed('image'),
+  refundVoice: settleFailed('voice'),
   refundSound: async (client, id, publisherId) => {
     const { data, error } = await client.rpc('refund_audio_scene_credits', {
       p_generation_id: id,

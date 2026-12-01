@@ -123,7 +123,7 @@ describe('AE9 — every refusing surface records its refusal', () => {
   // what keeps the count below honest.
   const SITES: { file: string; surfaces: string[]; gates: string[] }[] = [
     { file: 'src/app/api/content-feed/[id]/publish/route.ts', surfaces: ['content_feed'], gates: ['sources', 'claim_check'] },
-    { file: 'src/app/api/social/wordpress/publish/route.ts', surfaces: ['wordpress'], gates: ['sources'] },
+    { file: 'src/app/api/social/wordpress/publish/route.ts', surfaces: ['wordpress'], gates: ['sources', 'claim_check'] },
     { file: 'src/lib/agent/agent-tools.ts', surfaces: ['agent_publish_content'], gates: ['sources', 'claim_check'] },
     {
       file: 'src/lib/social/publish-headless.ts',
@@ -171,11 +171,11 @@ describe('AE9 — every refusing surface records its refusal', () => {
         expect(enclosingIf, `${site.file}:${index + 1}`).toMatch(GATE_CONDITION)
       })
     }
-    // Non-vacuity: seven refusal sites across four files (three of them refuse on two gates).
+    // Non-vacuity: eight refusal sites across four files (all four refuse on two gates).
     // MEASURED by running this, not by arithmetic: `/api/social/post` lost its one site to
-    // `publish-headless.ts`, which refuses on both gates, and ENG-2391 removed the four old LinkedIn
-    // and X routes with one site each.
-    expect(checked).toBe(7)
+    // `publish-headless.ts`, which refuses on both gates, ENG-2391 removed the four old LinkedIn
+    // and X routes with one site each, and ENG-2486 gave WordPress its claim-check site.
+    expect(checked).toBe(8)
   })
 })
 

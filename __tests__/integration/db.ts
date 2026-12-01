@@ -172,6 +172,25 @@ export async function seedUser(
   return id
 }
 
+/**
+ * Ends a free account's first week through the real weekly reset (ENG-2254, 20261122_03).
+ *
+ * A new free account's first window is FREE_FIRST_WEEK_CENTS (300); from the first reset it is
+ * the normal free week (100). This backdates the account's start by just over a week and lets
+ * `usage_lock_and_roll` roll it, so the account sits at the start of a normal $1 week with
+ * nothing used. Use it for tests about the normal free week; leave it out for the first week.
+ */
+export async function endFirstFreeWeek(client: PoolClient, publisherId: string): Promise<void> {
+  await client.query('SELECT ensure_usage_allowance($1)', [publisherId])
+  await client.query(
+    `UPDATE usage_allowances
+        SET anchor_at = now() - interval '7 days 1 hour', period_start = now() - interval '7 days 1 hour'
+      WHERE publisher_id = $1`,
+    [publisherId],
+  )
+  await client.query('SELECT usage_lock_and_roll($1)', [publisherId])
+}
+
 let counter = 0
 function uniq(): string {
   counter += 1

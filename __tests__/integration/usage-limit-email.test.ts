@@ -5,18 +5,23 @@
  *
  * claim_usage_limit_emails re-checks the limit and stamps limit_email_sent_for_period =
  * period_start in the statement that selects the row, so it can never claim twice.
+ *
+ * Free weeks: a new account's first window is 300 cents (ENG-2254), every later one 100. On Free the
+ * week counts as used up once less than the smallest video is left (FREE_WALL_CENTS = 37, ENG-2275),
+ * not only at 100%. `seedFree` starts a normal $1 week unless `firstWeek` is set.
  */
 import { afterAll, describe, expect, it } from 'vitest'
-import { asAdmin, asRole, closePool, pgErrorCode, seedUser } from './db'
+import { asAdmin, asRole, closePool, endFirstFreeWeek, pgErrorCode, seedUser } from './db'
 
 afterAll(closePool)
 
-async function seedFree(opts: { extra?: number; isStaff?: boolean } = {}): Promise<string> {
+async function seedFree(opts: { extra?: number; isStaff?: boolean; firstWeek?: boolean } = {}): Promise<string> {
   return asAdmin(async (db) => {
     const id = await seedUser(db, { isStaff: opts.isStaff })
     await db.query('UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1', [id])
     await db.query('INSERT INTO credits (publisher_id, balance) VALUES ($1, $2)', [id, opts.extra ?? 0])
     await db.query('SELECT ensure_usage_allowance($1)', [id])
+    if (!opts.firstWeek) await endFirstFreeWeek(db, id)
     return id
   })
 }
@@ -60,8 +65,48 @@ describe('limit_reached_at', () => {
     expect(await reachedAt(id)).toBeNull()
     await take(id, 60, 'hold-1')
     expect(await reachedAt(id)).not.toBeNull()
-    await giveBack(id, 30, 'hold-1') // a hold settling down
+    // A hold settling down, partially: 'hold-1' took 40 from the week and 20 from extra, and a
+    // give-back returns extra first. Giving back 57 of its 60 returns 20 to extra and 37 to the
+    // week: 63 used, exactly 37 left. That is no longer below the 37-cent free wall (ENG-2275),
+    // so the flag clears. 57 is the smallest give-back that does.
+    await giveBack(id, 57, 'hold-1')
     expect(await reachedAt(id)).toBeNull()
+  })
+
+  it('on Free, is set once less than the smallest video (37 cents) is left, not only at 100%', async () => {
+    const id = await seedFree()
+    await take(id, 63) // 37 left: one smallest video still fits
+    expect(await reachedAt(id)).toBeNull()
+    await take(id, 1) // 36 left: nothing free fits any more
+    expect(await reachedAt(id)).not.toBeNull()
+  })
+
+  it('in the $3 first week, the wall is 37 cents below 300, not 37 cents below 100', async () => {
+    const id = await seedFree({ firstWeek: true })
+    await take(id, 100)
+    expect(await reachedAt(id)).toBeNull()
+    await take(id, 163) // 37 left
+    expect(await reachedAt(id)).toBeNull()
+    await take(id, 1) // 36 left
+    expect(await reachedAt(id)).not.toBeNull()
+  })
+
+  it('keeps exactly 100% on a paid plan', async () => {
+    const id = await asAdmin(async (db) => {
+      const pid = await seedUser(db)
+      await db.query('INSERT INTO credits (publisher_id, balance) VALUES ($1, 0)', [pid])
+      await db.query(
+        `INSERT INTO usage_allowances (publisher_id, plan, weekly_limit_cents) VALUES ($1, 'creator', usage_plan_limit_cents('creator'))`,
+        [pid],
+      )
+      return pid
+    })
+    const limit = await asAdmin(async (db) =>
+      (await db.query<{ v: number }>('SELECT weekly_limit_cents AS v FROM usage_allowances WHERE publisher_id = $1', [id])).rows[0].v)
+    await take(id, limit - 1)
+    expect(await reachedAt(id)).toBeNull()
+    await take(id, 1)
+    expect(await reachedAt(id)).not.toBeNull()
   })
 })
 
@@ -88,6 +133,23 @@ describe('claim_usage_limit_emails', () => {
     await giveBack(id, 40, 'hold-2')
     await age(id)
     expect(await claim(id)).toEqual([])
+  })
+
+  it('emails a free week that stopped just short of 100%, below the smallest video', async () => {
+    const id = await seedFree()
+    await take(id, 70) // 30 left: used up on Free (ENG-2275)
+    await age(id)
+    expect(await claim(id)).toHaveLength(1)
+  })
+
+  it('emails the $3 first week only once it is used up, not at $1', async () => {
+    const id = await seedFree({ firstWeek: true })
+    await take(id, 100)
+    await age(id)
+    expect(await claim(id)).toEqual([])
+    await take(id, 200)
+    await age(id)
+    expect(await claim(id)).toHaveLength(1)
   })
 
   it('does not email twice in one window after a give-back and a second crossing', async () => {

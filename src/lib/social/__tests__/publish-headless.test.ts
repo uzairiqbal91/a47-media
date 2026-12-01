@@ -23,7 +23,7 @@
  * double. `extractPfmError` and `isTokenExpiredError` stay REAL: the indeterminate/failed split at
  * the submission seam is decided by them, and a stub would decide it for us.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // ENG-2382: the connection check has its own tests; here it is ok unless a test says otherwise.
 vi.mock('@/lib/social/connection-ownership', async (io) => ({
@@ -134,6 +134,12 @@ interface ClientOptions {
   contentOutputAfterClaim?: Record<string, unknown> | null
   /** ENG-989 — the `content_outputs` check read fails. */
   contentOutputReadError?: boolean
+  /** ENG-2489 — `false`: the approval compare-and-swap matches no row (someone changed the piece first). */
+  approvalCasWins?: boolean
+  /** ENG-2492 — `runs.publisher_id` of the piece's own run, and the rows the picture-owner read returns. */
+  runPublisherId?: string
+  runRows?: Array<{ id: string; publisher_id: string }>
+  runsReadError?: boolean
 }
 
 /**
@@ -153,7 +159,7 @@ function makeClient(options: ClientOptions = {}) {
   function rowFor(table: string): unknown {
     switch (table) {
       case 'runs':
-        return { format_specs: { format, spec_name: specName } }
+        return { format_specs: { format, spec_name: specName }, ...(options.runPublisherId ? { publisher_id: options.runPublisherId } : {}) }
       case 'social_connections':
         return typeof options.connection === 'string' ? null : options.connection ?? null
       case 'content_output_posts':
@@ -175,6 +181,7 @@ function makeClient(options: ClientOptions = {}) {
     from(table: string) {
       filters[table] ??= []
       const builder: Record<string, unknown> = {}
+      let isUpdate = false
       builder.select = () => builder
       builder.insert = (payload: unknown) => {
         inserts.push({ table, payload })
@@ -182,6 +189,11 @@ function makeClient(options: ClientOptions = {}) {
       }
       builder.update = (payload: Record<string, unknown>) => {
         updates.push({ table, payload })
+        isUpdate = true
+        return builder
+      }
+      builder.in = (column: string, value: unknown) => {
+        filters[table].push([column, value])
         return builder
       }
       builder.eq = (column: string, value: unknown) => {
@@ -194,14 +206,20 @@ function makeClient(options: ClientOptions = {}) {
       }
       builder.single = async () => ({ data: rowFor(table), error: null })
       builder.maybeSingle = async () =>
-        table === 'social_connections' && typeof options.connection === 'string'
+        isUpdate && table === 'content_outputs'
+          ? { data: options.approvalCasWins === false ? null : { id: OUTPUT_ID }, error: null }
+          : table === 'social_connections' && typeof options.connection === 'string'
           ? { data: null, error: { message: 'JSON object requested, multiple (or no) rows returned', ...(options.connection === 'two_rows' ? { code: 'PGRST116' } : {}) } }
           : table === 'content_outputs' && options.contentOutputReadError
             ? { data: null, error: { message: 'connection reset' } }
             : { data: rowFor(table), error: null }
       // Awaited directly (the `.update(...).eq(...)` writes and the notification insert).
-      builder.then = (resolve: (value: { data: null; error: null }) => unknown) =>
-        Promise.resolve(resolve({ data: null, error: null }))
+      builder.then = (resolve: (value: { data: unknown; error: unknown }) => unknown) =>
+        Promise.resolve(resolve(
+          table === 'runs' && options.runsReadError
+            ? { data: null, error: { message: 'connection reset' } }
+            : { data: table === 'runs' ? options.runRows ?? null : null, error: null },
+        ))
       return builder
     },
     async rpc(name: string, args: Record<string, unknown>) {
@@ -246,6 +264,148 @@ beforeEach(() => {
 })
 
 // ─── The write ─────────────────────────────────────────────────────────────────────────────────
+
+describe('ENG-2492 — a piece\'s pictures are its own before anything is claimed', () => {
+  const OWN_RUN = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const OTHER_RUN = 'bbbbbbbb-0000-4000-8000-000000000002'
+  const picture = (run: string) => `https://p.supabase.co/storage/v1/object/public/A47/Graphic/${run}/1.png`
+
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://p.supabase.co')
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('a piece whose picture is in its own run posts as before', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, generated_image_urls: [picture(OWN_RUN)] } as never)
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' }, runPublisherId: OWNER, runRows: [{ id: OWN_RUN, publisher_id: OWNER }] })
+    expect((await preparePublish(client as never, input({ reason: { kind: 'operator' } }))).ok).toBe(true)
+  })
+
+  it('a picture of another person\'s run is refused with its own reason, before compliance and the claim', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, generated_image_urls: [picture(OTHER_RUN)] } as never)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' }, runPublisherId: OWNER, runRows: [{ id: OTHER_RUN, publisher_id: 'someone-else' }] })
+    const prepared = await preparePublish(client as never, input({ reason: { kind: 'operator' } }))
+    expect(prepared).toMatchObject({
+      ok: false,
+      refusal: { code: 'media_not_own', gate: 'media' },
+      http: { status: 422, body: { error: 'A picture on this content is not its own, so it was not posted.', code: 'media_not_own' } },
+    })
+    expect(rpcCalls).toEqual([])
+    expect(assertPublishAllowed).not.toHaveBeenCalled()
+    expect(createPost).not.toHaveBeenCalled()
+  })
+
+  it('a routine piece held for its caption stays held: the picture check comes after the caption gates', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      generated_image_urls: [picture(OTHER_RUN)],
+      carousel_copy: { caption: 'Meet [stem names] today.', slides: [] },
+    } as never)
+    const { client } = makeClient({
+      connection: { postforme_account_id: 'acct-1' },
+      runPublisherId: OWNER,
+      runsReadError: true,
+      contentOutput: { review_status: 'approved', carousel_copy: { caption: 'Meet [stem names] today.', slides: [] } },
+    })
+    const prepared = await preparePublish(client as never, input())
+    expect(prepared).toMatchObject({ ok: false, refusal: { code: 'caption_has_blank' } })
+  })
+
+  it('an owner read that fails is a try-again (503), never a pass', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, generated_image_urls: [picture(OWN_RUN)] } as never)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' }, runPublisherId: OWNER, runsReadError: true })
+    const prepared = await preparePublish(client as never, input({ reason: { kind: 'operator' } }))
+    expect(prepared).toMatchObject({ ok: false, refusal: { code: 'media_unverified' }, http: { status: 503 } })
+    expect(rpcCalls).toEqual([])
+  })
+})
+
+describe('ENG-2489 — post_it approves only once the checks have passed (approveAs)', () => {
+  const DRAFT = { ...GRAPHIC_OUTPUT, review_status: 'draft' }
+  const postIt = (over: Partial<PublishHeadlessInput> = {}) => input({ reason: { kind: 'operator' }, approveAs: DECIDER, ...over })
+  const approvalWrites = (updates: Array<{ table: string; payload: Record<string, unknown> }>) =>
+    updates.filter((u) => u.table === 'content_outputs' && u.payload.review_status === 'approved')
+
+  beforeEach(() => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue(DRAFT as never)
+  })
+
+  it('a draft passes the checks as approved, and the approval is written before compliance and the claim', async () => {
+    const { client, updates, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+    let writesAtCompliance = -1
+    vi.mocked(assertPublishAllowed).mockImplementation(async () => {
+      writesAtCompliance = approvalWrites(updates).length
+      return { regulated: false } as never
+    })
+
+    const prepared = await preparePublish(client as never, postIt())
+
+    expect(prepared).toMatchObject({ ok: true, approvalStamped: true })
+    expect(approvalWrites(updates)).toEqual([
+      { table: 'content_outputs', payload: expect.objectContaining({ review_status: 'approved', reviewed_by: DECIDER }) },
+    ])
+    expect(writesAtCompliance).toBe(1)
+    expect(rpcCalls.map((call) => call.name)).toEqual(['try_claim_post_upload'])
+  })
+
+  it('the same draft without approveAs is refused at the approval gate and nothing is written', async () => {
+    const { client, updates } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+    const prepared = await preparePublish(client as never, input({ reason: { kind: 'operator' } }))
+    expect(prepared).toMatchObject({ ok: false, refusal: { code: 'approval_gate' } })
+    expect(approvalWrites(updates)).toEqual([])
+  })
+
+  it('a check that refuses leaves the piece unapproved: nothing written, nothing to undo', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...DRAFT, carousel_copy: { slides: [{}], render_metadata: { renderer: 'html' } } } as never)
+    const { client, updates } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+    const prepared = await preparePublish(client as never, postIt())
+    expect(prepared).toMatchObject({ ok: false, refusal: { code: 'qa_gate' } })
+    expect(prepared).not.toHaveProperty('approvalStamped')
+    expect(approvalWrites(updates)).toEqual([])
+  })
+
+  it('a reject that lands while the checks run wins: refused, never overwritten, nothing claimed', async () => {
+    const { client, rpcCalls } = makeClient({
+      connection: { postforme_account_id: 'acct-1' },
+      approvalCasWins: false,
+      contentOutput: { review_status: 'rejected' },
+    })
+    const prepared = await preparePublish(client as never, postIt())
+    expect(prepared).toMatchObject({ ok: false, refusal: { code: 'approval_gate' }, http: { status: 409, body: { code: 'approval_changed' } } })
+    expect(prepared).not.toHaveProperty('approvalStamped')
+    expect(rpcCalls).toEqual([])
+    expect(assertPublishAllowed).not.toHaveBeenCalled()
+  })
+
+  it('someone else approving it in between is still an approval: it posts, and is not ours to undo', async () => {
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' }, approvalCasWins: false })
+    const prepared = await preparePublish(client as never, postIt())
+    expect(prepared.ok).toBe(true)
+    if (prepared.ok) expect(prepared.approvalStamped).toBe(false)
+  })
+
+  it('a compliance refusal after the write says so, so post_it can undo it', async () => {
+    vi.mocked(assertPublishAllowed).mockRejectedValue(new PublishBlockedError('not_approved', 'Compliance has not approved this piece.'))
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+    const result = await publishContentOutputHeadless(client as never, postIt())
+    expect(result).toMatchObject({ ok: false, refusal: { code: 'compliance_blocked' }, approvalStamped: true })
+    expect(beginPublishing).not.toHaveBeenCalled()
+  })
+
+  it('a rejected piece is never approved by post_it', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...DRAFT, review_status: 'rejected' } as never)
+    const { client, updates } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+    const prepared = await preparePublish(client as never, postIt())
+    expect(prepared).toMatchObject({ ok: false, refusal: { code: 'approval_gate' } })
+    expect(approvalWrites(updates)).toEqual([])
+  })
+
+  it('a successful post carries approvalStamped through the send', async () => {
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+    const result = await publishContentOutputHeadless(client as never, postIt())
+    expect(result).toMatchObject({ ok: true, approvalStamped: true })
+  })
+})
 
 describe('the row it writes', () => {
   it('ENG-1862 — an approval taken back after the first read gives the claimed slot up, unsent', async () => {

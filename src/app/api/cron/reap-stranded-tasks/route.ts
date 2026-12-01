@@ -35,8 +35,7 @@ import { dispatchAudioSceneGeneration } from '@/lib/ai/audio-scene-dispatch'
 import { settleFailedAudioSceneGeneration } from '@/lib/ai/process-audio-scene'
 import { dispatchMusicGeneration } from '@/lib/ai/music-dispatch'
 import { markMusicIndeterminate, settleFailedMusicGeneration } from '@/lib/ai/process-music'
-import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
-import { refundImageCredits } from '@/lib/credits/refund-image-credits'
+import { settleMediaJob } from '@/lib/media-job/settle-media-job'
 import { imageCreditsPerImage, imageModelIdFromStored } from '@/lib/ai/ai-image-models'
 import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
 import { queryQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
@@ -99,6 +98,29 @@ const STRANDED_IMAGE_AFTER_MS = envInt('STRANDED_IMAGE_MINUTES', 15) * 60 * 1000
 
 /** Bounded like the voice sweep — each row costs a refund RPC plus a write. */
 const STRANDED_IMAGE_BATCH = envInt('STRANDED_IMAGE_BATCH', 25)
+
+/**
+ * ENG-2487 — how far back the sweep looks for a failed or cancelled picture the route never refunded.
+ * A day is far longer than any route run, and keeps a row the refund keeps refusing (an alert each
+ * tick) from being retried for ever.
+ */
+const UNREFUNDED_IMAGE_LOOKBACK_MS = 24 * 60 * 60 * 1000
+
+/**
+ * The description of the batch refund `/api/ai-images` made for failed pictures before ENG-2487.
+ * It refunded them under their request, not their row, so their `credits_refunded` still reads
+ * false: a request with this refund on its ledger is already paid back and is skipped. Only rows
+ * made by a route deployed before ENG-2487 can match, so this is safe to delete a day after it is
+ * live everywhere.
+ */
+const PRE_ENG_2487_BATCH_REFUND = 'AI Image refund: % image(s) failed'
+
+/**
+ * How many unrefunded failed pictures one tick reads before it drops the ones it must skip (old
+ * batch-refunded requests, targeted edits). Wider than the refund batch, so skipped rows at the
+ * front of the queue cannot hold back newer refundable ones for the whole lookback.
+ */
+const UNREFUNDED_IMAGE_SCAN = envInt('UNREFUNDED_IMAGE_SCAN', 500)
 
 /** Detect only: Task 3 owns reconciliation, cleanup, and any proven-credit refund. */
 const STRANDED_CLONE_PROVIDER_AFTER_MS = envInt('STRANDED_CLONE_PROVIDER_MINUTES', 15) * 60 * 1000
@@ -584,7 +606,14 @@ export async function GET(request: NextRequest) {
     const nothingToRefund = row.credits_refunded || charged <= 0
     const refunded = nothingToRefund
       ? false
-      : await refundVoiceCredits(client, row.id, row.publisher_id, charged, 'timeout')
+      : await settleMediaJob(
+        client,
+        'voice',
+        // No status passed: the settle re-reads the row, so one the route finalized since this
+        // batch was selected reads `completed` and is never refunded (ENG-2487).
+        { id: row.id, publisherId: row.publisher_id, amount: charged },
+        { kind: 'failed', reason: 'timeout' },
+      ) === 'refunded'
 
     const { error: markError } = await client
       .from('ai_voice_generations')
@@ -662,17 +691,23 @@ export async function GET(request: NextRequest) {
   }
 
   // Unknown which rows are edits: leave them all for the next tick.
+  /** ENG-2487 — rows this sweep handled; the unrefunded-failed sweep below skips them this tick. */
+  const sweptImageIds = new Set<string>((strandedImages ?? []).map(row => row.id))
   for (const row of seedreamEditIds ? strandedImages ?? [] : []) {
     const nothingToRefund = row.credits_refunded === true || seedreamEditIds?.has(row.id) === true
     const refunded = nothingToRefund
       ? false
-      : await refundImageCredits(
+      : await settleMediaJob(
         client,
-        row.id,
-        row.publisher_id,
-        imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
-        'timeout',
-      )
+        'image',
+        {
+          id: row.id,
+          publisherId: row.publisher_id,
+          amount: imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
+          // No status: re-read, as the voice sweep above.
+        },
+        { kind: 'failed', reason: 'timeout' },
+      ) === 'refunded'
 
     const { error: markError } = await client
       .from('ai_image_generations')
@@ -695,6 +730,72 @@ export async function GET(request: NextRequest) {
     if (markError) {
       console.error(`[reap-stranded] ai_image mark-failed rejected for ${row.id}:`, markError.message)
     }
+  }
+
+  /**
+   * ENG-2487 — a picture that already reads `failed` but was never refunded: the route was killed
+   * before its per-picture refund, that refund failed, or the route could not tell whether its own
+   * `failed` write landed (ENG-1644) and left it here. Each is refunded once through
+   * `refund_image_credits`, which flips `credits_refunded`; the status is already terminal, so
+   * nothing is written. Only rows the image route made (they carry a `media_request_id`), never a
+   * targeted edit (its own billing row owns the usage), and never a request the pre-ENG-2487 batch
+   * refund already paid back. `cancelled` is never read: a person who stops a stuck picture is told
+   * its usage was not returned (`cancel-rule.ts`), and the route refunds the pictures it cancels
+   * itself. Rows the sweep above handled this tick are skipped. A read that fails leaves every row
+   * for the next tick.
+   */
+  const { data: unrefundedImages, error: unrefundedReadError } = await client
+    .from('ai_image_generations')
+    .select('id, publisher_id, status, quality, model, media_request_id')
+    .eq('status', 'failed')
+    .eq('credits_refunded', false)
+    .not('media_request_id', 'is', null)
+    .gte('created_at', new Date(Date.now() - UNREFUNDED_IMAGE_LOOKBACK_MS).toISOString())
+    .lt('created_at', imageCutoff)
+    .order('created_at', { ascending: true })
+    .limit(UNREFUNDED_IMAGE_SCAN)
+  if (unrefundedReadError) {
+    console.error('[reap-stranded] unrefunded ai_image read failed:', unrefundedReadError.message)
+  }
+
+  let refundable: typeof unrefundedImages = []
+  if (unrefundedImages?.length) {
+    const ids = unrefundedImages.map(row => row.id)
+    const requestIds = [...new Set(unrefundedImages.map(row => String(row.media_request_id)))]
+    const [{ data: edits, error: editError }, { data: batchRefunds, error: ledgerError }] = await Promise.all([
+      client.from('seedream_image_edits').select('id').in('id', ids),
+      client
+        .from('credit_transactions')
+        .select('media_request_id')
+        .eq('type', 'refund')
+        .in('media_request_id', requestIds)
+        .like('description', PRE_ENG_2487_BATCH_REFUND),
+    ])
+    if (editError || !edits || ledgerError || !batchRefunds) {
+      console.error('[reap-stranded] unrefunded ai_image checks failed:', editError?.message ?? ledgerError?.message ?? 'no data')
+    } else {
+      const editIds = new Set(edits.map(edit => edit.id))
+      const paidBack = new Set(batchRefunds.map(refund => String(refund.media_request_id)))
+      refundable = unrefundedImages
+        .filter(row => !editIds.has(row.id) && !paidBack.has(String(row.media_request_id)) && !sweptImageIds.has(row.id))
+        .slice(0, STRANDED_IMAGE_BATCH)
+    }
+  }
+
+  for (const row of refundable) {
+    const refunded = await settleMediaJob(
+      client,
+      'image',
+      {
+        id: row.id,
+        publisherId: row.publisher_id,
+        amount: imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
+        status: row.status,
+      },
+      { kind: 'failed', reason: 'failed, not refunded' },
+    ) === 'refunded'
+    if (refunded) imagesRefunded++
+    else imagesRefundFailed++
   }
 
   /** Reserved registrations are recovered from the domain ledger. A persisted
@@ -952,7 +1053,7 @@ export async function GET(request: NextRequest) {
       // Not routine: the user is still out of pocket and a refund alert was raised.
       voiceRefundFailed,
       imagesRefunded,
-      // Same: still out of pocket, alert already raised by refundImageCredits.
+      // Same: still out of pocket, alert already raised by the refund (settleMediaJob → refundImageCredits).
       imagesRefundFailed,
       cloneProviderAttemptsAlerted,
       cloneRegistrationsFailed,
