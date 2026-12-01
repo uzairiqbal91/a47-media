@@ -6,6 +6,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { carouselCanvasMatchesFeedFrame } from '@/lib/content/carousel-render-contract'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
+import { HELD_REASONS } from '@/lib/editorial/types'
 import { NAMED_PERSON_PAGE_PORTRAIT, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
 import { brandImageGenerationId, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { adPostCaptions, mirroredAdGenerationId, saveAdPostCaption } from '@/lib/social/ad-post-caption'
@@ -130,9 +131,10 @@ export function claimsBlockedResult(result: unknown): boolean {
   return Array.isArray(failed) && failed.includes('claims')
 }
 
-/** ENG-2231 / ENG-2385 — which of the preview's person lines a piece's slide checks ask for. */
-export function postItPersonChecks(codes: readonly string[] | undefined): Pick<ReadyPost, 'personLikeness' | 'personPortrait' | 'personShortName' | 'personPagePortrait'> {
+/** ENG-2231 / ENG-2385 — which of the preview's person lines a piece's slide checks ask for. ENG-2509 — and words hard to read. */
+export function postItPersonChecks(codes: readonly string[] | undefined): Pick<ReadyPost, 'personLikeness' | 'personPortrait' | 'personShortName' | 'personPagePortrait' | 'wordsHardToRead'> {
   return {
+    ...(codes?.includes(HELD_REASONS.coverWordsHardToRead) || codes?.includes(HELD_REASONS.slideWordsHardToRead) ? { wordsHardToRead: true as const } : {}),
     ...(codes?.includes(AI_PERSON_LIKENESS_CODE) ? { personLikeness: true as const } : {}),
     ...(codes?.includes(NAMED_PERSON_PORTRAIT) ? { personPortrait: true as const } : {}),
     ...(codes?.includes(PERSON_NAMED_BY_SHORT_NAME) ? { personShortName: true as const } : {}),

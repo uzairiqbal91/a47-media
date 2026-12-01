@@ -5362,6 +5362,11 @@ interface FallbackComposeParams {
   strictLegibility?: boolean
   /** ENG-2335 — a cover whose joined words had to be cut: its body is placed apart whenever it fits (`coverBodyInHeadlineFoot`). */
   splitCover?: boolean
+  /**
+   * ENG-2509 — the one automatic fix of a template slide whose words were still hard to read: every block over its photo
+   * on a solid panel of the brand's background colour (`ComposeSatoriSlideParams.solidTextPanels`).
+   */
+  solidTextPanels?: boolean
 }
 
 /** ENG-2439 — the slide's picture is the brand's own saved product photo (not a picture drawn from it). PURE. */
@@ -5561,6 +5566,9 @@ async function composeFallbackSlideOnce(params: FallbackComposeParams): Promise<
       ...(params.strictLegibility ? { strictLegibility: true } : {}),
       // ENG-2398 — this is the plain cover: its headline over a photo is treated like its body.
       ...(slide.position === 1 ? { plainCover: true as const } : {}),
+      // ENG-2509 — words over the photo are read on the ground under their letters too; ENG-2509's one fix panels them solid.
+      ...(background ? { inkGround: true as const } : {}),
+      ...(background && params.solidTextPanels ? { solidTextPanels: true as const } : {}),
     }
     // The clean background is painted with exactly these treatments (`composeCleanBackground`).
     return { composeParams: built, drawnSlots: slots, keptTypeFloor: floor, textBackdropPainted: legibilityTreatmentsFor(built).length > 0 }

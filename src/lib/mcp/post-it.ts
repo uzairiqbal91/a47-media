@@ -90,6 +90,8 @@ export type ReadyPost = {
   personPagePortrait?: true
   /** ENG-2466 — an ad video's stored check: which checks failed, or passed with a warning. */
   aiCheckNote?: string
+  /** ENG-2509 — words on the cover or a slide measured hard to read against the picture behind them. */
+  wordsHardToRead?: true
 }
 
 /** ENG-2466 — the warning under the AI score: an ad's own check line, else the low-score note. */
@@ -105,6 +107,9 @@ export const POST_IT_PERSON_PORTRAIT_LINE = 'The photo on one slide is a portrai
 export const POST_IT_PERSON_SHORT_NAME_LINE = 'The photo on one slide was found under a shorter form of the person\'s name. Check it really is them before you say yes.'
 /** ENG-2444 — said on the preview of a post whose slide shows a portrait only its own page names. */
 export const POST_IT_PERSON_PAGE_PORTRAIT_LINE = 'The photo on one slide is a portrait found by its page\'s caption, not confirmed from the photo itself. Check it really is them before you say yes.'
+
+/** ENG-2509 — said on the preview of a post whose words were measured hard to read against their picture. */
+export const POST_IT_WORDS_HARD_TO_READ_LINE = 'Some words on this post are hard to read against the picture behind them. Look at the slides before you say yes.'
 
 /**
  * ENG-2414 — an API key never posts a piece held for a person check (every `PERSON_CHECK_CODES` code), the
@@ -524,6 +529,7 @@ async function preview(
     ...(post.personPortrait ? ['', POST_IT_PERSON_PORTRAIT_LINE] : []),
     ...(post.personShortName ? ['', POST_IT_PERSON_SHORT_NAME_LINE] : []),
     ...(post.personPagePortrait ? ['', POST_IT_PERSON_PAGE_PORTRAIT_LINE] : []),
+    ...(post.wordsHardToRead ? ['', POST_IT_WORDS_HARD_TO_READ_LINE] : []),
     ...(captioned.saved ? ['', POST_IT_CAPTION_SAVED] : []),
     ...(warnings.length > 0 ? ['', 'Brand rules (a warning, not a block):', ...warnings.map((line) => `- ${line}`)] : []),
     '',

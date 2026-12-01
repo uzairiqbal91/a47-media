@@ -6251,6 +6251,46 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }
     }
     /**
+     * The size-only compose `matched` swapped in for the template slide at `index`, under `stem`: both its files
+     * uploaded, its layout metric, its URL and its record's compose fields and codes. False (nothing changed)
+     * when an upload failed.
+     */
+    const shipMatch = async (index: number, rescue: TemplateRescue, matched: HtmlFallbackSlideResult, stem: string, raised: Pick<TemplateRescue, 'headlineRaised' | 'bodyRaised' | 'headlineSource'>): Promise<boolean> => {
+      const record = slideMetadata[index]
+      const path = `CarouselVariants/${params.runId}/${variant.id}/${stem}.png`
+      const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${stem}-bg.png`
+      // ENG-2231 — the re-composed slide keeps its likeness's label, clear of its words and logo.
+      const matchedLabel = rescue.slide.resolvedImageUrl && !matched.photoDropped
+        ? await labelLikeness(matched.composite, rescue.slide, templateLabelAvoid(matched), undefined, undefined, photoStyleLabelApplies(rescue.slide))
+        : { png: matched.composite, reasonCodes: [] as string[] }
+      const [{ error: uploadError }, { error: bgError }] = await Promise.all([
+        uploadWithRetry(params.serviceClient, 'A47', path, matchedLabel.png, { contentType: 'image/png', upsert: true }),
+        uploadWithRetry(params.serviceClient, 'A47', bgPath, matched.background, { contentType: 'image/png', upsert: true }),
+      ])
+      // Both files, or nothing changes.
+      if (uploadError || bgError) return false
+      const parts = templateComposeRecord(matched, { headlineMatched: Boolean(raised.headlineRaised), bodyMatched: Boolean(raised.bodyRaised) })
+      const oldBgUrl = params.serviceClient.storage.from('A47').getPublicUrl(rescue.bgPath).data.publicUrl
+      const metric = {
+        position: rescue.slide.position,
+        backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
+        ...(rescue.referencePosition === undefined ? {} : { referencePosition: rescue.referencePosition }),
+        ...parts.metric,
+      }
+      const at = fallbackLayoutMetrics.findIndex((entry) => entry.position === rescue.slide.position && entry.backgroundUrl === oldBgUrl)
+      if (at >= 0) fallbackLayoutMetrics[at] = metric
+      else fallbackLayoutMetrics.push(metric)
+      urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+      shippedSlidePngs.set(index, matchedLabel.png)
+      // Only the codes the compose it replaces alone added are its to replace: never a rescue's or a check's.
+      const codes = (Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []).filter((code) => !rescue.ownComposeCodes.includes(code))
+      templateRescues.set(index, { ...rescue, ...raised, url: urls[index], bgPath, first: matched, ownComposeCodes: parts.codes.filter((code) => !codes.includes(code)) })
+      // ENG-2219 — what was done about the replaced compose's headline goes with it (the matched one carries its own).
+      const { headline_clear: _replaced, ...kept } = record
+      slideMetadata[index] = { ...kept, ...parts.fields, ...(matchedLabel.record ?? {}), reason_codes: Array.from(new Set([...codes, ...parts.codes, ...matchedLabel.reasonCodes])) }
+      return true
+    }
+    /**
      * ENG-2133 (staging, Torchlight 10 `2a2d75ea`: painted headlines measured 52–65 px capitals against STYLE
      * targets of 27–34 px — the painter sets them about twice its reference — and the template slide, set
      * at the reference's size, read visibly smaller beside them) — a painted deck's template slide whose
@@ -6346,46 +6386,6 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           : params.deadlineAt - CAROUSEL_AI_ROUTE_HEADROOM_MS - Date.now() >= PICTURE_REPEAT_CHECK_MIN_MS + TEMPLATE_MATCH_MIN_MS
             ? params.deadlineAt - CAROUSEL_AI_ROUTE_HEADROOM_MS - PICTURE_REPEAT_CHECK_MIN_MS
             : params.deadlineAt - TEMPLATE_MATCH_RESERVE_MS
-      /**
-       * The size-only compose `matched` swapped in for the template slide at `index`, under `stem`: both its files
-       * uploaded, its layout metric, its URL and its record's compose fields and codes. False (nothing changed)
-       * when an upload failed.
-       */
-      const shipMatch = async (index: number, rescue: TemplateRescue, matched: HtmlFallbackSlideResult, stem: string, raised: Pick<TemplateRescue, 'headlineRaised' | 'bodyRaised' | 'headlineSource'>): Promise<boolean> => {
-        const record = slideMetadata[index]
-        const path = `CarouselVariants/${params.runId}/${variant.id}/${stem}.png`
-        const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${stem}-bg.png`
-        // ENG-2231 — the re-composed slide keeps its likeness's label, clear of its words and logo.
-        const matchedLabel = rescue.slide.resolvedImageUrl && !matched.photoDropped
-          ? await labelLikeness(matched.composite, rescue.slide, templateLabelAvoid(matched), undefined, undefined, photoStyleLabelApplies(rescue.slide))
-          : { png: matched.composite, reasonCodes: [] as string[] }
-        const [{ error: uploadError }, { error: bgError }] = await Promise.all([
-          uploadWithRetry(params.serviceClient, 'A47', path, matchedLabel.png, { contentType: 'image/png', upsert: true }),
-          uploadWithRetry(params.serviceClient, 'A47', bgPath, matched.background, { contentType: 'image/png', upsert: true }),
-        ])
-        // Both files, or nothing changes.
-        if (uploadError || bgError) return false
-        const parts = templateComposeRecord(matched, { headlineMatched: Boolean(raised.headlineRaised), bodyMatched: Boolean(raised.bodyRaised) })
-        const oldBgUrl = params.serviceClient.storage.from('A47').getPublicUrl(rescue.bgPath).data.publicUrl
-        const metric = {
-          position: rescue.slide.position,
-          backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
-          ...(rescue.referencePosition === undefined ? {} : { referencePosition: rescue.referencePosition }),
-          ...parts.metric,
-        }
-        const at = fallbackLayoutMetrics.findIndex((entry) => entry.position === rescue.slide.position && entry.backgroundUrl === oldBgUrl)
-        if (at >= 0) fallbackLayoutMetrics[at] = metric
-        else fallbackLayoutMetrics.push(metric)
-        urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
-        shippedSlidePngs.set(index, matchedLabel.png)
-        // Only the codes the compose it replaces alone added are its to replace: never a rescue's or a check's.
-        const codes = (Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []).filter((code) => !rescue.ownComposeCodes.includes(code))
-        templateRescues.set(index, { ...rescue, ...raised, url: urls[index], bgPath, first: matched, ownComposeCodes: parts.codes.filter((code) => !codes.includes(code)) })
-        // ENG-2219 — what was done about the replaced compose's headline goes with it (the matched one carries its own).
-        const { headline_clear: _replaced, ...kept } = record
-        slideMetadata[index] = { ...kept, ...parts.fields, ...(matchedLabel.record ?? {}), reason_codes: Array.from(new Set([...codes, ...parts.codes, ...matchedLabel.reasonCodes])) }
-        return true
-      }
       /** Never new words: what a size-only compose drew, and its copy-fit record, are the first compose's. */
       const sameCopy = (matched: HtmlFallbackSlideResult, first: HtmlFallbackSlideResult) => {
         const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
@@ -6651,6 +6651,95 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         }
       }
       await Promise.all(templates.map(([index, rescue]) => matchTemplateType(index, rescue)))
+    }
+    /**
+     * ENG-2509 (production, Low Light `fe65de1b`, 27 Nov: a template cover's black headline straight on a busy photo, never
+     * looked at — only painted slides were) — every template slide that ships with its photo drawn is looked at as it ships,
+     * by the same look and measure as a painted slide (`coverWordsHardToRead`), after every recompose (the headline matches)
+     * so what is read is what ships. Words MEASURED below their bar get ONE automatic fix: the slide composed again, the same
+     * words at the same sizes (`composeHtmlFallbackSlideAtHeadlineSize`, no model call), each block over the photo on a
+     * solid panel of the brand's background colour (`solidTextPanels`), then looked at again. Cleared, it ships clean; still
+     * hard to read, unverified, or not fixed (no time, no fit, a structured deck, an upload failed), the slide carries
+     * `cover_words_hard_to_read` / `slide_words_hard_to_read`: an unattended publish holds, and review and post_it say so.
+     * The record is the painted slides' (`cover_readability` / `readability`) with what the fix did (`fix`).
+     */
+    const checkTemplateReadability = async (): Promise<void> => {
+      const templates = [...templateRescues].filter(([index, rescue]) => slideMetadata[index]?.model === 'html' && urls[index] === rescue.url
+        && shippedSlidePngs.has(index) && Boolean(rescue.first.picture) && !rescue.first.photoDropped && !rescue.first.textOnlyPage)
+      if (templates.length === 0) return
+      const look = async (index: number): Promise<CoverReadability> => {
+        const png = shippedSlidePngs.get(index)
+        if (!png) return { status: 'unavailable', reason: 'no shipped slide to look at' }
+        const timeoutMs = carouselAiSlideBudgetMs({ planBudgetMs: COVER_READABILITY_TIMEOUT_MS, deadlineAt: params.deadlineAt })
+        return timeoutMs < COVER_READABILITY_MIN_MS
+          ? { status: 'unavailable', reason: 'no time left before the deadline' }
+          : coverWordsHardToRead(png, { timeoutMs, attribution: paintAttribution })
+      }
+      const hardWords = (readability: CoverReadability) => (readability.status === 'checked' ? readability.hardToRead : [])
+      await Promise.all(templates.map(async ([index, rescue]) => {
+        const first = await look(index)
+        let readability = first
+        let fix: Record<string, unknown> | undefined
+        const words = hardWords(first)
+        if (words.length > 0) {
+          const shipped = rescue.first
+          const headlinePx = shipped.metrics?.headline?.fontSizePx
+          const fixed = referenceMode === 'raw' && headlinePx && shipped.composedCopy
+            ? await composeHtmlFallbackSlideAtHeadlineSize({
+                context, slide: rescue.slide, logo: rescue.logo, deadlineAt: params.deadlineAt, headlineSizePx: headlinePx,
+                ...(shipped.picture ? { picture: shipped.picture } : {}),
+                ...(shipped.pictureProtect ? { pictureProtect: shipped.pictureProtect } : {}),
+                solidTextPanels: true,
+                sizeOnly: {
+                  // Exactly the size it ships at: the search tries `headlineSizePx` and stops above `fromPx`.
+                  fromPx: headlinePx - 1,
+                  ...(shipped.metrics?.body?.fontSizePx ? { bodyFontPx: shipped.metrics.body.fontSizePx } : {}),
+                  copy: shipped.composedCopy,
+                  carry: { copyFitFallback: shipped.copyFitFallback, drawnCopy: shipped.drawnCopy, copyShortening: shipped.copyShortening, headlineClear: shipped.headlineClear },
+                  firstMetrics: shipped.metrics ?? null,
+                },
+              }).catch((error: unknown) => {
+                console.warn('[ai-reference-carousel] template legibility fix failed', { runId: params.runId, position: rescue.slide.position, error: error instanceof Error ? error.message : String(error) })
+                return null
+              })
+            : null
+          const sameWords = fixed && JSON.stringify(fixed.composedCopy ?? null) === JSON.stringify(shipped.composedCopy ?? null)
+            && fixed.metrics?.headline?.fontSizePx === headlinePx && !fixed.metrics?.headline?.truncated && !fixed.metrics?.body?.truncated
+          if (!fixed || !sameWords) {
+            fix = { status: 'not_fixed', reason: referenceMode !== 'raw' ? 'structured_deck' : !fixed ? 'no_fit' : 'words_changed', words }
+          } else if (!(await shipMatch(index, rescue, fixed, `${rescue.fileStem}-legible`, { headlineRaised: rescue.headlineRaised, bodyRaised: rescue.bodyRaised, headlineSource: rescue.headlineSource }))) {
+            fix = { status: 'not_fixed', reason: 'upload_failed', words }
+          } else {
+            readability = await look(index)
+            fix = {
+              status: readability.status === 'checked' ? (readability.hardToRead.length === 0 ? 'cleared' : 'still_hard_to_read') : 'unverified',
+              solid_panels: true,
+              words,
+              ...(readability.status === 'checked' && readability.hardToRead.length > 0 ? { still: readability.hardToRead } : {}),
+            }
+          }
+        }
+        const record = slideMetadata[index]
+        if (!record) return
+        const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
+        // Flagged unless the fix was looked at again and cleared: the first look's words were measured hard to read.
+        const hard = words.length > 0 && fix?.status !== 'cleared'
+        const code = index === 0 ? COVER_WORDS_HARD_TO_READ_CODE : SLIDE_WORDS_HARD_TO_READ_CODE
+        const entry = readability.status === 'checked'
+          ? {
+              status: 'checked',
+              hard_to_read: readability.hardToRead,
+              ...(readability.unmeasured.length > 0 ? { unmeasured: readability.unmeasured } : {}),
+              template: true,
+              ...(fix ? { fix } : {}),
+            }
+          : { ...readability, template: true, ...(fix ? { fix } : {}) }
+        slideMetadata[index] = {
+          ...record,
+          ...(hard ? { reason_codes: Array.from(new Set([...codes, code])) } : {}),
+          ...(index === 0 ? { cover_readability: entry } : { readability: entry }),
+        }
+      }))
     }
     const repaintRepeatedPictures = async (): Promise<void> => {
       // ENG-1822 — a deck of text-only or STYLE-picture slides still gets its lettering checked.
@@ -7209,7 +7298,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     })
     // ENG-1804 / ENG-2036 — every painted slide as it ships, looked at for words too close in colour to
     // what is behind them. A slide other than the cover is repainted once for them; words the pixels
-    // still do not clear are flagged and hold an unattended publish. Template slides set their own colours.
+    // still do not clear are flagged and hold an unattended publish. Template slides are looked at last (ENG-2509).
     await checkSlideReadability().catch((error: unknown) => {
       console.warn('[ai-reference-carousel] slide readability check failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
     })
@@ -7222,6 +7311,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // their median again gets a second match, by the same rules and headroom.
     await matchTemplateHeadlinesToPaint(2).catch((error: unknown) => {
       console.warn('[ai-reference-carousel] template headline second match failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
+    })
+    // ENG-2509 — last, so what is looked at is what ships: every template slide over its photo, looked at for words hard to
+    // read; one solid-panel fix for those, else flagged.
+    await checkTemplateReadability().catch((error: unknown) => {
+      console.warn('[ai-reference-carousel] template readability check failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
     })
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()
