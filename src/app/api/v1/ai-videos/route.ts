@@ -234,7 +234,7 @@ export async function GET(request: NextRequest) {
   const offset = Math.max(0, parseInt(request.nextUrl.searchParams.get('offset') ?? '0', 10) || 0)
   const sort = request.nextUrl.searchParams.get('sort') === 'oldest' ? 'oldest' : 'newest'
 
-  const [{ data, error, count: totalCount }, { count: activeCount }] = await Promise.all([
+  const [{ data, error, count: totalCount }, { count: activeCount, error: activeError }] = await Promise.all([
     supabase
       .from('ai_video_generations')
       .select('*', { count: 'exact' })
@@ -253,9 +253,10 @@ export async function GET(request: NextRequest) {
       .in('status', ['pending', 'processing', 'downloading']),
   ])
 
-  if (error) {
-    // ENG-2488 — the database's message stays in the log; the public API answers a plain sentence.
-    console.error('[ai-videos] list read failed:', error.message)
+  // ENG-2488 — the database's message stays in the log; the public API answers a plain sentence.
+  // ENG-2502 — the active count too: unread, it would report every slot free.
+  if (error || activeError) {
+    console.error('[ai-videos] list read failed:', (error ?? activeError)?.message)
     return NextResponse.json({ error: 'Could not load your videos. Please try again.' }, { status: 500 })
   }
 
@@ -1900,7 +1901,9 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         console.error('[ai-videos] claim release failed:', releaseErr)
       }
     }
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })
+    // ENG-2502 — only unexpected throws land here (database, vendor and config text); every refusal
+    // written for the person is answered where it happens. The error is logged above.
+    return NextResponse.json({ error: 'This video could not start. Please try again.' }, { status: 500 })
   } finally {
     if (releaseFaceClaim) {
       try {

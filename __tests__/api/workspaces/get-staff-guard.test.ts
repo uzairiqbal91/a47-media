@@ -167,6 +167,21 @@ describe('GET /api/workspaces/[id] — database errors stay server-side (ENG-248
     errorSpy.mockRestore()
   })
 
+  it('a staff-check outage answers 500, not "Staff access required" (ENG-2502)', async () => {
+    getUser.mockResolvedValue({ data: { user: { id: STAFF_USER_ID } } })
+    rpc.mockResolvedValue({ data: null, error: { message: 'connection terminated unexpectedly' } })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const res = await GET_DETAIL(new NextRequest(`http://localhost/api/workspaces/${WORKSPACE_ID}`), DETAIL_PARAMS)
+    expect(res.status).toBe(500)
+    const body = await res.json()
+    expect(body.error).toMatch(/Could not load this workspace/)
+    expect(JSON.stringify(body)).not.toContain('connection terminated')
+    expect(detailTerminal).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
+
   it('a missing workspace still answers 404', async () => {
     getUser.mockResolvedValue({ data: { user: { id: STAFF_USER_ID } } })
     rpc.mockResolvedValue({ data: true, error: null })

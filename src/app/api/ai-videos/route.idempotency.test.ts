@@ -228,6 +228,8 @@ describe('POST /api/ai-videos idempotency and caps (ENG-1781)', () => {
 
     const failed = await POST(request({ idempotencyKey: KEY }))
     expect(failed.status).toBe(500)
+    // ENG-2502: the thrown error's own text stays in the server log, never in the reply.
+    expect(await failed.json()).toEqual({ error: 'This video could not start. Please try again.' })
     expect(setup.rpcs.filter(call => call.fn === 'deduct_credits')).toHaveLength(1)
     expect(setup.rpcs.filter(call => call.fn === 'refund_credits')).toHaveLength(1)
     expect(setup.updates).toContainEqual({

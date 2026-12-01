@@ -22,7 +22,12 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
-  if (staffError || !isStaff) {
+  if (staffError) {
+    // ENG-2502 — an outage is a server error, not "no access".
+    console.error('[workspaces/[id]] staff check failed:', staffError.message)
+    return NextResponse.json({ error: WORKSPACE_READ_FAILED }, { status: 500 })
+  }
+  if (!isStaff) {
     return NextResponse.json({ error: 'Staff access required' }, { status: 403 })
   }
 

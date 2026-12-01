@@ -12,6 +12,7 @@ import {
 } from '@/lib/workspace/workspace-references'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
+import { brandPictureScoreAllowed } from '@/lib/ai/enhance-rate-limit'
 import { isUnsavedStylePreview, removeUnusedPicture, STYLE_PREVIEW_REPLY } from '@/lib/brand/workspace-look'
 
 export const maxDuration = 30
@@ -183,8 +184,9 @@ export async function POST(
     }
 
     // #345: score for text density (best-effort) so a text-heavy promote is kept out of Seedream
-    // conditioning. Fails open, never blocks.
-    await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
+    // conditioning. Fails open, never blocks. ENG-2502: capped per person; over the cap the
+    // background pass scores it later.
+    if (await brandPictureScoreAllowed(user.id)) await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
 
     return NextResponse.json({ success: true, alreadyInBrandKit: false })
   } catch (error) {
