@@ -746,9 +746,31 @@ function pushLine(lines: string[], value: unknown) {
   if (text && text.length <= 220 && !lines.includes(text)) lines.push(text)
 }
 
+/** Where a brand's saved photos live, as a render snapshot names them (`brand-kit-assets/<path>`). */
+const BRAND_PHOTO_PREFIX = 'brand-kit-assets/'
+
+/**
+ * ENG-2511 — the brand's own saved photo a slide's picture was made from, as a path in the brand-kit
+ * bucket, read from the piece's render snapshot (painted `content_asset`, or layered `asset`). A
+ * painted deck's slide pictures are all generated, so this record is the only place its real photo
+ * is kept. A web photo's record names the page it was found on, not a picture: it is not taken.
+ */
+function brandPhotoOfSlide(slide: Record<string, unknown> | null): string | null {
+  const painted = asRecord(slide?.content_asset)
+  const layered = asRecord(slide?.asset)
+  const asset = painted ?? layered
+  const type = painted ? painted.asset_type : layered?.type
+  const source = textOf(painted ? painted.source_url : layered?.sourceUrl)
+  if (!asset || type !== 'real_photo' || asset.rendered === false) return null
+  if (!source.startsWith(BRAND_PHOTO_PREFIX)) return null
+  const path = source.slice(BRAND_PHOTO_PREFIX.length)
+  return path && !path.includes('..') ? path : null
+}
+
 /**
  * Lines and photo URLs taken from a piece that is already approved. Generated pictures are not
- * photos. Returns null when the piece has no sentence to reuse.
+ * photos; the brand's saved photo a painted slide was made from is (ENG-2511). Returns null when
+ * the piece has no sentence to reuse.
  */
 export function approvedPreviewFromPiece(piece: PieceShape): { title: string; lines: string[]; photos: string[] } | null {
   const lines: string[] = []
@@ -768,6 +790,11 @@ export function approvedPreviewFromPiece(piece: PieceShape): { title: string; li
     if (image && !generated.has(image)) photos.push(image)
   }
   pushLine(lines, copy?.story_summary)
+  const snapshot = asRecord(asRecord(copy?.render_metadata)?.qa_snapshot)
+  for (const slide of Array.isArray(snapshot?.slides) ? snapshot.slides : []) {
+    const photo = brandPhotoOfSlide(asRecord(slide))
+    if (photo && !photos.includes(photo)) photos.push(photo)
+  }
   const content = asRecord(piece.content)
   if (lines.length === 0 && content) {
     pushLine(lines, content.title)
