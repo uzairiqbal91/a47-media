@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest'
+import type { PoolClient } from 'pg'
 import { asAdmin, asRole, closePool, getPool, seedUser } from './db'
 
 const COST = 75 // ENG-1142: US cents of usage
@@ -30,6 +31,61 @@ async function reserve(publisherId: string, cloneId: string) {
       [cloneId, publisherId],
     ),
   )
+}
+
+type RefundRow = { refund_clone_credits: number }
+
+/**
+ * Two refunds of one clone on two connections, each in its own open transaction, with `winner`
+ * taking the clone row lock first. Proves the loser is parked on that row lock (and nothing else)
+ * until the winner commits, then sees the clone already refunded. A lock-order deadlock would
+ * surface as SQLSTATE 40P01 here, not a hang.
+ */
+async function refundWhileOtherConnectionWaits(
+  fixture: { publisherId: string; cloneId: string },
+  winner: 'first' | 'second',
+): Promise<[number, number]> {
+  const first = await getPool().connect()
+  const second = await getPool().connect()
+  const [holder, waiter] = winner === 'first' ? [first, second] : [second, first]
+  const refund = (client: PoolClient) =>
+    client.query<RefundRow>(`SELECT refund_clone_credits($1, 5, 'refund', $2)`, [fixture.publisherId, fixture.cloneId])
+  try {
+    for (const client of [first, second]) {
+      await client.query('BEGIN')
+      await client.query('SET LOCAL ROLE service_role')
+    }
+    const holderPid = (await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
+    const waiterPid = (await waiter.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
+
+    const held = await refund(holder)
+    const waiting = refund(waiter)
+    waiting.catch(() => {}) // awaited below; never an unhandled rejection while we poll
+    expect(await blockingPids(waiterPid)).toEqual([holderPid])
+
+    await holder.query('COMMIT')
+    const waited = await waiting
+    await waiter.query('COMMIT')
+    return [held.rows[0].refund_clone_credits, waited.rows[0].refund_clone_credits]
+  } finally {
+    await first.query('ROLLBACK').catch(() => {})
+    await second.query('ROLLBACK').catch(() => {})
+    first.release()
+    second.release()
+  }
+}
+
+/** Waits (up to 10 s) until `pid` is blocked on a lock, and returns the pids blocking it. */
+async function blockingPids(pid: number): Promise<number[]> {
+  const deadline = Date.now() + 10_000
+  while (Date.now() < deadline) {
+    const blockers = await asAdmin(async (db) =>
+      (await db.query<{ pids: number[] }>('SELECT pg_blocking_pids($1) AS pids', [pid])).rows[0].pids,
+    )
+    if (blockers.length > 0) return blockers
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error(`connection ${pid} never waited on the clone row lock`)
 }
 
 afterAll(closePool)
@@ -596,7 +652,7 @@ describe('voice clone domain billing ledger', () => {
     expect(result.retry).toHaveLength(1)
   })
 
-  it('refunds a charged failed clone once under two real concurrent connections and rejects wrong owner/status', async () => {
+  it.each(['first', 'second'] as const)('refunds a charged failed clone once under two real concurrent connections (%s connection locks first) and rejects wrong owner/status', async (winner) => {
     const fixture = await seedRegistration()
     const stranger = await asAdmin((db) => seedUser(db))
     await reserve(fixture.publisherId, fixture.cloneId)
@@ -620,32 +676,13 @@ describe('voice clone domain billing ledger', () => {
     expect(wrongOwner.rows[0].refund_clone_credits).toBe(-1)
     await asAdmin((db) => db.query(`UPDATE cloned_voices SET status = 'failed', error_code = 'provider' WHERE id = $1`, [fixture.cloneId]))
 
-    const first = await getPool().connect()
-    const second = await getPool().connect()
-    try {
-      await first.query('BEGIN')
-      await second.query('BEGIN')
-      await first.query('SET LOCAL ROLE service_role')
-      await second.query('SET LOCAL ROLE service_role')
-      const one = first.query<{ refund_clone_credits: number }>(
-        `SELECT refund_clone_credits($1, 5, 'refund', $2)`,
-        [fixture.publisherId, fixture.cloneId],
-      )
-      const two = second.query<{ refund_clone_credits: number }>(
-        `SELECT refund_clone_credits($1, 5, 'refund', $2)`,
-        [fixture.publisherId, fixture.cloneId],
-      )
-      const a = await one
-      await first.query('COMMIT')
-      const b = await two
-      await second.query('COMMIT')
-      expect([a.rows[0].refund_clone_credits, b.rows[0].refund_clone_credits].sort((x, y) => x - y)).toEqual([-1, 300])
-    } finally {
-      await first.query('ROLLBACK').catch(() => {})
-      await second.query('ROLLBACK').catch(() => {})
-      first.release()
-      second.release()
-    }
+    // ENG-2504: the old version sent both refunds and awaited the FIRST connection's answer
+    // before committing either. When the second connection reached the clone row lock first, the
+    // first refund waited on it and the second only committed after the first answered: a wait
+    // cycle in the test itself, invisible to Postgres (the lock holder sits idle in transaction),
+    // so the test hung for 30 s instead of failing. Both orders now run on every pass.
+    const [held, waited] = await refundWhileOtherConnectionWaits(fixture, winner)
+    expect([held, waited]).toEqual([300, -1])
 
     const state = await asAdmin(async (db) => ({
       balance: (await db.query('SELECT balance FROM credits WHERE publisher_id = $1', [fixture.publisherId])).rows[0].balance,

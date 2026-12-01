@@ -33,6 +33,7 @@ import {
   STYLE_REDO_COST_USD,
   STYLE_SET_ROUND_SIZE,
   styleRedoHoldCents,
+  formatUsageDollars,
   styleRoundHoldCents,
   styleSetHoldCents,
 } from '@/lib/usage/prices'
@@ -163,14 +164,30 @@ export async function quoteStyleRound(
   const kind = input.kind ?? 'image_carousel'
   const count = await countStyleRoundsThisWeek(service, input.workspaceId, window.windowStart, window.resetsAt, kind)
   const cap = styleRoundCap({ roundsThisWeek: count, resetsAt: window.resetsAt, redo: false, kind })
+  const usageCents = styleRoundHoldCents()
+  // ENG-1553 — a client owner (or staff on a brand A47 never covers) who cannot pay for the whole round is
+  // told before Start, not after the reading. Staff who may still choose Run on A47 are not stopped here.
+  const short = cap.ok && billing.paidBy === 'client' && !staffMayRunOnA47(billing) && !(await workspaceCanPay(service, billing, usageCents))
   return {
-    usageCents: styleRoundHoldCents(),
+    usageCents,
     minutes: STYLE_ROUND_MINUTES,
     roundsLeftThisWeek: Math.max(0, styleRoundsPerWeek(kind) - count),
     resetsAt: window.resetsAt,
-    blocked: cap.ok ? null : { message: cap.message, resetsAt: cap.resetsAt },
+    blocked: !cap.ok
+      ? { message: cap.message, resetsAt: cap.resetsAt }
+      : short
+        ? { message: roundOutOfUsageMessage(billing, usageCents), resetsAt: window.resetsAt }
+        : null,
     billing,
   }
+}
+
+/** ENG-1553 — why a round cannot start when the payer's usage left is under the round's price. */
+export function roundOutOfUsageMessage(billing: Pick<WorkspaceBilling, 'actorIsStaff'>, usageCents: number): string {
+  const price = formatUsageDollars(usageCents)
+  return billing.actorIsStaff
+    ? `This customer's usage left does not cover a round of five style sets (${price}). A47 does not cover a customer's own brand.`
+    : `Your usage left does not cover a round of five style sets (${price}). It comes back when your week resets, or add extra usage.`
 }
 
 /** Rounds of this kind this week that count toward its cap. For the screen's "rounds left". */

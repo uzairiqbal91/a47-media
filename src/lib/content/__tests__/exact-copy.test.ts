@@ -10,6 +10,7 @@ import {
   buildOwnCopyArticle,
   exactCopyCaption,
   exactCopyDeck,
+  headlineOptionPair,
   ownCopyAsk,
   ownCopyExactAskedFor,
   ownCopySlideCount,
@@ -242,5 +243,43 @@ describe('ENG-975 — exactCopyDeck: other ways copy lays out its slides', () =>
     expect(exactCopyDeck('')).toBeNull()
     expect(exactCopyDeck(Array.from({ length: 21 }, (_, index) => `Slide ${index + 1}\nLine ${index + 1}.`).join('\n'))).toBeNull()
     expect(exactCopyDeck('Slide 2\nB.\nSlide 1\nA.')).toBeNull()
+  })
+})
+
+describe('ENG-2508 — a slide written as "headline" / "body" is two parts, never one headline', () => {
+  // Staging fee2a8f3 (Calm Runners, 27 Nov): the operator's slides were each two quoted lines joined by a slash, and the
+  // cover shipped `"Your long-run bottle" / "Built for the whole run."` as its headline.
+  const CALM_RUNNERS = [
+    'Slide 1: "Your long-run bottle" / "Built for the whole run."',
+    'Slide 2: "Carry-loop cap" / "Clip it to your running vest."',
+    'Slide 3: “Chug lid” / “Fast sips at every stop.”',
+  ].join('\n')
+
+  it('splits each slide into its headline and body, without the quote marks', () => {
+    expect(exactCopyDeck(CALM_RUNNERS)?.slides).toEqual([
+      { headline: 'Your long-run bottle', body: 'Built for the whole run.' },
+      { headline: 'Carry-loop cap', body: 'Clip it to your running vest.' },
+      { headline: 'Chug lid', body: 'Fast sips at every stop.' },
+    ])
+  })
+
+  it('keeps a real quote as the headline, quote marks and all', () => {
+    expect(exactCopyDeck('Slide 1: "They never look long-term."\nSlide 2: The fund lost 4% in a week.')?.slides[0])
+      .toEqual({ headline: '"They never look long-term."', body: '' })
+  })
+})
+
+describe('ENG-2508 — headlineOptionPair', () => {
+  it('reads "A" / "B" (straight or curly quotes, any number of parts) as a headline and what follows it', () => {
+    expect(headlineOptionPair('"Your long-run bottle" / "Built for the whole run."')).toEqual({ headline: 'Your long-run bottle', rest: ['Built for the whole run.'] })
+    expect(headlineOptionPair('  “Chug lid”/“Fast sips.” / "Every stop."  ')).toEqual({ headline: 'Chug lid', rest: ['Fast sips.', 'Every stop.'] })
+  })
+
+  it('leaves a real quote, a quote inside a headline, and a slash in ordinary words alone', () => {
+    expect(headlineOptionPair('"They never look long-term."')).toBeNull()
+    expect(headlineOptionPair('"Buy now" / "pay later" deals surge in the UAE')).toBeNull()
+    expect(headlineOptionPair('Rates rise 24/7 as banks "hold firm"')).toBeNull()
+    expect(headlineOptionPair('Black / white: the colours of the season')).toBeNull()
+    expect(headlineOptionPair('')).toBeNull()
   })
 })

@@ -11,7 +11,7 @@ import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
 import { callOpenRouter, callOpenRouterVisionWithFinishReason, GEMINI_FLASH_LATEST_MODEL, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
-import { staffStillAuthorised } from '@/lib/brand/style-generation-access'
+import { STYLE_GENERATOR_OWNER_OR_STAFF, styleActorStillAuthorised } from '@/lib/brand/style-generation-role'
 import { linesStillHardToRead } from '@/lib/brand/text-contrast'
 import {
   classifyStylePaintFailure,
@@ -38,9 +38,9 @@ import {
   UNSAVED_LETTER_REMOVED,
 } from '@/lib/brand/style-generation-contract'
 import { claimDedupedStylePicture } from '@/lib/brand/style-round-touch'
+import { loadPreviewStory } from '@/lib/brand/style-preview-story'
 import { blankExamplePng, checkLogoArea, fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide, measureExamplePage } from '@/lib/brand/style-generation-logo'
 import {
-  approvedPreviewFromPiece,
   buildVariationPlan,
   carouselPaintSize,
   checkPlannedBoxes,
@@ -49,7 +49,6 @@ import {
   logoAreaRepaintHint,
   letterRecipe,
   paintColours,
-  pickPreviewStory,
   readableRepaintHint,
   parseRefinePlan,
   readingFromReference,
@@ -127,6 +126,9 @@ export class StyleRoundRefusal extends Error {
 }
 
 export const ALREADY_RUNNING = 'A style round is already running for this brand.'
+/** ENG-1553 — the round's person lost access (no longer staff, or no longer the brand's paying owner). */
+const ACTOR_LOST_ACCESS = 'The person who started this round can no longer make style sets for this brand, so it was stopped.'
+const ACTOR_LOST_ACCESS_SET = 'The person who started this round can no longer make style sets for this brand, so this set stopped midway.'
 
 export function alreadyRunning(roundId: string): StyleRoundRefusal {
   return new StyleRoundRefusal(ALREADY_RUNNING, 409, { roundId })
@@ -168,7 +170,7 @@ async function loadRound(service: SupabaseClient, job: StyleGenerationJob): Prom
 }
 
 async function authorised(service: SupabaseClient, round: StyleGenerationRow, job: StyleGenerationJob): Promise<boolean> {
-  return staffStillAuthorised(service, round.workspaceId, round.createdBy ?? job.actorUserId)
+  return styleActorStillAuthorised(service, round.workspaceId, round.createdBy ?? job.actorUserId)
 }
 
 async function writeRound(
@@ -282,20 +284,6 @@ async function loadBrand(service: SupabaseClient, round: StyleGenerationRow): Pr
   }
 }
 
-async function loadStory(service: SupabaseClient, workspaceId: string): Promise<StyleGenerationInputs['story']> {
-  const { data, error } = await service
-    .from('content_outputs')
-    .select('id, carousel_copy, hero_image, content, generated_image_urls, reviewed_at')
-    .eq('client_workspace_id', workspaceId)
-    .eq('is_current', true)
-    .in('review_status', ['approved', 'published'])
-    .order('reviewed_at', { ascending: false, nullsFirst: false })
-    .limit(8)
-  if (error) throw new Error(`style generations: could not read an approved piece: ${error.message}`)
-  // A link outside the hosts the painter may fetch is no photo: signPath would drop it.
-  return pickPreviewStory((data ?? []) as Array<Parameters<typeof approvedPreviewFromPiece>[0]>, (photo) => !/^https?:\/\//i.test(photo) || isAllowedImageHost(photo))
-}
-
 async function loadReference(service: SupabaseClient, round: StyleGenerationRow): Promise<{ name: string; origin: string; slides: Array<{ assetId: string; path: string }> }> {
   const source = round.inputs.source
   let assetIds: string[] = []
@@ -347,7 +335,7 @@ function slideClassOf(analysis: ReferenceSlideAnalysis, index: number, count: nu
  */
 async function readTrendRound(service: SupabaseClient, round: StyleGenerationRow): Promise<{ continue: boolean; skipReading?: boolean }> {
   try {
-    const [brand, story] = await Promise.all([loadBrand(service, round), loadStory(service, round.workspaceId)])
+    const [brand, story] = await Promise.all([loadBrand(service, round), loadPreviewStory(service, round.workspaceId)])
     if (!story) throw new StyleRoundRefusal(NO_COPY, 400)
     const formatIds = round.inputs.trends?.formatIds ?? []
     if (formatIds.length !== STYLE_LETTERS.length) throw new StyleRoundRefusal('A trends round paints five formats.', 400)
@@ -423,7 +411,7 @@ export function readingRecorded(
 export async function readReferenceRound(service: SupabaseClient, job: StyleGenerationJob): Promise<{ continue: boolean; skipReading?: boolean }> {
   const round = await loadRound(service, job)
   if (!(await authorised(service, round, job))) {
-    await failRound(service, round, 'The person who started this round is no longer on the A47 team, so it was stopped.')
+    await failRound(service, round, ACTOR_LOST_ACCESS)
     return { continue: false }
   }
   if (round.inputs.mode === 'trends') return readTrendRound(service, round)
@@ -432,7 +420,7 @@ export async function readReferenceRound(service: SupabaseClient, job: StyleGene
     const [reference, brand, story] = await Promise.all([
       loadReference(service, round),
       loadBrand(service, round),
-      loadStory(service, round.workspaceId),
+      loadPreviewStory(service, round.workspaceId),
     ])
     const analysed: ReadingSlide[] = []
     const sample = reference.slides.slice(0, 8)
@@ -496,7 +484,7 @@ export async function approveReading(
   leaveOut: string[],
 ): Promise<void> {
   const round = await loadRound(service, job)
-  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal('Only the A47 team can generate style sets.', 403)
+  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal(STYLE_GENERATOR_OWNER_OR_STAFF, 403)
   if (round.status !== 'running' || round.inputs.stage !== 'awaiting_approval' || !round.inputs.reading) {
     throw new StyleRoundRefusal('This round is not waiting on the reading step.', 409)
   }
@@ -522,7 +510,7 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
     return { ok: false }
   }
   if (!(await authorised(service, round, job))) {
-    await failRound(service, round, 'The person who started this round is no longer on the A47 team, so it was stopped.')
+    await failRound(service, round, ACTOR_LOST_ACCESS)
     return { ok: false }
   }
   try {
@@ -1107,12 +1095,12 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
     ? { variation, paint: parsed.data }
     : null
   if (!(await authorised(service, round, job))) {
-    await failRound(service, round, 'The person who started this round is no longer on the A47 team, so it was stopped.')
+    await failRound(service, round, ACTOR_LOST_ACCESS)
     // A re-run (the step retries) can land here with the hold placed and slides painted.
     if (open?.variation.charge_status === 'held') {
       await stopSetBeforePaint(service, round, open.variation, letter, open.paint, {
         uncharged: 'The round was stopped. Nothing was charged.',
-        held: 'The person who started this round is no longer on the A47 team, so this set stopped midway. The hold was kept because the paint could not be confirmed.',
+        held: `${ACTOR_LOST_ACCESS_SET} The hold was kept because the paint could not be confirmed.`,
       })
     }
     return
@@ -1531,7 +1519,7 @@ export async function adoptVariation(
   videoCover = false,
 ): Promise<{ referenceSetId: string }> {
   const round = await loadRound(service, job)
-  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal('Only the A47 team can generate style sets.', 403)
+  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal(STYLE_GENERATOR_OWNER_OR_STAFF, 403)
   // ENG-1545 — the version on screen (restored or newest painted), not a newer one still painting.
   const variation = currentVariation(await listStyleVariations(service, round.id), letter)
   if (!variation) throw new StyleRoundRefusal('That set was not found', 404)
@@ -1571,7 +1559,7 @@ export async function openRetry(
   letter: StyleLetter,
 ): Promise<{ version: number; variationId: string }> {
   const round = await loadRound(service, job)
-  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal('Only the A47 team can generate style sets.', 403)
+  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal(STYLE_GENERATOR_OWNER_OR_STAFF, 403)
   const rows = await listStyleVariations(service, round.id)
   const variation = latestVariation(rows, letter)
   if (!variation) throw new StyleRoundRefusal('That set was not found', 404)
@@ -1667,7 +1655,7 @@ export async function openRefine(
   body: RefineStyleVariationBody,
 ): Promise<{ version: number; variationId: string; usageCents: number }> {
   const round = await loadRound(service, job)
-  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal('Only the A47 team can generate style sets.', 403)
+  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal(STYLE_GENERATOR_OWNER_OR_STAFF, 403)
   if (round.status === 'failed') throw new StyleRoundRefusal('This round did not finish. Start a new round instead.', 409)
   const rows = await listStyleVariations(service, round.id)
   const painting = (row: VariationRowForView | null) => {
@@ -1748,7 +1736,7 @@ export async function restoreVariationVersion(
   version: number,
 ): Promise<{ letter: StyleLetter; currentVersion: number }> {
   const round = await loadRound(service, job)
-  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal('Only the A47 team can generate style sets.', 403)
+  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal(STYLE_GENERATOR_OWNER_OR_STAFF, 403)
   const rows = await listStyleVariations(service, round.id)
   const target = rows.find((row) => row.letter === letter && row.version === version)
   if (!target) throw new StyleRoundRefusal('That version was not found', 404)

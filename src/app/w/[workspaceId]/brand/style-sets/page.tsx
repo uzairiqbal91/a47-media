@@ -1,13 +1,13 @@
 import { notFound, redirect } from 'next/navigation'
 
 import { getRequestAuth } from '@/lib/auth/request-auth'
-import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveWorkspaceActorForRender } from '@/lib/workspace/render-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { loadBrandBook } from '@/lib/clients/brand-book'
 import { loadReferenceSets } from '@/lib/brand/reference-sets'
 import { brandSetupHref } from '@/lib/clients/brand-screen-param'
 import { STYLE_SET_ROUND_PARAM, isStyleSetGeneratorEnabled, styleSetGeneratorHref, styleSetProviderKind } from '@/lib/brand/style-set-generator'
+import { styleGeneratorRoleForPage } from '@/lib/brand/style-generation-role'
 import { DesktopOnly } from '@/components/workspace/DesktopOnly'
 import { StyleSetWizard } from '@/components/workspace/brand/style-sets/StyleSetWizard'
 import { REEL_ROUND_PARAM } from '@/lib/brand/reel-round-client'
@@ -18,11 +18,11 @@ import { REEL_ROUND_PARAM } from '@/lib/brand/reel-round-client'
  *
  * ─── The gate ───
  *
- * Staff only, behind `STYLE_SET_GENERATOR_ENABLED` (ENG-1544: staff first, clients in Phase 4,
- * ENG-1553). The same admission as Brand Setup (`resolveWorkspaceActor`), then `isStaffActor`: a
- * non-staff owner or an allowlisted client gets a 404, not a read-only copy, because this page's
- * only purpose is to spend the client's usage. The flag off is a 404 too, so nothing hints at the
- * route on staging until it is switched on.
+ * Behind `STYLE_SET_GENERATOR_ENABLED`. ENG-1544 opened it to staff; ENG-1553 (Andre, 1 Dec 2026) to
+ * every client owner, whoever pays for the brand. The same admission as Brand Setup
+ * (`resolveWorkspaceActor`), then the routes' rule (`styleGeneratorRoleForPage`): anyone else (an
+ * allowlisted reviewer, an external person) gets a 404, not a
+ * read-only copy, because this page's only purpose is to spend usage. The flag off is a 404 too.
  *
  * Desktop only like the other Brand Setup screens: five decks side by side need the width.
  */
@@ -44,8 +44,8 @@ export default async function StyleSetGeneratorPage({ params, searchParams }: Pr
   const actor = await resolveWorkspaceActorForRender(workspaceId, user.id)
   if (!actor.ok) notFound()
   const { workspace, client } = actor
-  const isStaff = await isStaffActor(client, user.id)
-  if (!isStaff) notFound()
+  const role = await styleGeneratorRoleForPage(client, { workspaceId, userId: user.id, via: actor.via })
+  if (!role) notFound()
 
   const roundParam = query[STYLE_SET_ROUND_PARAM]
   const roundId = typeof roundParam === 'string' && roundParam.trim() ? roundParam.trim() : null
@@ -75,6 +75,7 @@ export default async function StyleSetGeneratorPage({ params, searchParams }: Pr
         initialRoundId={roundId}
         initialReelRoundId={reelRoundId}
         currentStyleName={currentStyle?.name ?? null}
+        role={role}
       />
     </DesktopOnly>
   )

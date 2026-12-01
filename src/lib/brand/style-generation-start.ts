@@ -13,6 +13,7 @@ import { suggestTrendFormatsForBrand } from '@/lib/brand/style-trend-suggest'
 import { findRunningReelRound, reelRoundIsStale, releaseStaleReelRound } from '@/lib/brand/reel-style-round'
 import { ALREADY_RUNNING, StyleRoundRefusal, alreadyRunning, releaseStaleRound } from '@/lib/brand/style-generation-run'
 import { findRunningStyleGeneration, insertStyleGeneration } from '@/lib/brand/style-generation-store'
+import { NO_APPROVED_POST, loadPreviewStory } from '@/lib/brand/style-preview-story'
 import { quoteStyleRound } from '@/lib/usage/style-set-billing'
 
 const NOT_A_POST = 'Paste a link to an Instagram photo or carousel post.'
@@ -109,14 +110,18 @@ export async function saveExampleAsIs(
  * round blocks too (one round of either kind per brand); the screen shows a running picture round itself.
  */
 export async function styleRoundStartInfo(service: SupabaseClient, workspaceId: string, actorUserId: string, now: number = Date.now()): Promise<StyleRoundStartInfo> {
-  const [quote, reel] = await Promise.all([
+  const [quote, reel, story] = await Promise.all([
     quoteStyleRound(service, { workspaceId, actorUserId, now }),
     findRunningReelRound(service, workspaceId),
+    loadPreviewStory(service, workspaceId),
   ])
   const reelRunning = reel && !reelRoundIsStale(reel, now)
+  // ENG-2510 — a picture round is previewed on an approved post: with none, say so before Paint.
+  const needsApprovedPost = !quote.blocked && !story
   return {
     quote: { usageCents: quote.usageCents, minutes: quote.minutes, roundsLeftThisWeek: quote.roundsLeftThisWeek, resetsAt: quote.resetsAt },
-    blocked: quote.blocked?.message ?? (reelRunning ? REEL_ROUND_RUNNING : null),
+    blocked: quote.blocked?.message ?? (needsApprovedPost ? NO_APPROVED_POST : reelRunning ? REEL_ROUND_RUNNING : null),
+    ...(needsApprovedPost ? { needsApprovedPost: true } : {}),
   }
 }
 
@@ -153,6 +158,9 @@ export async function openStyleRound(
     now: input.now,
   })
   if (quote.blocked) throw new StyleRoundRefusal(quote.blocked.message, 429)
+  // ENG-2510 — the round would stop at its reading with no approved post to preview on; refuse it
+  // here, before a pasted post is read or a round is counted.
+  if (!(await loadPreviewStory(service, input.workspaceId))) throw new StyleRoundRefusal(NO_APPROVED_POST, 400)
   const linkedSet = link ? await setForInstagramLink(service, { workspaceId: input.workspaceId, actorUserId: input.actorUserId, link, saved: savedForLink }) : null
   const kit = await brandKitId(service, input.workspaceId)
   const inputs: StyleGenerationInputs = {

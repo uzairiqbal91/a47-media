@@ -7,8 +7,9 @@
  * The tables and the stored shapes are ENG-1540's (`style-generations.ts`); this file is only what
  * a screen needs to draw a round.
  *
- * Staff only (ENG-1544): the page refuses anyone who is not staff, and the Styles tile shows the
- * entry only to staff while the flag is on.
+ * Who may use it (ENG-1544, ENG-1553): staff, and the brand's owner whoever pays for the brand
+ * (`style-generation-role.ts`). The page refuses anyone else, and the Styles tile shows the
+ * entry only to them while the flag is on.
  */
 import type { StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
 import type { StyleChargeStatus, StyleGenerationKind, StyleGenerationStatus, StyleVariationLetter } from '@/lib/brand/style-generations'

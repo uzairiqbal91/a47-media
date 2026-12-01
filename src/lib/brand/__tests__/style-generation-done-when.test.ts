@@ -27,6 +27,7 @@ const {
   savePaintState,
   runChargedPaint,
   reportOpsAlert,
+  resolveWorkspaceBilling,
 } = vi.hoisted(() => ({
   getUser: vi.fn(),
   resolveWorkspaceActor: vi.fn(),
@@ -48,6 +49,13 @@ const {
   savePaintState: vi.fn(),
   runChargedPaint: vi.fn(),
   reportOpsAlert: vi.fn(),
+  resolveWorkspaceBilling: vi.fn(),
+}))
+
+// ENG-1553 — who pays decides whether a client owner may make style sets.
+vi.mock('@/lib/usage/workspace-payer', async (orig) => ({
+  ...(await orig<typeof import('@/lib/usage/workspace-payer')>()),
+  resolveWorkspaceBilling,
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -117,12 +125,17 @@ vi.mock('@/lib/brand/reference-sets', async (orig) => {
 const { savePostLinkAsSet } = vi.hoisted(() => ({ savePostLinkAsSet: vi.fn() }))
 vi.mock('@/lib/brand/instagram-post-set', async (orig) => ({ ...(await orig<typeof import('@/lib/brand/instagram-post-set')>()), savePostLinkAsSet }))
 
+// ENG-2510 — the approved post a round is previewed on. A story by default; null for "none yet".
+const { loadPreviewStory } = vi.hoisted(() => ({ loadPreviewStory: vi.fn() }))
+vi.mock('@/lib/brand/style-preview-story', async (orig) => ({ ...(await orig<typeof import('@/lib/brand/style-preview-story')>()), loadPreviewStory }))
+
 vi.mock('@/lib/brand/style-generations', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generations')>()
   return { ...actual, updateStyleVariation }
 })
 
-import { authoriseStyleGeneration, STYLE_STAFF_ONLY } from '@/lib/brand/style-generation-access'
+import { authoriseStyleGeneration } from '@/lib/brand/style-generation-access'
+import { STYLE_GENERATOR_OWNER_OR_STAFF } from '@/lib/brand/style-generation-role'
 import {
   abandonUnstartedRetry,
   activeStyleGeneration,
@@ -138,6 +151,7 @@ import {
   readingRecorded,
 } from '@/lib/brand/style-generation-run'
 import { instagramLinkForms, openStyleRound, REEL_ROUND_RUNNING, styleRoundStartInfo } from '@/lib/brand/style-generation-start'
+import { NO_APPROVED_POST } from '@/lib/brand/style-preview-story'
 import { POST as startRound } from '@/app/api/w/[workspaceId]/brand-kit/style-generations/route'
 import { GET as readStartInfo } from '@/app/api/w/[workspaceId]/brand-kit/style-generations/start-info/route'
 import { approveStyleReadingBodySchema, startStyleGenerationBodySchema, styleGenerationView, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
@@ -263,10 +277,11 @@ beforeEach(() => {
   savePaintState.mockResolvedValue(undefined)
   reportOpsAlert.mockResolvedValue({ outcome: 'inserted' })
   findRunningStyleGeneration.mockResolvedValue(null)
+  loadPreviewStory.mockResolvedValue({ contentOutputId: 'piece', title: 'Kenya sells a stake', lines: ['Kenya sells a stake'], photos: [] })
 })
 
-describe('routes are staff only', () => {
-  it('returns 401 with no session, 403 for an external, and 403 for an owner who is not staff', async () => {
+describe('who may use the routes (ENG-1553: staff, and client owners whoever pays)', () => {
+  it('returns 401 with no session and 403 for an external', async () => {
     getUser.mockResolvedValue({ data: { user: null } })
     const unsigned = await authoriseStyleGeneration(WS)
     expect(unsigned.ok).toBe(false)
@@ -278,14 +293,38 @@ describe('routes are staff only', () => {
     expect(external.ok).toBe(false)
     if (!external.ok) expect(external.response.status).toBe(403)
     expect(isStaffActor).not.toHaveBeenCalled()
+  })
 
+  it('lets a client owner in when the brand is billed to their own account', async () => {
+    staffActor()
+    resolveWorkspaceActor.mockResolvedValue({ ok: true, client: fakeClient(), workspaceId: WS, actorUserId: ACTOR, via: 'owner' })
+    isStaffActor.mockResolvedValue(false)
+    resolveWorkspaceBilling.mockResolvedValue({ paidBy: 'client' })
+    const owner = await authoriseStyleGeneration(WS)
+    expect(owner.ok).toBe(true)
+    if (owner.ok) expect(owner.role).toBe('owner')
+  })
+
+  it('lets an owner in when A47 pays for the brand (Andre, 1 Dec 2026)', async () => {
+    staffActor()
+    resolveWorkspaceActor.mockResolvedValue({ ok: true, client: fakeClient(), workspaceId: WS, actorUserId: ACTOR, via: 'owner' })
+    isStaffActor.mockResolvedValue(false)
+    resolveWorkspaceBilling.mockResolvedValue({ paidBy: 'a47' })
+    const a47Paid = await authoriseStyleGeneration(WS)
+    expect(a47Paid.ok).toBe(true)
+    if (a47Paid.ok) expect(a47Paid.role).toBe('owner')
+  })
+
+  it('refuses a non-staff person admitted any other way (an allowlisted reviewer)', async () => {
     staffActor()
     isStaffActor.mockResolvedValue(false)
-    const owner = await authoriseStyleGeneration(WS)
-    expect(owner.ok).toBe(false)
-    if (!owner.ok) {
-      expect(owner.response.status).toBe(403)
-      expect(await owner.response.json()).toEqual({ error: STYLE_STAFF_ONLY })
+    resolveWorkspaceBilling.mockResolvedValue({ paidBy: 'a47' })
+    resolveWorkspaceActor.mockResolvedValue({ ok: true, client: fakeClient(), workspaceId: WS, actorUserId: ACTOR, via: 'allowlist' })
+    const guest = await authoriseStyleGeneration(WS)
+    expect(guest.ok).toBe(false)
+    if (!guest.ok) {
+      expect(guest.response.status).toBe(403)
+      expect(await guest.response.json()).toEqual({ error: STYLE_GENERATOR_OWNER_OR_STAFF })
     }
   })
 })
@@ -357,6 +396,56 @@ describe('start refusals', () => {
     expect((await styleRoundStartInfo(fakeClient() as never, WS, ACTOR, now)).blocked).toBe(REEL_ROUND_RUNNING)
     vi.mocked(findRunningReelRound).mockResolvedValueOnce({ id: ROUND, updatedAt: '2026-10-29T06:00:00.000Z' } as never)
     expect((await styleRoundStartInfo(fakeClient() as never, WS, ACTOR, now)).blocked).toBeNull()
+  })
+
+  describe('a brand with no approved post yet (ENG-2510)', () => {
+    const open = { usageCents: 265, minutes: 3, roundsLeftThisWeek: 2, resetsAt: '2026-11-04T15:00:00.000Z', blocked: null, billing: { paidBy: 'client', billingPublisherId: ACTOR, a47Reason: null } }
+
+    it('start-info greys out Paint with "Approve a post first" before anything starts', async () => {
+      quoteStyleRound.mockResolvedValue(open)
+      loadPreviewStory.mockResolvedValue(null)
+      const info = await styleRoundStartInfo(fakeClient() as never, WS, ACTOR)
+      expect(info).toEqual({ quote: { usageCents: 265, minutes: 3, roundsLeftThisWeek: 2, resetsAt: '2026-11-04T15:00:00.000Z' }, blocked: NO_APPROVED_POST, needsApprovedPost: true })
+      expect(loadPreviewStory).toHaveBeenCalledWith(expect.anything(), WS)
+      expect(insertStyleGeneration).not.toHaveBeenCalled()
+    })
+
+    it('start-info keeps the week cap as the reason when both apply, and says nothing extra with a post', async () => {
+      loadPreviewStory.mockResolvedValue(null)
+      quoteStyleRound.mockResolvedValue({ ...open, roundsLeftThisWeek: 0, blocked: { message: 'This brand has already made 3 style rounds this week.', resetsAt: open.resetsAt } })
+      const capped = await styleRoundStartInfo(fakeClient() as never, WS, ACTOR)
+      expect(capped.blocked).toBe('This brand has already made 3 style rounds this week.')
+      expect(capped.needsApprovedPost).toBeUndefined()
+
+      loadPreviewStory.mockResolvedValue({ contentOutputId: 'piece', title: 'A post', lines: ['A post'], photos: ['https://x.supabase.co/a.jpg'] })
+      quoteStyleRound.mockResolvedValue(open)
+      const fine = await styleRoundStartInfo(fakeClient() as never, WS, ACTOR)
+      expect(fine.blocked).toBeNull()
+      expect(fine.needsApprovedPost).toBeUndefined()
+    })
+
+    it.each([
+      ['an example', { kind: 'image_carousel', mode: 'make_it_mine', source: { instagramPostUrl: 'https://www.instagram.com/p/NEW123/' } }],
+      ['trending formats', { kind: 'image_carousel', mode: 'trends', source: { trendFormatIds: [] } }],
+    ] as const)('the start route refuses a round from %s: no round, no post read, nothing charged', async (_label, body) => {
+      quoteStyleRound.mockResolvedValue(open)
+      loadPreviewStory.mockResolvedValue(null)
+      // The link is not saved yet, so a round that got past the check would read the post.
+      const unsaved = {
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              in: () => ({ limit: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+              maybeSingle: async () => ({ data: { id: WS, brand_kit_id: KIT }, error: null }),
+            }),
+          }),
+        }),
+      }
+      await expect(openStyleRound(unsaved as never, { workspaceId: WS, actorUserId: ACTOR, body: body as never }))
+        .rejects.toMatchObject({ status: 400, message: NO_APPROVED_POST })
+      expect(savePostLinkAsSet).not.toHaveBeenCalled()
+      expect(insertStyleGeneration).not.toHaveBeenCalled()
+    })
   })
 
   it('returns 503 when the job does not start, marks the round failed, and does not charge', async () => {

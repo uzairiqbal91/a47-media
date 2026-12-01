@@ -202,6 +202,18 @@ describe('storedSlideCopy — the words on a slide are the words the copy pass s
       .toBe('Size was never the real barrier.')
     expect(storedSlideCopy({ headline: '' }, { isCover: true, articleTitle: null }).headline).toBe('')
   })
+
+  it('ENG-2508 — a stored `"A" / "B"` headline is drawn as headline A over body B, never as one line with its slash', () => {
+    // Staging fee2a8f3 (Calm Runners): stored before the exact-copy split read the pair.
+    expect(storedSlideCopy({ headline: '"Your long-run bottle" / "Built for the whole run."', body: '' }, { isCover: true }))
+      .toEqual({ eyebrow: undefined, headline: 'Your long-run bottle', body: 'Built for the whole run.' })
+    // A body already there stays, under the second part.
+    expect(storedSlideCopy({ headline: '"Chug lid" / "Fast sips."', body: 'At every stop.' }, { isCover: false }).body)
+      .toBe('Fast sips.\nAt every stop.')
+    // A real quote is left as it is.
+    expect(storedSlideCopy({ headline: '"They never look long-term."', body: 'An investor on the sell-off.' }, { isCover: true }))
+      .toEqual({ eyebrow: undefined, headline: '"They never look long-term."', body: 'An investor on the sell-off.' })
+  })
 })
 
 describe('selectCarouselSlideArchetype', () => {

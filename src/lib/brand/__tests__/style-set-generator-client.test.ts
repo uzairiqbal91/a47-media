@@ -136,11 +136,11 @@ describe('style set api provider (ENG-1543 contract)', () => {
 describe('startInfo (ENG-1782)', () => {
   it('reads the price before Start and passes a refusal through', async () => {
     const info = { quote: { usageCents: 265, minutes: 3, roundsLeftThisWeek: 2, resetsAt: '2026-11-04T15:00:00.000Z' }, blocked: null }
-    replies.push(() => json(info), () => json({ error: 'Only the A47 team can generate style sets.' }, 403))
+    replies.push(() => json(info), () => json({ error: "Only the brand's owner or the A47 team can make style sets." }, 403))
     const provider = createApiProvider(WS)
     expect(await provider.startInfo()).toEqual(info)
     expect(calls[0].url).toBe(`${BASE}/start-info`)
-    await expect(provider.startInfo()).rejects.toThrow('Only the A47 team')
+    await expect(provider.startInfo()).rejects.toThrow("Only the brand's owner or the A47 team")
   })
 })
 

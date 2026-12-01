@@ -23,6 +23,7 @@ export function SaveDialog({
   busy,
   onClose,
   onSave,
+  canTag = true,
 }: {
   variation: StyleRoundVariation | null
   /** The style in use today, named so the person knows what stays saved. */
@@ -30,6 +31,8 @@ export function SaveDialog({
   busy: boolean
   onClose: () => void
   onSave: (input: { name: string; useNow: boolean; tags: string[]; videoCover: boolean }) => void
+  /** ENG-1553 — tags are saved by the staff-only style-set editor, so a client owner is not offered them. */
+  canTag?: boolean
 }) {
   const [name, setName] = useState('')
   const [useNow, setUseNow] = useState(true)
@@ -64,7 +67,7 @@ export function SaveDialog({
               <Label htmlFor="style-set-name" className="font-sans text-sm font-semibold text-muted-foreground">Name</Label>
               <Input id="style-set-name" value={name} onChange={(e) => setName(e.target.value)} className="h-11 font-sans text-base font-medium" />
             </div>
-            <TagPicker tags={tags} suggestions={suggestions} fixedTags={STYLE_SET_TOPIC_TAGS} onChange={setTags} disabled={busy} testId="save-tags" />
+            {canTag && <TagPicker tags={tags} suggestions={suggestions} fixedTags={STYLE_SET_TOPIC_TAGS} onChange={setTags} disabled={busy} testId="save-tags" />}
             <label className="flex cursor-pointer items-center gap-3.5">
               <Switch checked={videoCover} onCheckedChange={setVideoCover} data-testid="save-video-cover" />
               <span className="font-sans text-sm font-semibold text-foreground">Matching video cover</span>

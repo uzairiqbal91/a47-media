@@ -104,13 +104,15 @@ describe('every route that calls a model directly charges or rate-limits (ENG-24
 describe('pinned: uncharged model calls bounded another way (ENG-2488)', () => {
   const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'utf8')
 
-  // Bounded per DISTINCT picture only, not per person: a script promoting many different pictures is
-  // not capped. Small (one Flash call each), known, not yet limited. The pin keeps the dedupe in place.
-  it('brand-kit upload scoring (one Gemini Flash vision call) runs once per distinct picture, deduplicated by sha1 per kit', () => {
+  // Bounded per distinct picture (sha1 per kit) and, since ENG-2502, per person: over the cap the
+  // picture is saved unscored and the background pass scores it. The pin keeps both bounds in place.
+  it('brand-kit upload scoring (one Gemini Flash vision call) runs once per distinct picture and is capped per person', () => {
     const route = read('src/app/api/w/[workspaceId]/brand-kit/assets/promote/route.ts')
     expect(route).toContain('scoreUploadedBrandAsset(')
     expect(route).toContain(".eq('sha1', sha1)")
     expect(route.indexOf(".eq('sha1', sha1)")).toBeLessThan(route.indexOf('scoreUploadedBrandAsset('))
+    expect(route).toContain('brandPictureScoreAllowed(user.id)')
+    expect(route.indexOf('brandPictureScoreAllowed(user.id)')).toBeLessThan(route.indexOf('scoreUploadedBrandAsset(client'))
   })
 
   it('MCP set_up_brand_voice claims one of the day\'s free drafts before its model call', () => {

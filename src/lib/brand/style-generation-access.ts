@@ -1,26 +1,24 @@
 /**
- * ENG-1543 — who may start a style round.
+ * ENG-1543 / ENG-1553 — who may start and work a style round, for the routes.
  *
- * Workspace access is `created_by = actor OR is_staff(actor)`, checked by `resolveWorkspaceActor`.
- * This feature is staff only on top of that: an owner who is not staff is refused. An external
- * reviewer is refused by `forbidIfExternal`. The service role is not a person.
+ * Workspace access is `created_by = actor OR is_staff(actor)`, checked by `resolveWorkspaceActor`. An
+ * external reviewer is refused by `forbidIfExternal`. Then `styleGeneratorRole`: staff, or the brand's
+ * owner, whoever pays for the brand (ENG-1553). The service role is not a person.
  */
 import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { styleGeneratorRole, type StyleGeneratorRole } from '@/lib/brand/style-generation-role'
 import { isStyleSetGeneratorEnabled } from '@/lib/brand/style-set-generator'
 import { createClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
-  isStaffActor,
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 
-export const STYLE_STAFF_ONLY = 'Only the A47 team can generate style sets.'
-
 export type StyleGenerationAccess =
-  | { ok: true; client: SupabaseClient; workspaceId: string; actorUserId: string }
+  | { ok: true; client: SupabaseClient; workspaceId: string; actorUserId: string; role: StyleGeneratorRole }
   | { ok: false; response: Response }
 
 export async function authoriseStyleGeneration(workspaceId: string): Promise<StyleGenerationAccess> {
@@ -36,26 +34,8 @@ export async function authoriseStyleGeneration(workspaceId: string): Promise<Sty
   const externalDenial = await forbidIfExternal(actor.client, user.id)
   if (externalDenial) return { ok: false, response: externalDenial }
 
-  const staff = await isStaffActor(actor.client, actor.actorUserId)
-  if (!staff) return { ok: false, response: NextResponse.json({ error: STYLE_STAFF_ONLY }, { status: 403 }) }
+  const role = await styleGeneratorRole(actor.client, { workspaceId: actor.workspaceId, userId: actor.actorUserId, via: actor.via })
+  if (!role.ok) return { ok: false, response: NextResponse.json({ error: role.message }, { status: role.status }) }
 
-  return { ok: true, client: actor.client, workspaceId: actor.workspaceId, actorUserId: actor.actorUserId }
-}
-
-/**
- * The job's stored person, checked again before a side effect. A staff flag removed after the
- * round started stops the paint. The workflow's service client is not the authorization.
- */
-export async function staffStillAuthorised(
-  service: SupabaseClient,
-  workspaceId: string,
-  actorUserId: string,
-): Promise<boolean> {
-  const { data, error } = await service
-    .from('client_workspaces')
-    .select('id')
-    .eq('id', workspaceId)
-    .maybeSingle()
-  if (error || !data) return false
-  return isStaffActor(service, actorUserId)
+  return { ok: true, client: actor.client, workspaceId: actor.workspaceId, actorUserId: actor.actorUserId, role: role.role }
 }

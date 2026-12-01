@@ -20,7 +20,7 @@ const {
   checkGraphicWords,
   checkLogoArea,
   fitPaintedToCarousel,
-  staffStillAuthorised,
+  styleActorStillAuthorised,
   callOpenRouter,
   callOpenRouterVisionWithFinishReason,
   touchStyleRound,
@@ -36,7 +36,7 @@ const {
   checkGraphicWords: vi.fn(),
   checkLogoArea: vi.fn(),
   fitPaintedToCarousel: vi.fn(),
-  staffStillAuthorised: vi.fn(),
+  styleActorStillAuthorised: vi.fn(),
   callOpenRouter: vi.fn(),
   callOpenRouterVisionWithFinishReason: vi.fn(),
   touchStyleRound: vi.fn(async () => undefined),
@@ -46,9 +46,9 @@ vi.mock('@/lib/brand/style-generation-store', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-store')>()
   return { ...actual, readStyleGeneration, listStyleVariations, savePaintState, saveStyleGeneration, findRunningStyleGeneration, insertPlannedVariation, touchStyleRound }
 })
-vi.mock('@/lib/brand/style-generation-access', async (orig) => {
-  const actual = await orig<typeof import('@/lib/brand/style-generation-access')>()
-  return { ...actual, staffStillAuthorised }
+vi.mock('@/lib/brand/style-generation-role', async (orig) => {
+  const actual = await orig<typeof import('@/lib/brand/style-generation-role')>()
+  return { ...actual, styleActorStillAuthorised }
 })
 vi.mock('@/lib/brand/style-generation-charge', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-charge')>()
@@ -232,7 +232,7 @@ beforeEach(() => {
   saveStyleGeneration.mockResolvedValue(true)
   findRunningStyleGeneration.mockResolvedValue(null)
   insertPlannedVariation.mockResolvedValue(V2)
-  staffStillAuthorised.mockResolvedValue(true)
+  styleActorStillAuthorised.mockResolvedValue(true)
   fitPaintedToCarousel.mockImplementation(async (bytes: Buffer) => bytes)
   checkLogoArea.mockResolvedValue('pass')
   checkGraphicWords.mockImplementation(async (_png: Buffer, opts: { attribution?: { onCost?: (usd: number) => void } }) => {
@@ -448,7 +448,7 @@ describe('paintOneVariation on a version from notes (ENG-1545)', () => {
       vi.clearAllMocks()
       readStyleGeneration.mockResolvedValue(round())
       savePaintState.mockResolvedValue(undefined)
-      staffStillAuthorised.mockResolvedValue(true)
+      styleActorStillAuthorised.mockResolvedValue(true)
       fitPaintedToCarousel.mockImplementation(async (bytes: Buffer) => bytes)
       checkLogoArea.mockResolvedValue('pass')
       if (worse === 'logo look') checkLogoArea.mockResolvedValueOnce('pass').mockRejectedValueOnce(new Error('sharp down'))

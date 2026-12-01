@@ -81,3 +81,22 @@ describe('GET /api/ai-videos sorting', () => {
     expect(mockListOrder).toHaveBeenCalledWith('created_at', { ascending: true })
   })
 })
+
+describe('GET /api/ai-videos read errors (ENG-2502)', () => {
+  it('answers 500 with a plain sentence when the active-count read fails, instead of claiming every slot is free', async () => {
+    const listQuery = queryThatResolves({ data: [], error: null, count: 0 })
+    const activeQuery = queryThatResolves({ count: null, error: { message: 'relation "ai_video_generations" does not exist' } })
+    mockCreateClient.mockResolvedValue({
+      auth: { getUser: async () => ({ data: { user: { id: 'user-1' } } }) },
+      from: vi.fn().mockReturnValueOnce(listQuery).mockReturnValueOnce(activeQuery),
+    })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const response = await GET(new NextRequest('http://localhost/api/ai-videos'))
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Could not load your videos. Please try again.' })
+    expect(errorSpy).toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
+})

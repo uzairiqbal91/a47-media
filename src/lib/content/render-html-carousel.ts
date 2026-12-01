@@ -23,7 +23,7 @@ import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { loadWorkspaceLessons, realPhotosOnlyLessons, visualLessonsFor, type LessonsLoad } from '@/lib/learning/lessons'
 import { carouselPhotoAsk, photoPolicyAfterLatestAsk, photoPolicyIsIllustrations, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
-import { outsidePhotosRuledOut, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { headlineOptionPair, outsidePhotosRuledOut, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { readOperatorBrief } from '@/lib/content/operator-brief'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
@@ -674,10 +674,16 @@ function text(value: unknown): string {
 export function storedSlideCopy(
   content: Record<string, unknown>,
   options: { isCover: boolean; articleTitle?: string | null },
-): { eyebrow: string | undefined; headline: string } {
+): { eyebrow: string | undefined; headline: string; body: string } {
+  const headline = text(content.headline) || (options.isCover ? text(options.articleTitle) : '')
+  const body = text(content.body) || text(content.caption) || text(content.description)
+  // ENG-2508 — the last step before any slide is drawn: a `"A" / "B"` headline (two options, or an operator's headline and
+  // body pasted on one line) is drawn as headline A with B over the body, never as one line with its quotes and slash.
+  const pair = headlineOptionPair(headline)
   return {
     eyebrow: text(content.eyebrow) || undefined,
-    headline: text(content.headline) || (options.isCover ? text(options.articleTitle) : ''),
+    headline: pair ? pair.headline : headline,
+    body: pair ? [...pair.rest, body].filter(Boolean).join('\n') : body,
   }
 }
 
@@ -2887,7 +2893,6 @@ export async function loadHtmlCarouselContext(
       dateLabel: carouselSlideDateLabel({ sourceDate, dateBadge, exactCopy, ownCopy: ownCopyDeck }),
       ...storedSlideCopy(content, { isCover: index === 0 && !exactCopy, articleTitle: news.title }),
       highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
-      body: text(content.body) || text(content.caption) || text(content.description),
       // ENG-762 — the second text block, when the copy pass wrote one.
       secondaryBody: text(content.secondary_body) || undefined,
       attribution: text(content.credit) || text(content.attribution),
@@ -5362,6 +5367,11 @@ interface FallbackComposeParams {
   strictLegibility?: boolean
   /** ENG-2335 — a cover whose joined words had to be cut: its body is placed apart whenever it fits (`coverBodyInHeadlineFoot`). */
   splitCover?: boolean
+  /**
+   * ENG-2509 — the one automatic fix of a template slide whose words were still hard to read: every block over its photo
+   * on a solid panel of the brand's background colour (`ComposeSatoriSlideParams.solidTextPanels`).
+   */
+  solidTextPanels?: boolean
 }
 
 /** ENG-2439 — the slide's picture is the brand's own saved product photo (not a picture drawn from it). PURE. */
@@ -5561,6 +5571,9 @@ async function composeFallbackSlideOnce(params: FallbackComposeParams): Promise<
       ...(params.strictLegibility ? { strictLegibility: true } : {}),
       // ENG-2398 — this is the plain cover: its headline over a photo is treated like its body.
       ...(slide.position === 1 ? { plainCover: true as const } : {}),
+      // ENG-2509 — words over the photo are read on the ground under their letters too; ENG-2509's one fix panels them solid.
+      ...(background ? { inkGround: true as const } : {}),
+      ...(background && params.solidTextPanels ? { solidTextPanels: true as const } : {}),
     }
     // The clean background is painted with exactly these treatments (`composeCleanBackground`).
     return { composeParams: built, drawnSlots: slots, keptTypeFloor: floor, textBackdropPainted: legibilityTreatmentsFor(built).length > 0 }

@@ -49,3 +49,22 @@ export async function enforceRewriteRateLimit(userId: string): Promise<NextRespo
     : `You're rewriting very quickly. Please wait ${result.retryAfterSec} seconds and try again.`
   return rateLimitedResponse(result.retryAfterSec, message)
 }
+
+/**
+ * ENG-2502 — per-person cap on the picture score when a chat attachment is promoted to the brand kit
+ * (one uncharged Gemini Flash vision call, paid by A47). The sha1 dedupe only stops the same picture
+ * twice. Over the cap the picture is still saved, unscored, and the background pass
+ * (`/api/cron/brand-asset-text-density`) scores it later. Fails open like every database limit.
+ */
+export const BRAND_PICTURE_SCORE_PER_MINUTE = 20
+export const BRAND_PICTURE_SCORE_PER_DAY = 200
+
+const BRAND_PICTURE_SCORE_WINDOWS: DbRateLimitWindow[] = [
+  { windowSeconds: 60, max: BRAND_PICTURE_SCORE_PER_MINUTE },
+  { windowSeconds: 86_400, max: BRAND_PICTURE_SCORE_PER_DAY },
+]
+
+/** True when this person may have one more promoted picture scored now. */
+export async function brandPictureScoreAllowed(userId: string): Promise<boolean> {
+  return (await checkDbRateLimit(`brand-picture-score:${userId}`, BRAND_PICTURE_SCORE_WINDOWS)).allowed
+}

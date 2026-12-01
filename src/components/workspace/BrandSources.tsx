@@ -278,7 +278,7 @@ export function BrandSources({
   workspaceId: string
   canEdit?: boolean
   view?: BrandSourcesView
-  /** ENG-1544 — the style set generator's tiles on the Styles gallery (staff, flag on). */
+  /** ENG-1544 / ENG-1553 — the style set generator's tiles on the Styles gallery (staff or the paying owner, flag on). */
   generator?: StyleSetGeneratorAccess | null
   /** ENG-1544 round 3 — `board`: the Carousels half of the Styles board (Fish's pick B, 24 Oct). */
   layout?: 'tile' | 'board'
@@ -1732,7 +1732,8 @@ export function BrandSources({
   // in the open set. The set in use is the image carousel default (ENG-1653), so its badge says so.
   const tags = layout === 'board' && canEdit ? boardTags : null
   const tagsOf = (set: ReferenceSet) => tags?.tagsFor(set.id)?.tags ?? []
-  const staffSets = referenceSets.filter((set) => canEdit || isSelectedSet(set))
+  // ENG-1553 — an owner who makes their own sets sees all of them, as staff do.
+  const staffSets = referenceSets.filter((set) => canEdit || Boolean(generator) || isSelectedSet(set))
   const pickedFilter = tags?.status === 'ready' ? tags.filter : null
   const tagFilters = (() => {
     if (!tags || tags.status !== 'ready' || staffSets.length === 0) return []
@@ -1792,9 +1793,9 @@ export function BrandSources({
   return (
     <>
       {layout === 'board' && board && loaded && board.slots.carousel && createPortal(carouselInUseCard(), board.slots.carousel)}
-      {layout === 'board' && board?.active && canEdit && board.slots.actions && createPortal(
+      {layout === 'board' && board?.active && (canEdit || generator) && board.slots.actions && createPortal(
         <>
-          <TileAction onClick={() => setLibraryOpen(true)}>References</TileAction>
+          {canEdit && <TileAction onClick={() => setLibraryOpen(true)}>References</TileAction>}
           {generator && (
             <Link href={styleSetGeneratorHref(workspaceId)} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-primary px-4 font-sans text-sm font-semibold text-primary-foreground no-underline hover:bg-primary/90" data-testid="style-set-new">
               + New style set
@@ -1861,7 +1862,7 @@ export function BrandSources({
             )}
           </div>
         )}
-        {loaded && layout === 'board' && canEdit && staffSets.length === 0 && looseStyleIds.length === 0 && (
+        {loaded && layout === 'board' && (canEdit || generator) && staffSets.length === 0 && looseStyleIds.length === 0 && (
           <div className="flex flex-col items-center gap-2.5 rounded-md border border-dashed border-border px-5 py-9 text-center" data-testid="style-sets-empty">
             <span className="font-sans text-base font-semibold text-foreground">No style sets yet</span>
             <span className="max-w-sm font-sans text-sm leading-normal text-muted-foreground">
@@ -1876,7 +1877,7 @@ export function BrandSources({
         ) : (
         <div className={layout === 'board' ? 'grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7' : 'grid grid-cols-2 gap-3 sm:grid-cols-4'} data-testid="carousel-styles-gallery">
           {/* ENG-1544 — a round in progress sits first, so leaving the wizard page is safe. */}
-          {canEdit && generator && <RunningRoundTile workspaceId={workspaceId} access={generator} />}
+          {generator && <RunningRoundTile workspaceId={workspaceId} access={generator} />}
           {looseStyleIds.length > 0 && (
             <div className="flex min-w-0 flex-col gap-1.5" data-testid="style-thumb-loose">
               <div className={`relative ${layout === 'board' ? 'aspect-[3/4] border-2 border-primary' : 'aspect-[4/5] border border-border outline outline-2 outline-offset-1 outline-primary'} overflow-hidden rounded-md bg-muted`}>
@@ -1931,7 +1932,7 @@ export function BrandSources({
             )
           })}
           {/* On the board the "+ New style set" button sits in the library header instead. */}
-          {canEdit && generator && layout !== 'board' && <NewStyleSetTile workspaceId={workspaceId} />}
+          {generator && layout !== 'board' && <NewStyleSetTile workspaceId={workspaceId} />}
           {/* With the generator on, a set from loose pictures is made inside References ("Select pictures to make a set"). */}
           {canEdit && !generator && (
             <button

@@ -555,3 +555,107 @@ describe('ENG-1541 hold, settle, refund', () => {
     expect(onA47).toMatchObject({ ok: true, charge: { paidBy: 'a47', a47Reason: 'staff_confirmed' } })
   })
 })
+
+describe('ENG-1553 a client owner sees "out of usage" before starting, not after the reading', () => {
+  // The usage left is read against the clock; hold it at the fixture's week.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW) })
+  afterEach(() => { vi.useRealTimers() })
+
+  /** A brand the client made for themselves and pays for (`is_personal`, no picked payer). */
+  function ownBrand(leftCents: number): BillingFakeDb {
+    const db = ready(0, false)
+    db.rows('client_workspaces')[0] = { ...db.rows('client_workspaces')[0], created_by: 'client-1', is_personal: true, billing_publisher_id: null }
+    db.left['client-1'] = leftCents
+    db.rows('usage_allowances')[0].used_cents = 5000 - leftCents
+    return db
+  }
+
+  it('quotes the round, unblocked, when the owner can cover it', async () => {
+    const quote = await quoteStyleRound(ownBrand(5000) as never, { workspaceId: 'ws-1', actorUserId: 'client-1', now: NOW })
+    expect(quote).toMatchObject({ blocked: null, billing: { paidBy: 'client', billingPublisherId: 'client-1' } })
+  })
+
+  it('blocks the start in words when the owner\'s usage left does not cover the whole round', async () => {
+    const quote = await quoteStyleRound(ownBrand(100) as never, { workspaceId: 'ws-1', actorUserId: 'client-1', now: NOW })
+    expect(quote.blocked?.message).toMatch(/^Your usage left does not cover a round of five style sets \(\$\d+\.\d\d\)\. It comes back when your week resets/)
+    const reel = await quoteStyleRound(ownBrand(100) as never, { workspaceId: 'ws-1', actorUserId: 'client-1', now: NOW, kind: 'reel' })
+    expect(reel.blocked?.message).toMatch(/^Your usage left does not cover/)
+  })
+
+  it('never blocks staff who can still choose Run on A47 when the client is out', async () => {
+    const db = ready(0, false)
+    db.left['client-1'] = 0
+    db.rows('usage_allowances')[0].used_cents = 5000
+    const quote = await quoteStyleRound(db as never, { workspaceId: 'ws-1', actorUserId: 'staff-actor', now: NOW })
+    expect(quote.blocked).toBeNull()
+  })
+
+  it('the weekly cap still wins when both apply', async () => {
+    const db = ownBrand(0)
+    const window = styleRoundWindow(PERIOD, NOW)
+    for (let i = 0; i < 3; i += 1) {
+      db.rows('brand_style_generations').push({ id: `cap-${i}`, client_workspace_id: 'ws-1', status: 'ready', created_at: new Date(Date.parse(window.windowStart) + 60_000 * (i + 1)).toISOString() })
+    }
+    const quote = await quoteStyleRound(db as never, { workspaceId: 'ws-1', actorUserId: 'client-1', now: NOW })
+    expect(quote.blocked?.message).toContain('3 style rounds this week')
+  })
+})
+
+describe('ENG-1553 the owner of a brand A47 pays for (Andre, 1 Dec 2026): A47 is charged, never the owner', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW) })
+  afterEach(() => { vi.useRealTimers() })
+
+  /** A brand a client owns that A47 pays for, the owner's own usage empty. */
+  function a47PaidBrand(over: Record<string, unknown>): BillingFakeDb {
+    const db = ready(0)
+    db.rows('client_workspaces')[0] = { ...db.rows('client_workspaces')[0], created_by: 'client-1', is_personal: false, billing_publisher_id: null, ...over }
+    db.left['client-1'] = 0
+    db.rows('usage_allowances')[0].used_cents = 5000
+    return db
+  }
+
+  for (const [name, over, reason] of [
+    ['a preview brand', { workspace_kind: 'preview' }, 'preview_workspace'],
+    ['a brand with no client account picked', {}, 'no_billing_account'],
+  ] as const) {
+    it(`${name}: the quote is not blocked by the owner's own empty usage`, async () => {
+      const quote = await quoteStyleRound(a47PaidBrand(over) as never, { workspaceId: 'ws-1', actorUserId: 'client-1', now: NOW })
+      expect(quote.blocked).toBeNull()
+      expect(quote.billing).toMatchObject({ paidBy: 'a47', a47Reason: reason, chargeTo: null, actorIsStaff: false })
+      const reel = await quoteStyleRound(a47PaidBrand(over) as never, { workspaceId: 'ws-1', actorUserId: 'client-1', now: NOW, kind: 'reel' })
+      expect(reel.blocked).toBeNull()
+    })
+
+    it(`${name}: the set is held as A47-paid usage and the owner's usage is never touched`, async () => {
+      const db = a47PaidBrand(over)
+      const begun = await begin(db, { actorUserId: 'client-1' })
+      expect(begun).toMatchObject({ ok: true, billing: { paidBy: 'a47', a47Reason: reason, chargeTo: null }, charge: { paidBy: 'a47', chargedTo: null } })
+      expect(db.deducts).toEqual([])
+      expect(db.left['client-1']).toBe(0)
+      expect(variation(db)).toMatchObject({ charge_status: 'held', charge: { payer: { paidBy: 'a47', chargeTo: null } } })
+      // Recorded as A47's cost (the same row staff "Run on A47" writes), not dropped.
+      expect(db.rows('workspace_usage_events')).toEqual([
+        expect.objectContaining({ workspace_id: 'ws-1', paid_by: 'a47', a47_reason: reason, actor_user_id: 'client-1', cents: styleSetHoldCents() }),
+      ])
+    })
+  }
+
+  it('an owner who has unlimited usage keeps the cost on their own (never decremented) ledger, as staff do', async () => {
+    const db = a47PaidBrand({ workspace_kind: 'preview' })
+    db.rows('publishers').find((row) => row.id === 'client-1')!.unlimited_usage = true
+    // The fake's never-decremented accounts are its `staff` set; this owner is still not staff.
+    db.staff.add('client-1')
+    const begun = await begin(db, { actorUserId: 'client-1' })
+    expect(begun).toMatchObject({ ok: true, billing: { paidBy: 'a47', chargeTo: 'client-1', actorIsStaff: false } })
+    expect(db.left['client-1']).toBe(0)
+  })
+
+  it('a Run on A47 flag from an owner is ignored on a brand billed to them', async () => {
+    const db = ready(0)
+    db.rows('client_workspaces')[0] = { ...db.rows('client_workspaces')[0], created_by: 'client-1', is_personal: true, billing_publisher_id: null }
+    db.left['client-1'] = 0
+    db.rows('usage_allowances')[0].used_cents = 5000
+    expect(await begin(db, { actorUserId: 'client-1', runOnA47: true })).toMatchObject({ ok: false, outcome: 'out_of_usage', canRunOnA47: false })
+    expect(db.rows('workspace_usage_events')).toEqual([])
+  })
+})

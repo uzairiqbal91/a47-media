@@ -15,7 +15,7 @@ const {
   checkGraphicWords,
   checkLogoArea,
   fitPaintedToCarousel,
-  staffStillAuthorised,
+  styleActorStillAuthorised,
   finishStyleSetCharge,
   reportOpsAlert,
 } = vi.hoisted(() => ({
@@ -27,7 +27,7 @@ const {
   checkGraphicWords: vi.fn(),
   checkLogoArea: vi.fn(),
   fitPaintedToCarousel: vi.fn(),
-  staffStillAuthorised: vi.fn(),
+  styleActorStillAuthorised: vi.fn(),
   finishStyleSetCharge: vi.fn(),
   reportOpsAlert: vi.fn(),
 }))
@@ -36,9 +36,9 @@ vi.mock('@/lib/brand/style-generation-store', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-store')>()
   return { ...actual, readStyleGeneration, listStyleVariations, savePaintState, saveStyleGeneration: vi.fn(async () => true), touchStyleRound: vi.fn(async () => undefined) }
 })
-vi.mock('@/lib/brand/style-generation-access', async (orig) => {
-  const actual = await orig<typeof import('@/lib/brand/style-generation-access')>()
-  return { ...actual, staffStillAuthorised }
+vi.mock('@/lib/brand/style-generation-role', async (orig) => {
+  const actual = await orig<typeof import('@/lib/brand/style-generation-role')>()
+  return { ...actual, styleActorStillAuthorised }
 })
 vi.mock('@/lib/brand/style-generation-charge', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-charge')>()
@@ -189,7 +189,7 @@ beforeEach(() => {
     inputs: inputs(),
   })
   savePaintState.mockResolvedValue(undefined)
-  staffStillAuthorised.mockResolvedValue(true)
+  styleActorStillAuthorised.mockResolvedValue(true)
   finishStyleSetCharge.mockResolvedValue({ outcome: 'indeterminate' })
   reportOpsAlert.mockResolvedValue({ outcome: 'inserted' })
   fitPaintedToCarousel.mockImplementation(async (bytes: Buffer) => bytes)
@@ -347,7 +347,7 @@ describe('paintOneVariation (ENG-1638)', () => {
 
     // Staff removed mid-round.
     listStyleVariations.mockResolvedValue([held])
-    staffStillAuthorised.mockResolvedValue(false)
+    styleActorStillAuthorised.mockResolvedValue(false)
     await paintOneVariation(service() as never, job, 'A')
     expect(runChargedPaint).not.toHaveBeenCalled()
     expect(finishStyleSetCharge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ variationId: VARIATION, result: 'unknown' }))
@@ -358,7 +358,7 @@ describe('paintOneVariation (ENG-1638)', () => {
 
     // The round was closed meanwhile.
     vi.clearAllMocks()
-    staffStillAuthorised.mockResolvedValue(true)
+    styleActorStillAuthorised.mockResolvedValue(true)
     listStyleVariations.mockResolvedValue([held])
     readStyleGeneration.mockResolvedValue({
       id: ROUND, workspaceId: WS, brandKitId: KIT, status: 'failed', createdBy: ACTOR,

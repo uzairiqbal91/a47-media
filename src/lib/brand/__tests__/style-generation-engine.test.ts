@@ -353,6 +353,38 @@ describe('previews do not write news', () => {
     expect(approvedPreviewFromPiece({ id: 'empty', content: {} })).toBeNull()
   })
 
+  it('ENG-2511: a painted deck gives the brand photo its slides were painted from, never a web page or a dropped photo', () => {
+    // The shape of staging post 649bf434: every slide picture is generated; the shoe photo is on the snapshot.
+    const slidePng = (n: number) => `https://x.supabase.co/storage/v1/object/public/A47/CarouselVariants/run/v/slide-${n}.png`
+    const shoe = 'ws/kit/c63ef8c8.webp'
+    const piece = {
+      id: '649bf434',
+      generated_image_urls: [slidePng(1), slidePng(2), slidePng(3)],
+      carousel_copy: {
+        slides: [1, 2, 3].map((n) => ({ position: n, content: { headline: `Line ${n}`, image_url: slidePng(n) } })),
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            slides: [
+              { position: 1, content_asset: { asset_type: 'real_photo', reason_code: 'brand_product_photo', source_url: `brand-kit-assets/${shoe}` } },
+              { position: 2, content_asset: { asset_type: 'real_photo', reason_code: 'brand_product_photo', source_url: `brand-kit-assets/${shoe}` } },
+              // A web photo's record is the page it was found on; a dropped photo never reached the slide.
+              { position: 3, content_asset: { asset_type: 'real_photo', reason_code: 'web_search_relevant_image', source_url: 'https://gulfnews.com/uae/article-1' } },
+              { position: 4, content_asset: { asset_type: 'real_photo', reason_code: 'brand_product_photo', source_url: 'brand-kit-assets/ws/kit/dropped.webp', rendered: false } },
+              { position: 5, content_asset: { asset_type: 'ai_fallback', source_url: 'brand-kit-assets/ws/kit/other.webp' } },
+              { position: 6, content_asset: { asset_type: 'real_photo', source_url: 'agent-chat-attachments/ws/upload.png' } },
+            ],
+          },
+        },
+      },
+    }
+    expect(approvedPreviewFromPiece(piece)?.photos).toEqual([shoe])
+    expect(pickPreviewStory([piece])).toMatchObject({ contentOutputId: '649bf434', photos: [shoe] })
+    // A layered deck records the same photo on `asset`.
+    const layered = { id: 'layered', carousel_copy: { slides: [{ content: { headline: 'Rates hold' } }], render_metadata: { qa_snapshot: { slides: [{ asset: { type: 'real_photo', sourceUrl: `brand-kit-assets/${shoe}` } }] } } } }
+    expect(approvedPreviewFromPiece(layered)?.photos).toEqual([shoe])
+  })
+
   it('ENG-1777: previews on the newest piece with a photo, else the newest with words', () => {
     const noPhoto = { id: 'newest', carousel_copy: { slides: [{ content: { headline: 'Cybertruck demo' } }] } }
     const withPhoto = { id: 'older', carousel_copy: { slides: [{ content: { headline: 'Kenya sells a stake' }, image_url: 'ws/real.jpg' }] } }
