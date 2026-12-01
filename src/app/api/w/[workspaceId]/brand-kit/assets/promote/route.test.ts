@@ -23,6 +23,12 @@ vi.mock('@/lib/ingest/score-brand-asset', () => ({
   scoreUploadedBrandAsset: (...a: unknown[]) => scoreMock(...a),
 }))
 
+// ENG-2502: the per-person cap on upload-time scoring. Allowed by default, like a fail-open limiter.
+const rateLimitMock = vi.fn(async (..._a: unknown[]): Promise<{ allowed: boolean }> => ({ allowed: true }))
+vi.mock('@/lib/api/db-rate-limit', () => ({
+  checkDbRateLimit: (...a: unknown[]) => rateLimitMock(...a),
+}))
+
 import { POST } from './route'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
@@ -152,6 +158,21 @@ describe('POST brand-kit/assets/promote', () => {
       sha1: SHA1,
     })
     expect(scoreMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-2502: over the per-person scoring cap the picture is still saved, only left for the background scorer', async () => {
+    const c = makeClient({})
+    inserts = c.inserts
+    actorWith(c.client)
+    rateLimitMock.mockResolvedValueOnce({ allowed: false })
+
+    const res = await POST(req({ path: `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png` }), { params })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ success: true, alreadyInBrandKit: false })
+    expect(inserts).toHaveLength(1)
+    expect(rateLimitMock).toHaveBeenCalledWith(`brand-picture-score:${USER}`, expect.any(Array))
+    expect(scoreMock).not.toHaveBeenCalled()
   })
 
   it('promoting the SAME image twice dedupes on the content hash — no upload, no row', async () => {
