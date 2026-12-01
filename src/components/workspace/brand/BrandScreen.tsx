@@ -65,7 +65,7 @@ export interface BrandScreenProps {
    * (Andre, 21 Oct), and a review-only guest may not even read it (`shelf-access.ts`).
    */
   canUseKnowledge?: boolean
-  /** ENG-1544 / ENG-1553 — the style set generator on Styles: staff, or the owner of a brand billed to them, while its flag is on. */
+  /** ENG-1544 / ENG-1553 — the style set generator on Styles: staff, or the brand's owner (whoever pays), while its flag is on. */
   generator?: StyleSetGeneratorAccess | null
 }
 

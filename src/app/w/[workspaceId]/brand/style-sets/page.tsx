@@ -19,9 +19,9 @@ import { REEL_ROUND_PARAM } from '@/lib/brand/reel-round-client'
  * ─── The gate ───
  *
  * Behind `STYLE_SET_GENERATOR_ENABLED`. ENG-1544 opened it to staff; ENG-1553 (Andre, 1 Dec 2026) to
- * every client owner whose brand is billed to their own account. The same admission as Brand Setup
+ * every client owner, whoever pays for the brand. The same admission as Brand Setup
  * (`resolveWorkspaceActor`), then the routes' rule (`styleGeneratorRoleForPage`): anyone else (an
- * allowlisted reviewer, an external person, the owner of a brand A47 pays for) gets a 404, not a
+ * allowlisted reviewer, an external person) gets a 404, not a
  * read-only copy, because this page's only purpose is to spend usage. The flag off is a 404 too.
  *
  * Desktop only like the other Brand Setup screens: five decks side by side need the width.

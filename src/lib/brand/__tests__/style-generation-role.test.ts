@@ -1,7 +1,8 @@
 // @vitest-environment node
 /**
- * ENG-1553 — who may make style sets: staff, and (Andre, 1 Dec 2026) every client owner whose brand is
- * billed to their own account. Workspace access stays `created_by = actor OR is_staff(actor)`.
+ * ENG-1553 — who may make style sets: staff, and (Andre, 1 Dec 2026) every client owner, whoever pays
+ * for the brand (their own usage, or A47 for an A47-paid brand). Workspace access stays
+ * `created_by = actor OR is_staff(actor)`.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -23,7 +24,6 @@ vi.mock('@/lib/usage/workspace-payer', async (orig) => ({
 }))
 
 import {
-  STYLE_GENERATOR_NOT_BILLED,
   STYLE_GENERATOR_OWNER_OR_STAFF,
   decideStyleGeneratorRole,
   styleActorStillAuthorised,
@@ -60,12 +60,17 @@ describe('decideStyleGeneratorRole (pure)', () => {
     expect(decideStyleGeneratorRole({ isStaff: false, via: 'owner', paidBy: 'client' })).toEqual({ ok: true, role: 'owner' })
   })
 
-  it('an owner whose brand A47 pays for (a preview brand) is refused: never free usage', () => {
-    expect(decideStyleGeneratorRole({ isStaff: false, via: 'owner', paidBy: 'a47' })).toEqual({ ok: false, status: 403, message: STYLE_GENERATOR_NOT_BILLED })
+  it('an owner whose brand A47 pays for (a preview brand, A47 News) may too: A47 is charged', () => {
+    expect(decideStyleGeneratorRole({ isStaff: false, via: 'owner', paidBy: 'a47' })).toEqual({ ok: true, role: 'owner' })
+  })
+
+  it('an owner whose payer is unknown is refused (fail closed, retryable)', () => {
+    expect(decideStyleGeneratorRole({ isStaff: false, via: 'owner', paidBy: null })).toMatchObject({ ok: false, status: 503 })
   })
 
   it('an allowlisted reviewer is refused', () => {
     expect(decideStyleGeneratorRole({ isStaff: false, via: 'allowlist', paidBy: 'client' })).toEqual({ ok: false, status: 403, message: STYLE_GENERATOR_OWNER_OR_STAFF })
+    expect(decideStyleGeneratorRole({ isStaff: false, via: 'allowlist', paidBy: 'a47' })).toEqual({ ok: false, status: 403, message: STYLE_GENERATOR_OWNER_OR_STAFF })
   })
 })
 
@@ -79,6 +84,17 @@ describe('styleGeneratorRole', () => {
   it('asks who pays for the owner, as the actor', async () => {
     expect(await styleGeneratorRole(service(null), { workspaceId: WS, userId: OWNER, via: 'owner' })).toEqual({ ok: true, role: 'owner' })
     expect(resolveWorkspaceBilling).toHaveBeenCalledWith(expect.anything(), { workspaceId: WS, actorUserId: OWNER })
+  })
+
+  it('lets in the owner of an A47-paid brand', async () => {
+    resolveWorkspaceBilling.mockResolvedValue({ paidBy: 'a47' })
+    expect(await styleGeneratorRole(service(null), { workspaceId: WS, userId: OWNER, via: 'owner' })).toEqual({ ok: true, role: 'owner' })
+  })
+
+  it('refuses an allowlisted reviewer without asking who pays', async () => {
+    const role = await styleGeneratorRole(service(null), { workspaceId: WS, userId: OTHER, via: 'allowlist' })
+    expect(role).toEqual({ ok: false, status: 403, message: STYLE_GENERATOR_OWNER_OR_STAFF })
+    expect(resolveWorkspaceBilling).not.toHaveBeenCalled()
   })
 
   it('a failed billing read is a refusal (503), not an opening', async () => {
@@ -99,8 +115,13 @@ describe('styleActorStillAuthorised (the workflow re-check before a side effect)
     expect(await styleActorStillAuthorised(service({ id: WS, created_by: OWNER }), WS, OTHER)).toBe(false)
   })
 
-  it('refuses an owner whose brand stopped being billed to them', async () => {
+  it('passes the owner of an A47-paid brand', async () => {
     resolveWorkspaceBilling.mockResolvedValue({ paidBy: 'a47' })
+    expect(await styleActorStillAuthorised(service({ id: WS, created_by: OWNER }), WS, OWNER)).toBe(true)
+  })
+
+  it('refuses the owner when their payer cannot be read', async () => {
+    resolveWorkspaceBilling.mockRejectedValue(new Error('down'))
     expect(await styleActorStillAuthorised(service({ id: WS, created_by: OWNER }), WS, OWNER)).toBe(false)
   })
 
@@ -124,8 +145,12 @@ describe('styleGeneratorRoleForPage (the Styles tile and the generator page)', (
     expect(await styleGeneratorRoleForPage(service(null), { workspaceId: WS, userId: OWNER, via: 'owner' })).toBeNull()
   })
 
-  it('stays shut for an owner whose brand A47 pays for', async () => {
+  it('opens for an owner whose brand A47 pays for', async () => {
     resolveWorkspaceBilling.mockResolvedValue({ paidBy: 'a47' })
-    expect(await styleGeneratorRoleForPage(service(null), { workspaceId: WS, userId: OWNER, via: 'owner' })).toBeNull()
+    expect(await styleGeneratorRoleForPage(service(null), { workspaceId: WS, userId: OWNER, via: 'owner' })).toBe('owner')
+  })
+
+  it('stays shut for an allowlisted reviewer', async () => {
+    expect(await styleGeneratorRoleForPage(service(null), { workspaceId: WS, userId: OTHER, via: 'allowlist' })).toBeNull()
   })
 })

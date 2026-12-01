@@ -135,7 +135,7 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
   // one, running, undecided). Read here, on the server, so the draft block never paints a state
   // the review card disagrees with.
   // ENG-1544 — the style set generator on Styles, behind its flag. ENG-1553 — staff, and the brand's owner
-  // when the brand is billed to their own account (the same rule as the routes).
+  // whoever pays for the brand (the same rule as the routes).
   const generatorRole = screen === 'styles' && isStyleSetGeneratorEnabled()
     ? await styleGeneratorRoleForPage(client, { workspaceId, userId: user.id, via: actor.via })
     : null

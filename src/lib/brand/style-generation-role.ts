@@ -4,10 +4,12 @@
  *
  * Workspace access is `created_by = actor OR is_staff(actor)` (`resolveWorkspaceActor`). On top of it:
  * - staff may, as before (ENG-1543);
- * - a client OWNER may (Andre, 1 Dec 2026: every client owner) when the brand is billed to their own
- *   account (`resolveWorkspaceBilling` says the client pays). Each set then uses their own usage through
- *   the existing style-set charge. A brand A47 pays for (a preview brand) stays with the A47 team, so
- *   opening the generator never makes usage free.
+ * - a client OWNER may (Andre, 1 Dec 2026: every client owner), whoever pays for the brand. The round is
+ *   charged by the existing style-set charge to the payer `resolveWorkspaceBilling` names: the owner's
+ *   own usage when the brand is billed to them, and A47 when A47 pays (a preview brand, A47 News; Andre
+ *   1 Dec 2026, about $2.65 a round, no per-brand limit). An A47-paid round never touches the owner's
+ *   usage and is still recorded as A47-paid usage (`chargeWorkspaceUsage`). The payer is read here
+ *   only so an unreadable or unknown payer refuses; it never decides the opening.
  * - anyone else admitted to the workspace (an allowlisted reviewer) may not. An external person is
  *   refused before this by `forbidIfExternal`.
  */
@@ -20,14 +22,13 @@ import { isStaffActor, type WorkspaceActorVia } from '@/lib/workspace/resolve-wo
 export type StyleGeneratorRole = 'staff' | 'owner'
 
 export const STYLE_GENERATOR_OWNER_OR_STAFF = "Only the brand's owner or the A47 team can make style sets."
-export const STYLE_GENERATOR_NOT_BILLED = "This brand's usage is not on your account, so the A47 team makes its style sets. Ask them for one."
 const STYLE_GENERATOR_UNAVAILABLE = 'Style sets could not be opened just now. Try again in a moment.'
 
 export type StyleGeneratorDecision =
   | { ok: true; role: StyleGeneratorRole }
   | { ok: false; status: number; message: string }
 
-/** PURE. Staff always; the owner of a brand billed to them; nobody else. */
+/** PURE. Staff always; the owner whoever pays (an unknown payer refuses); nobody else. */
 export function decideStyleGeneratorRole(input: {
   isStaff: boolean
   via: WorkspaceActorVia
@@ -35,7 +36,8 @@ export function decideStyleGeneratorRole(input: {
 }): StyleGeneratorDecision {
   if (input.isStaff) return { ok: true, role: 'staff' }
   if (input.via !== 'owner') return { ok: false, status: 403, message: STYLE_GENERATOR_OWNER_OR_STAFF }
-  if (input.paidBy !== 'client') return { ok: false, status: 403, message: STYLE_GENERATOR_NOT_BILLED }
+  // Every payer is fine; not knowing the payer is not. Fail closed, as a failed read does.
+  if (input.paidBy !== 'client' && input.paidBy !== 'a47') return { ok: false, status: 503, message: STYLE_GENERATOR_UNAVAILABLE }
   return { ok: true, role: 'owner' }
 }
 
@@ -57,8 +59,8 @@ export async function styleGeneratorRole(
 
 /**
  * The round's stored person, checked again before a side effect (a paint, a charge). Staff, or still the
- * workspace's creator with the brand still billed to them. The workflow's service client is not the
- * authorization; a failed read stops the round.
+ * workspace's creator, whoever pays. The workflow's service client is not the authorization; a failed
+ * read (the workspace or its payer) stops the round.
  */
 export async function styleActorStillAuthorised(
   service: SupabaseClient,

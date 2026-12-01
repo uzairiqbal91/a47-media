@@ -9,7 +9,7 @@ import type { StyleGeneratorRole } from '@/lib/brand/style-generation-role'
 
 /**
  * What the Styles tile needs to show the generator, while the flag is on: for staff, and (ENG-1553) for
- * the brand's owner when the brand is billed to their own account. Absent: no generator.
+ * the brand's owner, whoever pays for the brand. Absent: no generator.
  */
 export interface StyleSetGeneratorAccess {
   providerKind: StyleSetProviderKind
