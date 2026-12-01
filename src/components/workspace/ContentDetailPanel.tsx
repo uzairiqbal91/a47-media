@@ -2018,6 +2018,8 @@ function CarouselDetail({
         </div>
         <div className="space-y-4">
           {style}
+          {/* ENG-2509 — words measured hard to read hold an unattended post; a person sees it before Approve, not only in Render details. */}
+          <WordsHardToReadWarning reasonCodes={qa?.reasonCodes} />
           {decision}
           <CaptionBlock
             caption={caption ?? ''}
@@ -4013,7 +4015,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   cover_words_hard_to_read: {
     label: 'Cover words hard to read',
-    detail: 'Some of the cover\'s words sit on a part of the picture almost the same colour as the letters (a dark headline over a dark part of the photo), and they measured too faint to read on a phone. Retry the cover, or approve knowingly.',
+    detail: 'Some of the cover\'s words sit on a part of the picture almost the same colour as the letters (a dark headline over a dark part of the photo, or words over a busy photo), and they measured too faint to read on a phone. A template cover gets a solid panel behind its words once when there is time; this one still does not read. Retry the cover, or approve knowingly.',
   },
   logo_over_words: {
     label: 'Logo covers words',
@@ -4025,7 +4027,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   slide_words_hard_to_read: {
     label: 'Words hard to read',
-    detail: 'Some of this slide\'s words sit on a part of the picture almost the same colour as the letters (a dark line over a dark part of the photo), and they measured too faint to read on a phone. It is repainted once when there is time; this one still does not read. Retry the slide, or approve knowingly.',
+    detail: 'Some of this slide\'s words sit on a part of the picture almost the same colour as the letters (a dark line over a dark part of the photo), and they measured too faint to read on a phone. It is fixed once when there is time (a painted slide is repainted; a template slide gets a solid panel behind its words); this one still does not read. Retry the slide, or approve knowingly.',
   },
   artwork_off_copy: {
     label: 'Picture unrelated to the words',
@@ -4180,6 +4182,31 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
  * file was placed where the brand set it (ENG-803).
  */
 const QA_INFORMATIONAL_REASONS: ReadonlySet<string> = new Set(['workspace_logo_omitted_by_style', 'workspace_logo_stamped'])
+
+/**
+ * ENG-2509 (production, Low Light `fe65de1b`: a cover flagged hard to read was approved — a whole-slide render's review
+ * listed no slide codes, so nobody saw it) — words measured too faint on their picture, on the cover or another slide.
+ */
+const WORDS_HARD_TO_READ_ALERTS: ReadonlySet<string> = new Set(['cover_words_hard_to_read', 'slide_words_hard_to_read'])
+
+/** ENG-2509 — said beside Approve when the selected render's words were measured hard to read. Null otherwise. */
+export function wordsHardToReadWarning(reasonCodes: readonly string[] | undefined): string | null {
+  const cover = reasonCodes?.includes('cover_words_hard_to_read') === true
+  const slide = reasonCodes?.includes('slide_words_hard_to_read') === true
+  if (!cover && !slide) return null
+  const where = cover && slide ? 'the cover and another slide' : cover ? 'the cover' : 'one slide'
+  return `Some words on ${where} are hard to read against the picture behind them. Look at ${cover && !slide ? 'it' : 'the slides'} before approving: retry the slide, or approve knowingly.`
+}
+
+function WordsHardToReadWarning({ reasonCodes }: { reasonCodes: readonly string[] | undefined }) {
+  const warning = wordsHardToReadWarning(reasonCodes)
+  if (!warning) return null
+  return (
+    <p role="status" className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3 text-xs font-medium text-warning">
+      {warning}
+    </p>
+  )
+}
 
 /** ENG-2231 — holds about a real person that a whole-slide render must still show (it lists no slides). */
 const WHOLE_SLIDE_RENDER_ALERTS: ReadonlySet<string> = new Set([...PERSON_CHECK_CODES, AI_IMAGE_LABEL_FAILED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, PICTURE_PERSON_UNDECIDED_CODE, AI_PERSON_LIKENESS_REFUSED_CODE])
@@ -4384,6 +4411,13 @@ function CarouselQaDetails({
           {!measured ? (
             <>
               {/* ENG-2231 — a whole-slide render has no per-slide list, so the person holds show here. */}
+              {/* ENG-2509 — and words measured hard to read, which a whole-slide render's review never listed. */}
+              {qa.reasonCodes.filter((reason) => WORDS_HARD_TO_READ_ALERTS.has(reason)).map((reason) => (
+                <div key={reason} className="rounded-md bg-warning/[0.08] p-2 text-warning">
+                  <p className="font-medium">{reasonGuidance(reason).label}</p>
+                  <p className="mt-0.5 type-body-xs opacity-80">{reasonGuidance(reason).detail}</p>
+                </div>
+              ))}
               {qa.reasonCodes.filter((reason) => WHOLE_SLIDE_RENDER_ALERTS.has(reason)).map((reason) => (
                 <div key={reason} className="rounded-md bg-warning/[0.08] p-2 text-warning">
                   <p className="font-medium">{reasonGuidance(reason).label}</p>

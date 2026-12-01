@@ -14,6 +14,7 @@ import { registerPostItTools, type PostItToolServer } from '@/lib/mcp/post-it-re
 import {
   POST_IT_PERSON_LIKENESS_LINE,
   POST_IT_PERSON_PORTRAIT_LINE,
+  POST_IT_WORDS_HARD_TO_READ_LINE,
   runPostItTool,
   type ApprovalRecord,
   type CaptionSave,
@@ -510,6 +511,16 @@ describe('post_it rules', () => {
     box.setPosts([makePost({ personPortrait: true })])
     const preview = await box.call('post_it', { post_id: POST })
     expect(preview.content[0]?.text).toContain(POST_IT_PERSON_PORTRAIT_LINE)
+  })
+
+  it('ENG-2509 — says on the preview that words were measured hard to read, before anyone says yes', async () => {
+    const box = harness()
+    box.setPosts([makePost({ wordsHardToRead: true })])
+    const preview = await box.call('post_it', { post_id: POST })
+    expect(preview.content[0]?.text).toContain(POST_IT_WORDS_HARD_TO_READ_LINE)
+    const plain = harness()
+    const plainPreview = await plain.call('post_it', { post_id: POST })
+    expect(plainPreview.content[0]?.text).not.toContain(POST_IT_WORDS_HARD_TO_READ_LINE)
   })
 
   describe('ENG-2414 — an API key never posts a piece held for a person check', () => {

@@ -44,3 +44,9 @@ describe.each(PERSON_CHECK_CODES)('%s', (code) => {
     expect(JSON.stringify(outcome)).toMatch(/AI-made image of a real person|a portrait of a person, not a photo of the event|a photo found under a shorter form of the person|a portrait found by its page's caption, not confirmed from the photo itself/)
   })
 })
+
+it('ENG-2509 — words measured hard to read, on the cover or a slide, are named on post_it\'s preview too', () => {
+  expect(postItPersonChecks(['cover_words_hard_to_read'])).toEqual({ wordsHardToRead: true })
+  expect(postItPersonChecks(['slide_words_hard_to_read', 'html_fallback'])).toEqual({ wordsHardToRead: true })
+  expect(postItPersonChecks(['html_fallback'])).toEqual({})
+})

@@ -130,6 +130,12 @@ export interface SatoriSlideMetrics {
     bodyPanel: boolean
     /** ENG-857 — the same, for the second text block. */
     secondaryBodyPanel?: boolean
+    /**
+     * ENG-2509 — on a template slide over a photo (`inkGround`), what the ground under each block's letters read for the
+     * colour first chosen (`inkGroundReading`, rounded), and whether the solid fix panel was asked for.
+     */
+    inkGround?: Partial<Record<'headline' | 'body' | 'secondary_body', { contrast: number; spread: number }>>
+    solidTextPanels?: true
   }
 }
 
@@ -236,6 +242,8 @@ function legibilityPanelFor(params: {
   box: { x: number; y: number; w: number; h: number }
   canvas: { width: number; height: number }
   color: string
+  /** ENG-2509 — a busy ground's panel ({@link INK_GROUND_PANEL_OPACITY}). Absent: ENG-759's. */
+  opacity?: number
 }): LegibilityPanel | null {
   if (params.contrast >= params.minimum) return null
   const left = Math.max(0, params.box.x - LEGIBILITY_PANEL_PAD_PX)
@@ -247,7 +255,7 @@ function legibilityPanelFor(params: {
     width: Math.min(params.canvas.width - left, params.box.w + LEGIBILITY_PANEL_PAD_PX * 2),
     height: Math.min(params.canvas.height - top, params.box.h + LEGIBILITY_PANEL_PAD_PX * 2),
     color: isBrandHex(params.color) ? params.color.toLowerCase() : '#000000',
-    opacity: LEGIBILITY_PANEL_OPACITY,
+    opacity: params.opacity ?? LEGIBILITY_PANEL_OPACITY,
     radius: 24,
   }
 }
@@ -687,6 +695,7 @@ async function sampleBackgroundColors(
   box: { x: number; y: number; width: number; height: number },
   width: number,
   height: number,
+  grid: { columns: number; rows: number } = { columns: 8, rows: 8 },
 ): Promise<string[]> {
   const region = normalizedBoxPx(box, width, height)
   const left = Math.min(width - 1, region.left)
@@ -698,7 +707,7 @@ async function sampleBackgroundColors(
       width: Math.min(region.width, width - left),
       height: Math.min(region.height, height - top),
     })
-    .resize(8, 8, { fit: 'fill' })
+    .resize(grid.columns, grid.rows, { fit: 'fill' })
     .removeAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true })
@@ -720,6 +729,43 @@ function lowerContrastPercentile(color: string, backgrounds: string[]): number {
     .sort((left, right) => left - right)
   if (ratios.length === 0) return 0
   return ratios[Math.floor((ratios.length - 1) * 0.2)]
+}
+
+/**
+ * ENG-2509 (production, Low Light `fe65de1b`, 27 Nov: a plain-template cover set black words straight on a busy photo of a
+ * soup bowl on a checked cloth) — the slot's 8 × 8 reading averages a busy photo into one mid tone that black passes, while
+ * the letters lie over dark and light patches the eye cannot hold them apart from. So on a template slide the ground under
+ * the letters themselves is read finely ({@link INK_GROUND_COLUMNS} across the line), and the words take a panel when either:
+ * - the weakest tenth of that ground falls under the bar for this colour ({@link INK_GROUND_PERCENTILE}), or
+ * - the ground is busy: its own light and dark parts differ by {@link BUSY_GROUND_SPREAD}:1 or more, as much as large text
+ *   must differ from its ground, so no colour stands out from all of it.
+ * Measured on the Low Light cover: the slot's reading passed black at 5.2:1; under the letters the weakest tenth was 2.6:1
+ * and the ground's spread 3.4:1. A calm ground (a wall, a sky, a dark tint) spreads well under 3:1.
+ */
+export const BUSY_GROUND_SPREAD = 3
+export const INK_GROUND_COLUMNS = 24
+const INK_GROUND_PERCENTILE = 0.1
+/** ENG-2509 — a panel behind words on a busy ground is more solid than ENG-759's, so the pattern does not show through. */
+export const INK_GROUND_PANEL_OPACITY = 0.88
+
+function relativeLuminanceOf(color: string): number | null {
+  // Contrast against black is (L + 0.05) / 0.05, so L is read back from the shared contrast helper.
+  const ratio = colorContrastRatio(color, '#000000')
+  return ratio == null ? null : ratio * 0.05 - 0.05
+}
+
+/**
+ * ENG-2509 — how well `color` reads on the ground sampled under its letters: the weakest tenth's contrast, and the
+ * ground's own spread (its lightest tenth against its darkest). `contrast` is 0 when the ground is busy. PURE.
+ */
+export function inkGroundReading(color: string, ground: readonly string[]): { contrast: number; spread: number } {
+  const luminances = ground.map(relativeLuminanceOf).filter((value): value is number => value != null).sort((a, b) => a - b)
+  if (luminances.length === 0) return { contrast: Number.POSITIVE_INFINITY, spread: 1 }
+  const at = (share: number) => luminances[Math.floor((luminances.length - 1) * share)]
+  const spread = (at(1 - INK_GROUND_PERCENTILE) + 0.05) / (at(INK_GROUND_PERCENTILE) + 0.05)
+  const ratios = ground.map((sample) => colorContrastRatio(color, sample)).filter((ratio): ratio is number => ratio != null).sort((a, b) => a - b)
+  const weakest = ratios.length === 0 ? Number.POSITIVE_INFINITY : ratios[Math.floor((ratios.length - 1) * INK_GROUND_PERCENTILE)]
+  return { contrast: spread >= BUSY_GROUND_SPREAD ? 0 : weakest, spread }
 }
 
 /** ENG-2229 — the contrast a highlight must reach in a strict (deck layout) compose, as body text does. */
@@ -1295,6 +1341,16 @@ export interface ComposeSatoriSlideParams {
    * headline over a photo take a panel when the body does.
    */
   plainCover?: true
+  /**
+   * ENG-2509 — a template slide's words over a photo: the ground under their letters is read finely as well
+   * ({@link inkGroundReading}), and a busy or too-dark (too-light) ground gives them a panel. Absent: as before.
+   */
+  inkGround?: true
+  /**
+   * ENG-2509 — the one automatic fix of a template slide whose words a person would still struggle to read: every text
+   * block over a photo takes a solid panel of the brand's background colour.
+   */
+  solidTextPanels?: true
 }
 
 export type SatoriTextItemSlot = 'headline' | 'eyebrow' | 'body' | 'secondary_body'
@@ -1489,6 +1545,26 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     const under = await sampleBackgroundColors(legibilitySurface, { x: x0 / width, y: y0 / height, width: (x1 - x0) / width, height: (y1 - y0) / height }, width, height)
     return lowerContrastPercentile(color, under)
   }
+  /**
+   * ENG-2509 — on a template slide over a photo, the ground under the letters themselves, read finely (`inkGroundReading`):
+   * the contrast a panel is decided on (0 for a busy ground). The solid fix (`solidTextPanels`) panels every block over a
+   * photo. No photo, or not asked: no reading (`Infinity`), as before.
+   */
+  const inkGroundPhoto = Boolean((params.inkGround || params.solidTextPanels) && params.background && legibilitySurface)
+  const inkGroundContrast = async (slot: 'headline' | 'body' | 'secondary_body', color: string, ink: PaintedTextBlock): Promise<number> => {
+    if (!inkGroundPhoto) return Number.POSITIVE_INFINITY
+    if (params.solidTextPanels) return 0
+    const x0 = Math.max(0, Math.floor(ink.left)), x1 = Math.min(width, Math.ceil(ink.right))
+    const y0 = Math.max(0, Math.floor(ink.top)), y1 = Math.min(height, Math.ceil(ink.bottom))
+    if (x1 - x0 < 4 || y1 - y0 < 4) return Number.POSITIVE_INFINITY
+    const rows = Math.max(2, Math.min(INK_GROUND_COLUMNS, Math.round(INK_GROUND_COLUMNS * (y1 - y0) / (x1 - x0))))
+    const ground = await sampleBackgroundColors(legibilitySurface!, { x: x0 / width, y: y0 / height, width: (x1 - x0) / width, height: (y1 - y0) / height }, width, height, { columns: INK_GROUND_COLUMNS, rows })
+    const reading = inkGroundReading(color, ground)
+    metrics.colorsUsed.inkGround = { ...metrics.colorsUsed.inkGround, [slot]: { contrast: Math.round(reading.contrast * 100) / 100, spread: Math.round(reading.spread * 100) / 100 } }
+    return reading.contrast
+  }
+  /** ENG-2509 — the panel's opacity when it was asked for by the ground under the letters (or the solid fix). */
+  const inkGroundOpacity = params.solidTextPanels ? 1 : INK_GROUND_PANEL_OPACITY
   const items: AbsoluteTextItem[] = []
   const itemSlots: SatoriTextItemSlot[] = []
   const pushItem = (slot: SatoriTextItemSlot, item: AbsoluteTextItem) => {
@@ -1522,6 +1598,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       bodyAdjusted: false,
       headlinePanel: false,
       bodyPanel: false,
+      ...(params.solidTextPanels && params.background ? { solidTextPanels: true as const } : {}),
     },
   }
   const panels: LegibilityPanel[] = []
@@ -1544,8 +1621,9 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
         const box = { ...bodyFit.box, y: bodyFit.box.y + bodyShift }
         const extent = paintedExtent({ box, lines: bodyFit.layout.lines.length, sizePx: bodyFit.layout.sizePx, lineHeight: bodyFit.lineHeight, verticalAlign: bodyColor.slot.verticalAlign })
         const ink = inkBlock('body', extent, box, bodyFit.layout.lines, bodyFit.layout.sizePx, bodyFit.weight, bodyColor.slot.align, bodyFit.bodyScale)
-        const contrast = Math.min(bodyColor.resolved.contrast, await contrastOnContainedPhoto(bodyColor.resolved.color, ink))
-        return { box, extent, ink, contrast }
+        const slotContrast = Math.min(bodyColor.resolved.contrast, await contrastOnContainedPhoto(bodyColor.resolved.color, ink))
+        const groundContrast = await inkGroundContrast('body', bodyColor.resolved.color, ink)
+        return { box, extent, ink, contrast: Math.min(slotContrast, groundContrast), byGround: groundContrast < BODY_MIN_CONTRAST }
       })()
     : null
   const headlinePanelled = Boolean(params.plainCover && params.background && bodyLaid && bodyLaid.contrast < BODY_MIN_CONTRAST)
@@ -1568,12 +1646,15 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     const headlineExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign, above: eyebrowAbove })
     const headlineInk = inkBlock('headline', headlineExtent, box, layout.lines, layout.sizePx, weight, slot.align, headingScale)
     blocks.push(headlineInk)
+    const headlineGround = await inkGroundContrast('headline', resolvedColor.color, headlineInk)
+    const headlineByGround = headlineGround < HEADLINE_MIN_CONTRAST || Boolean(headlinePanelled && bodyLaid?.byGround)
     const headlinePanel = legibilityPanelFor({
       slot: 'headline',
-      contrast: headlinePanelled ? 0 : Math.min(resolvedColor.contrast, await contrastOnContainedPhoto(resolvedColor.color, headlineInk)),
+      contrast: headlinePanelled ? 0 : Math.min(resolvedColor.contrast, await contrastOnContainedPhoto(resolvedColor.color, headlineInk), headlineGround),
       minimum: HEADLINE_MIN_CONTRAST,
       box: headlineExtent,
       canvas: { width, height }, color: theme.background,
+      ...(headlineByGround ? { opacity: inkGroundOpacity } : {}),
     })
     if (headlinePanel) {
       panels.push(headlinePanel)
@@ -1732,6 +1813,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       slot: 'body', contrast: bodyLaid.contrast, minimum: BODY_MIN_CONTRAST,
       box: bodyExtent,
       canvas: { width, height }, color: theme.background,
+      ...(bodyLaid.byGround ? { opacity: inkGroundOpacity } : {}),
     })
     if (bodyPanel) {
       panels.push(bodyPanel)
@@ -1852,10 +1934,12 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     })
     // ENG-857 — the second block reads like the other two: where no colour reaches the floor over
     // the picture, it gets its own panel (ENG-759) instead of black type on a dark photo.
+    const secondaryGround = await inkGroundContrast('secondary_body', resolvedColor.color, secondaryInk)
     const secondaryPanel = legibilityPanelFor({
-      slot: 'secondary_body', contrast: Math.min(resolvedColor.contrast, await contrastOnContainedPhoto(resolvedColor.color, secondaryInk)), minimum: 4.5,
+      slot: 'secondary_body', contrast: Math.min(resolvedColor.contrast, await contrastOnContainedPhoto(resolvedColor.color, secondaryInk), secondaryGround), minimum: 4.5,
       box: secondaryExtent,
       canvas: { width, height }, color: theme.background,
+      ...(secondaryGround < 4.5 ? { opacity: inkGroundOpacity } : {}),
     })
     if (secondaryPanel) {
       panels.push(secondaryPanel)

@@ -7,6 +7,8 @@ import {
   brandLogoOverlay,
   composeSatoriCarouselSlide,
   highlightSlicesByLine,
+  inkGroundReading,
+  INK_GROUND_PANEL_OPACITY,
   layoutSatoriSlideText,
   legibilityTreatmentsFor,
   photoEdgeColor,
@@ -1160,5 +1162,73 @@ describe('ENG-2229 — strict legibility (the deck layout): every word reads on 
     expect(laid.metrics.colorsUsed.headlineEmphasis?.toLowerCase()).toBe('#7c7a3a')
     expect(laid.metrics.colorsUsed.headlineEmphasisContrast).toBeUndefined()
     expect(laid.items.find((_, index) => laid.itemSlots[index] === 'eyebrow')?.color).toBe('#7c7a3a')
+  })
+})
+
+describe('ENG-2509 — a template slide\'s words over a busy photo', () => {
+  // Low Light `fe65de1b` in miniature: a pattern whose stripes the slot's 8 × 8 reading averages into one mid tone that
+  // black passes, while the letters lie over light and dark stripes alike.
+  const stripes = (period: number, light = '#efe9e0', dark = '#4a3c30') => sharp(Buffer.from(
+    `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="${H}" fill="${light}"/>` +
+    Array.from({ length: Math.ceil(W / period) }, (_, index) => `<rect x="${index * period}" y="0" width="${Math.round(period / 2)}" height="${H}" fill="${dark}"/>`).join('') +
+    '</svg>',
+  )).png().toBuffer()
+  const calm = () => sharp({ create: { width: W, height: H, channels: 3, background: '#1b2430' } }).png().toBuffer()
+  const noScrim = { ...archetype, gradientOpacity: 0 } as unknown as CarouselSlideArchetype
+  const darkWords = { background: '#f5f0e8', foreground: '#141414', accent: '#141414' }
+  const compose = async (background: Buffer, extra: Partial<ComposeSatoriSlideParams> = {}, colours = darkWords) => layoutSatoriSlideText({
+    slide: { headline: 'The last summer daylight lingered at the window.' },
+    archetype: noScrim, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+    theme: colours, width: W, height: H, background, plainCover: true, ...extra,
+  })
+
+  it('reads a busy ground as unreadable for any colour, and a calm one by its weakest tenth', () => {
+    const busy = Array.from({ length: 40 }, (_, index) => (index % 2 ? '#efe9e0' : '#4a3c30'))
+    expect(inkGroundReading('#141414', busy)).toMatchObject({ contrast: 0 })
+    expect(inkGroundReading('#ffffff', busy)).toMatchObject({ contrast: 0 })
+    expect(inkGroundReading('#141414', busy).spread).toBeGreaterThan(3)
+    const night = Array.from({ length: 40 }, (_, index) => (index % 5 ? '#141a22' : '#26303c'))
+    const reading = inkGroundReading('#ffffff', night)
+    expect(reading.spread).toBeLessThan(3)
+    expect(reading.contrast).toBeGreaterThan(10)
+  })
+
+  it('before: the slot\'s reading passes black on the pattern and draws no panel', async () => {
+    const laid = await compose(await stripes(40))
+    expect(laid.metrics.colorsUsed.headlinePanel).toBe(false)
+    expect(laid.metrics.colorsUsed.inkGround).toBeUndefined()
+  })
+
+  it('with the ground under the letters read, the words take a near-solid panel and read on it', async () => {
+    const laid = await compose(await stripes(40), { inkGround: true })
+    expect(laid.metrics.colorsUsed.inkGround?.headline?.spread).toBeGreaterThanOrEqual(3)
+    expect(laid.metrics.colorsUsed.headlinePanel).toBe(true)
+    const panel = laid.panels.find((entry) => entry.slot === 'headline')!
+    expect(panel.opacity).toBe(INK_GROUND_PANEL_OPACITY)
+    expect(panel.color).toBe('#f5f0e8')
+    expect(laid.metrics.colorsUsed.headlineContrast!).toBeGreaterThanOrEqual(3)
+  })
+
+  it('white words on a calm dark photo are left as they are', async () => {
+    const laid = await compose(await calm(), { inkGround: true }, { background: '#101418', foreground: '#ffffff', accent: '#ffffff' })
+    expect(laid.metrics.colorsUsed.headlinePanel).toBe(false)
+    expect(laid.metrics.colorsUsed.inkGround?.headline?.spread).toBeLessThan(3)
+  })
+
+  it('the one automatic fix puts every block over the photo on a solid panel, even a calm one', async () => {
+    const laid = await compose(await calm(), { solidTextPanels: true }, { background: '#101418', foreground: '#ffffff', accent: '#ffffff' })
+    expect(laid.metrics.colorsUsed.headlinePanel).toBe(true)
+    expect(laid.panels.find((entry) => entry.slot === 'headline')!.opacity).toBe(1)
+    expect(laid.metrics.colorsUsed.solidTextPanels).toBe(true)
+  })
+
+  it('no photo: no reading, no panel', async () => {
+    const laid = await layoutSatoriSlideText({
+      slide: { headline: 'The last summer daylight lingered at the window.' },
+      archetype: noScrim, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme: darkWords, width: W, height: H, inkGround: true, solidTextPanels: true,
+    })
+    expect(laid.metrics.colorsUsed.headlinePanel).toBe(false)
+    expect(laid.metrics.colorsUsed.inkGround).toBeUndefined()
   })
 })
