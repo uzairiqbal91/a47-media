@@ -178,15 +178,22 @@ describe('ad automation run', () => {
       item: { id: GEN, type: 'video' as const, status: 'processing', title: 'Ad' },
     }))
     const claimedAt = '2026-12-01T05:00:13.000Z'
-    await executeAdAutomation(client as never, {
-      automationId: AUTO,
-      ownerUserId: USER,
-      workspaceId: WS,
-      name: 'Reel 1',
-      publisherId: PAYER,
-      claimedAt,
-      fields,
-    }, { makeAd })
+    // The result is saved a few seconds after the claim, as on production, so an `updated_at` there lands before the slot.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T05:00:20.000Z'))
+    try {
+      await executeAdAutomation(client as never, {
+        automationId: AUTO,
+        ownerUserId: USER,
+        workspaceId: WS,
+        name: 'Reel 1',
+        publisherId: PAYER,
+        claimedAt,
+        fields,
+      }, { makeAd })
+    } finally {
+      vi.useRealTimers()
+    }
     for (const update of updates) expect(update).not.toHaveProperty('updated_at')
     const row = Object.assign({
       schedule_type: 'daily',
