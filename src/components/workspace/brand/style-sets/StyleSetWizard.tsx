@@ -58,7 +58,7 @@ export function StyleSetWizard({
   initialReelRoundId?: string | null
   currentStyleName: string | null
   /**
-   * ENG-1553 — who opened the generator. A client owner makes, refines and saves sets on their own usage;
+   * ENG-1553 — who opened the generator. A client owner makes, refines and saves sets (charged to the brand's payer);
    * the staff-only extras (the reel template gallery, tags on a saved set) are left out for them.
    */
   role?: StyleGeneratorRole

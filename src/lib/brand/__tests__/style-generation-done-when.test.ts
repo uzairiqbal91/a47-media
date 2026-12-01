@@ -131,7 +131,7 @@ vi.mock('@/lib/brand/style-generations', async (orig) => {
 })
 
 import { authoriseStyleGeneration } from '@/lib/brand/style-generation-access'
-import { STYLE_GENERATOR_NOT_BILLED, STYLE_GENERATOR_OWNER_OR_STAFF } from '@/lib/brand/style-generation-role'
+import { STYLE_GENERATOR_OWNER_OR_STAFF } from '@/lib/brand/style-generation-role'
 import {
   abandonUnstartedRetry,
   activeStyleGeneration,
@@ -274,7 +274,7 @@ beforeEach(() => {
   findRunningStyleGeneration.mockResolvedValue(null)
 })
 
-describe('who may use the routes (ENG-1553: staff, and client owners on their own usage)', () => {
+describe('who may use the routes (ENG-1553: staff, and client owners whoever pays)', () => {
   it('returns 401 with no session and 403 for an external', async () => {
     getUser.mockResolvedValue({ data: { user: null } })
     const unsigned = await authoriseStyleGeneration(WS)
@@ -299,18 +299,20 @@ describe('who may use the routes (ENG-1553: staff, and client owners on their ow
     if (owner.ok) expect(owner.role).toBe('owner')
   })
 
-  it('refuses an owner whose brand A47 pays for, and a non-staff person admitted any other way', async () => {
+  it('lets an owner in when A47 pays for the brand (Andre, 1 Dec 2026)', async () => {
     staffActor()
     resolveWorkspaceActor.mockResolvedValue({ ok: true, client: fakeClient(), workspaceId: WS, actorUserId: ACTOR, via: 'owner' })
     isStaffActor.mockResolvedValue(false)
     resolveWorkspaceBilling.mockResolvedValue({ paidBy: 'a47' })
-    const preview = await authoriseStyleGeneration(WS)
-    expect(preview.ok).toBe(false)
-    if (!preview.ok) {
-      expect(preview.response.status).toBe(403)
-      expect(await preview.response.json()).toEqual({ error: STYLE_GENERATOR_NOT_BILLED })
-    }
+    const a47Paid = await authoriseStyleGeneration(WS)
+    expect(a47Paid.ok).toBe(true)
+    if (a47Paid.ok) expect(a47Paid.role).toBe('owner')
+  })
 
+  it('refuses a non-staff person admitted any other way (an allowlisted reviewer)', async () => {
+    staffActor()
+    isStaffActor.mockResolvedValue(false)
+    resolveWorkspaceBilling.mockResolvedValue({ paidBy: 'a47' })
     resolveWorkspaceActor.mockResolvedValue({ ok: true, client: fakeClient(), workspaceId: WS, actorUserId: ACTOR, via: 'allowlist' })
     const guest = await authoriseStyleGeneration(WS)
     expect(guest.ok).toBe(false)

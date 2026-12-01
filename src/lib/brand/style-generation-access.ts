@@ -3,7 +3,7 @@
  *
  * Workspace access is `created_by = actor OR is_staff(actor)`, checked by `resolveWorkspaceActor`. An
  * external reviewer is refused by `forbidIfExternal`. Then `styleGeneratorRole`: staff, or the brand's
- * owner when the brand is billed to their own account (ENG-1553). The service role is not a person.
+ * owner, whoever pays for the brand (ENG-1553). The service role is not a person.
  */
 import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
